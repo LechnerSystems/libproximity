@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/uniffi", "bindings/node", "bindings/wasm"]
+# The Node.js binding needs a Node.js import library on some hosts and the browser binding targets wasm32.
+# Build those two with -p or --workspace.
+default-members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/uniffi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/LechnerSystems/libproximity"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
