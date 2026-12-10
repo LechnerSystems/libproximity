@@ -1,0 +1,4 @@
+# One compiler for every developer and every CI job, so all packages of a release come from the same toolchain.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
