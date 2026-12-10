@@ -1,0 +1,386 @@
+//! Mutually authenticated key exchange per NIST SP 800-227, section 5.2.5, with key confirmation
+//! per section 4.4. The same exchange runs between two parties and between a client and the server.
+
+use super::identity::{IdentityKey, SignedBundle, verify_bundle};
+use super::kem::{self, SecretBundle};
+use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256};
+use crate::Error;
+use crate::wire::{SUITE, message};
+use sha3::{Digest, Sha3_256};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+const AKE_SEP: &[u8] = b"libproximity/v1/AKE/P384-MLKEM1024/SHA3-256";
+/// B decapsulates the first ciphertext and sends the first confirmation.
+const LABEL_RESPONDER: &[u8] = b"KC_1_D";
+/// A encapsulated the first ciphertext and sends the second confirmation.
+const LABEL_INITIATOR: &[u8] = b"KC_2_E";
+/// `RespMsg` without its HMAC field: the ephemeral value of B.
+const RESP_BODY_LEN: usize = HEADER_LEN + 2 * KEM_LEN;
+
+message!(
+    /// First message, A to B: ephemeral KEM key and the ciphertext `c_B` for B's static key.
+    InitMsg,
+    HEADER_LEN + 2 * KEM_LEN,
+    Some(SUITE),
+    0x04,
+    |_| Ok(())
+);
+
+message!(
+    /// Second message, B to A: ciphertext `c` for the ephemeral key, ciphertext `c_A` for A's static key, B's confirmation.
+    RespMsg,
+    RESP_BODY_LEN + 32,
+    Some(SUITE),
+    0x05,
+    |_| Ok(())
+);
+
+message!(
+    /// Third message, A to B: A's confirmation.
+    ConfirmMsg,
+    HEADER_LEN + 32,
+    Some(SUITE),
+    0x09,
+    |_| Ok(())
+);
+
+/// State of A between [`start`] and [`finish`]. Contains secret values, erased when dropped.
+pub struct InitState {
+    own: SecretBundle,
+    ephemeral: SecretBundle,
+    k_b: Zeroizing<[u8; 32]>,
+    own_id: IdentityKey,
+    peer_id: IdentityKey,
+    init_msg: InitMsg,
+    pair_id: PairId,
+}
+
+/// State of B between [`respond`] and [`confirm`]. Contains secret values, erased when dropped.
+pub struct RespState {
+    k_ab: Zeroizing<[u8; 32]>,
+    expected_confirmation: Zeroizing<[u8; 32]>,
+}
+
+/// A, step 2: verifies B's signed key, generates the ephemeral key and encapsulates to B's static key.
+pub fn start(
+    own: &SecretBundle,
+    own_signed: &SignedBundle,
+    own_id: &IdentityKey,
+    peer_id: &IdentityKey,
+    peer: &SignedBundle,
+    pair_id: PairId,
+    now_unix_s: u64,
+) -> Result<(InitState, InitMsg), Error> {
+    let peer_key = verify_bundle(peer_id, peer, now_unix_s)?;
+    check_own(own, own_signed, own_id, now_unix_s)?;
+
+    let (ephemeral, ek) = kem::ephemeral()?;
+    let (c_b, k_b) = kem::encapsulate(peer_key.kem_key())?;
+    let init_msg = InitMsg::build(&[&ek, &c_b]);
+    let state = InitState {
+        own: own.clone(),
+        ephemeral,
+        k_b,
+        own_id: own_id.clone(),
+        peer_id: peer_id.clone(),
+        init_msg: init_msg.clone(),
+        pair_id,
+    };
+    Ok((state, init_msg))
+}
+
+/// B, step 3: verifies A's signed key, encapsulates to the ephemeral key and to A's static key,
+/// decapsulates `c_B` and sends the first key confirmation.
+#[allow(clippy::too_many_arguments)] // the parameter list is the one of the whitepaper
+pub fn respond(
+    own: &SecretBundle,
+    own_signed: &SignedBundle,
+    own_id: &IdentityKey,
+    peer_id: &IdentityKey,
+    peer: &SignedBundle,
+    msg: &InitMsg,
+    pair_id: PairId,
+    now_unix_s: u64,
+) -> Result<(RespState, RespMsg), Error> {
+    let peer_key = verify_bundle(peer_id, peer, now_unix_s)?;
+    check_own(own, own_signed, own_id, now_unix_s)?;
+
+    let (ek, c_b) = msg.0[HEADER_LEN..].split_at(KEM_LEN);
+    let (c, k) = kem::encapsulate(ek)?;
+    let (c_a, k_a) = kem::encapsulate(peer_key.kem_key())?;
+    let k_b = kem::decapsulate(own, c_b)?;
+    let (kc_key, k_ab) = derive(&k, &k_a, &k_b, &pair_id);
+
+    let body = RespMsg::build(&[&c, &c_a, &[0u8; 32]]);
+    let body = &body.0[..RESP_BODY_LEN];
+    let tag = hmac_sha256(
+        &kc_key[..],
+        &[
+            LABEL_RESPONDER,
+            own_id.as_bytes(),
+            peer_id.as_bytes(),
+            body,
+            msg.as_bytes(),
+        ],
+    );
+    let expected_confirmation = hmac_sha256(
+        &kc_key[..],
+        &[
+            LABEL_INITIATOR,
+            peer_id.as_bytes(),
+            own_id.as_bytes(),
+            msg.as_bytes(),
+            body,
+        ],
+    );
+    // `kc_key` is erased here. It serves only the confirmation.
+    Ok((
+        RespState {
+            k_ab,
+            expected_confirmation,
+        },
+        RespMsg::build(&[&c, &c_a, &tag[..]]),
+    ))
+}
+
+/// A, steps 4 to 6: decapsulates both ciphertexts, checks B's confirmation and answers with its own.
+/// A wrong ciphertext is not reported by the KEM. It shows here as `ConfirmationFailed`.
+pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, ConfirmMsg), Error> {
+    let (body, received_tag) = msg.0.split_at(RESP_BODY_LEN);
+    let (c, c_a) = body[HEADER_LEN..].split_at(KEM_LEN);
+    let k = kem::decapsulate(&state.ephemeral, c)?;
+    let k_a = kem::decapsulate(&state.own, c_a)?;
+    let (kc_key, k_ab) = derive(&k, &k_a, &state.k_b, &state.pair_id);
+
+    let init = state.init_msg.as_bytes();
+    let expected = hmac_sha256(
+        &kc_key[..],
+        &[
+            LABEL_RESPONDER,
+            state.peer_id.as_bytes(),
+            state.own_id.as_bytes(),
+            body,
+            init,
+        ],
+    );
+    if !bool::from(expected[..].ct_eq(received_tag)) {
+        return Err(Error::ConfirmationFailed);
+    }
+    let tag = hmac_sha256(
+        &kc_key[..],
+        &[
+            LABEL_INITIATOR,
+            state.own_id.as_bytes(),
+            state.peer_id.as_bytes(),
+            init,
+            body,
+        ],
+    );
+    // `state` is dropped here: the ephemeral key is erased after the exchange (SP 800-227, RS6).
+    Ok((PairKey::from_bytes(*k_ab), ConfirmMsg::build(&[&tag[..]])))
+}
+
+/// B, step 6: receives the pair key only if A's confirmation is correct.
+pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<PairKey, Error> {
+    if !bool::from(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
+        return Err(Error::ConfirmationFailed);
+    }
+    Ok(PairKey::from_bytes(*state.k_ab))
+}
+
+/// The own signed key must be valid, and the secret must belong to it.
+fn check_own(
+    own: &SecretBundle,
+    own_signed: &SignedBundle,
+    own_id: &IdentityKey,
+    now_unix_s: u64,
+) -> Result<(), Error> {
+    let own_key = verify_bundle(own_id, own_signed, now_unix_s)?;
+    if own.public_key()?.as_slice() != own_key.kem_key() {
+        return Err(Error::InvalidKey);
+    }
+    Ok(())
+}
+
+/// `KC_Key || k_AB = KDF(Z = K || K_A || K_B, FixedInfo = ake_sep || pair_id, L = 512)`:
+/// one-step key derivation of SP 800-56C with SHA3-256, two blocks.
+fn derive(
+    k: &[u8; 32],
+    k_a: &[u8; 32],
+    k_b: &[u8; 32],
+    pair_id: &PairId,
+) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+    let block = |counter: u32| {
+        let mut hash = Sha3_256::new();
+        hash.update(counter.to_be_bytes());
+        hash.update(k);
+        hash.update(k_a);
+        hash.update(k_b);
+        hash.update(AKE_SEP);
+        hash.update(pair_id);
+        Zeroizing::new(<[u8; 32]>::from(hash.finalize()))
+    };
+    (block(1), block(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::identity::{self, IdentitySecret};
+    use super::*;
+
+    struct Party {
+        id: IdentityKey,
+        id_secret: IdentitySecret,
+        secret: SecretBundle,
+        signed: SignedBundle,
+    }
+
+    fn party() -> Party {
+        let (id, id_secret) = identity::generate().unwrap();
+        let (bundle, secret) = kem::keypair().unwrap();
+        let signed = identity::sign_bundle(&id_secret, &bundle, 1_000, 2_000).unwrap();
+        Party {
+            id,
+            id_secret,
+            secret,
+            signed,
+        }
+    }
+
+    const PAIR: PairId = [7; 16];
+    const NOW: u64 = 1_500;
+
+    fn exchange(a: &Party, b: &Party) -> (InitState, InitMsg, RespState, RespMsg) {
+        let (init_state, init) =
+            start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, PAIR, NOW).unwrap();
+        let (resp_state, resp) = respond(
+            &b.secret, &b.signed, &b.id, &a.id, &a.signed, &init, PAIR, NOW,
+        )
+        .unwrap();
+        (init_state, init, resp_state, resp)
+    }
+
+    #[test]
+    fn both_sides_agree_on_the_pair_key() {
+        let (a, b) = (party(), party());
+        let (init_state, init, resp_state, resp) = exchange(&a, &b);
+        assert_eq!((init.as_bytes().len(), resp.as_bytes().len()), (3333, 3365));
+        assert_eq!((init.as_bytes()[2], resp.as_bytes()[2]), (0x04, 0x05));
+
+        let (key_a, confirmation) = finish(init_state, &resp).unwrap();
+        assert_eq!(confirmation.as_bytes().len(), 35);
+        assert_eq!(confirmation.as_bytes()[2], 0x09);
+        let key_b = confirm(resp_state, &confirmation).unwrap();
+        assert_eq!(*key_a.export(), *key_b.export());
+
+        // A second exchange between the same parties gives another key.
+        let (init_state, _, _, resp) = exchange(&a, &b);
+        assert_ne!(
+            *finish(init_state, &resp).unwrap().0.export(),
+            *key_a.export()
+        );
+    }
+
+    #[test]
+    fn tampered_messages_fail_the_confirmation() {
+        let (a, b) = (party(), party());
+        // Every part of B's answer: ciphertext c (ML-KEM part), ciphertext c_A (ML-KEM part), the tag.
+        for flip in [
+            HEADER_LEN + KEM_LEN - 1,
+            HEADER_LEN + 2 * KEM_LEN - 1,
+            RespMsg::LEN - 1,
+        ] {
+            let (init_state, _, _, resp) = exchange(&a, &b);
+            let mut bytes = resp.as_bytes().to_vec();
+            bytes[flip] ^= 1;
+            assert_eq!(
+                finish(init_state, &RespMsg::from_bytes(&bytes).unwrap()).unwrap_err(),
+                Error::ConfirmationFailed,
+                "byte {flip}"
+            );
+        }
+        // A's confirmation.
+        let (init_state, _, resp_state, resp) = exchange(&a, &b);
+        let (_, confirmation) = finish(init_state, &resp).unwrap();
+        let mut bytes = confirmation.as_bytes().to_vec();
+        bytes[10] ^= 1;
+        assert_eq!(
+            confirm(resp_state, &ConfirmMsg::from_bytes(&bytes).unwrap()).unwrap_err(),
+            Error::ConfirmationFailed
+        );
+    }
+
+    /// B proves possession of its static key by decapsulating `c_B`. Changing it must break the exchange.
+    #[test]
+    fn tampered_init_message_is_detected() {
+        let (a, b) = (party(), party());
+        let (init_state, init) =
+            start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, PAIR, NOW).unwrap();
+        let mut bytes = init.as_bytes().to_vec();
+        bytes[InitMsg::LEN - 1] ^= 1; // ML-KEM part of c_B
+        let tampered = InitMsg::from_bytes(&bytes).unwrap();
+        let (_, resp) = respond(
+            &b.secret, &b.signed, &b.id, &a.id, &a.signed, &tampered, PAIR, NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            finish(init_state, &resp).unwrap_err(),
+            Error::ConfirmationFailed
+        );
+
+        // An invalid curve point in the ephemeral key is rejected outright.
+        let mut bytes = init.as_bytes().to_vec();
+        bytes[HEADER_LEN + 96] ^= 1;
+        let invalid = InitMsg::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            respond(
+                &b.secret, &b.signed, &b.id, &a.id, &a.signed, &invalid, PAIR, NOW
+            )
+            .err(),
+            Some(Error::InvalidKey)
+        );
+    }
+
+    #[test]
+    fn different_pair_ids_or_identities_do_not_agree() {
+        let (a, b, mallory) = (party(), party(), party());
+        let (init_state, init) =
+            start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, PAIR, NOW).unwrap();
+        let (_, resp) = respond(
+            &b.secret, &b.signed, &b.id, &a.id, &a.signed, &init, [8; 16], NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            finish(init_state, &resp).unwrap_err(),
+            Error::ConfirmationFailed
+        );
+
+        // Mallory signs B's KEM key with her own identity key. A, who expects B's identity, rejects it.
+        let stolen = identity::sign_bundle(
+            &mallory.id_secret,
+            &identity::verify_bundle(&b.id, &b.signed, NOW).unwrap(),
+            1_000,
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(
+            start(&a.secret, &a.signed, &a.id, &b.id, &stolen, PAIR, NOW).err(),
+            Some(Error::SignatureInvalid)
+        );
+    }
+
+    #[test]
+    fn expired_or_foreign_keys_are_rejected() {
+        let (a, b) = (party(), party());
+        assert_eq!(
+            start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, PAIR, 2_001).err(),
+            Some(Error::Expired)
+        );
+        // The own secret must belong to the own signed key.
+        assert_eq!(
+            start(&b.secret, &a.signed, &a.id, &b.id, &b.signed, PAIR, NOW).err(),
+            Some(Error::InvalidKey)
+        );
+    }
+}
