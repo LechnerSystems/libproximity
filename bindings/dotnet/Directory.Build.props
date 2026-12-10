@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- The repository uses SHA-256 object names. The Git task of the .NET SDK cannot read such a repository
+         and fails the build, so the SDK must not query Git. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+</Project>

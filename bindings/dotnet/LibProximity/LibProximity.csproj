@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <!-- iOS and Mac Catalyst link the library statically through __Internal. That needs the IOS or
+         MACCATALYST symbol of their target frameworks, which only build on macOS with the ios and
+         maccatalyst workloads. -->
+    <TargetFrameworks Condition="'$(IncludeIos)' == 'true'">net10.0;net10.0-ios;net10.0-maccatalyst</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- CS1591: the generated P/Invoke file has no XML comments on its struct fields. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <PackageId>LibProximity</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Lechner Systems</Authors>
+    <Description>Location and proximity features that resist tracking: fixed grid, distance bands, limits, private proximity test.</Description>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/LechnerSystems/libproximity</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <!-- NativeDir holds one folder per runtime identifier with the native library in it, for example
+       win-x64/proximity.dll, linux-x64/libproximity.so, android-arm64/libproximity.so, ios-arm64/libproximity.a.
+       Simulator and Mac Catalyst need their own folders: without them NuGet falls back to the iOS device library. -->
+  <ItemGroup Condition="'$(NativeDir)' != ''">
+    <None Include="$(NativeDir)/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>
