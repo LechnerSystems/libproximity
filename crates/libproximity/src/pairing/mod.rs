@@ -1,0 +1,67 @@
+//! Layer 3: signatures, authenticated hybrid key exchange and the private equality test.
+//!
+//! Suite `0x01`: ECDH and ECDSA on P-384, ML-KEM-1024, ML-DSA-87, SHA3-256, HMAC-SHA-256.
+
+pub mod ake;
+pub(crate) mod drbg;
+pub mod identity;
+pub mod kem;
+pub mod pet;
+
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Identifier of a pair of parties, chosen by the application. It enters every key derivation.
+pub type PairId = [u8; 16];
+
+/// Uncompressed P-384 point: one byte `0x04`, then X and Y with 48 bytes each.
+pub(crate) const POINT_LEN: usize = 97;
+pub(crate) const SCALAR_LEN: usize = 48;
+/// ML-KEM-1024 encapsulation key and ciphertext (FIPS 203, Table 3).
+pub(crate) const MLKEM_LEN: usize = 1568;
+/// Composite KEM key and composite ciphertext: curve point, then the ML-KEM-1024 part.
+pub(crate) const KEM_LEN: usize = POINT_LEN + MLKEM_LEN;
+/// ML-DSA-87 public key and signature (FIPS 204, Table 2).
+pub(crate) const MLDSA_KEY_LEN: usize = 2592;
+pub(crate) const MLDSA_SIG_LEN: usize = 4627;
+/// ECDSA signature in the plain format of BSI TR-03111: r and s with 48 bytes each.
+pub(crate) const ECDSA_SIG_LEN: usize = 96;
+/// Version, suite and type.
+pub(crate) const HEADER_LEN: usize = 3;
+
+/// A 256-bit symmetric key: the pair key `k_AB` or the key a client shares with the server.
+/// Erased when dropped. It leaves the library only through [`PairKey::export`].
+pub struct PairKey(Zeroizing<[u8; 32]>);
+
+impl PairKey {
+    /// A key from an existing end-to-end encrypted channel, or a previously exported key.
+    pub fn from_bytes(mut k: [u8; 32]) -> PairKey {
+        let key = PairKey(Zeroizing::new(k));
+        k.zeroize();
+        key
+    }
+
+    /// Explicit export, for example into the platform's key store.
+    pub fn export(&self) -> Zeroizing<[u8; 32]> {
+        self.0.clone()
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for PairKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PairKey(..)")
+    }
+}
+
+/// HMAC-SHA-256 over the concatenation of `parts`.
+pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    // HMAC accepts keys of any length, so this cannot fail.
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC key of any length");
+    parts.iter().for_each(|part| mac.update(part));
+    Zeroizing::new(mac.finalize().into_bytes().into())
+}
