@@ -55,13 +55,13 @@ Both positions are set to the centre of their cell before any distance is comput
 
 Layer 1 uses the squares of the Military Grid Reference System (MGRS). The default is the 10 km squares. The application can switch to the 1 km squares. The standard has no other sizes between 1 km and 10 km. The standard for it is NGA.STND.0037, version 2.0.0, by the National Geospatial-Intelligence Agency. The grid is based on UTM coordinates in 60 zones, each 6 degrees of longitude wide, between 80 degrees south and 84 degrees north, with exceptions at southern Norway and Svalbard. The reference system is WGS 84. A square is named by the coordinate of its south-west corner, shortened to the required number of digits, for example `18SUU8301` for a 1000-metre square. The standard shortens by truncation, not by rounding. For the USA, FGDC-STD-011-2001 defines the same grid as the U.S. National Grid.
 
-The conversion from latitude and longitude to UTM coordinates follows IOGP 373-7-2, section 3.2.3.1, with the JHS formulas recommended there. The UTM parameters are in Table 4 of that document: scale factor 0.9996 and false easting 500,000 m at the central meridian, false northing 0 m at the equator in the northern hemisphere and 10,000,000 m in the southern hemisphere. For WGS 84 the document gives a = 6,378,137 m and 1/f = 298.2572236.
+The crate `geoconvert` converts latitude and longitude to UTM coordinates at run time. It is a translation of a part of GeographicLib to Rust and uses a Krüger series of order 6, not the JHS formulas from IOGP 373-7-2, section 3.2.3.1. The UTM parameters are the ones in Table 4 of that document: scale factor 0.9996 and false easting 500,000 m at the central meridian, false northing 0 m at the equator in the northern hemisphere and 10,000,000 m in the southern hemisphere. For WGS 84 the crate uses a = 6,378,137 m and 1/f = 298.257223563. The document gives the same value rounded to 1/f = 298.2572236.
 
 The KU Leuven study supports the protection for such square grids: LOVOO uses cells of 1 × 1 km, Tinder cells of 1 × 1 mile. Both compute distances only from the cell coordinates, and according to the study exact trilateration is then no longer possible. Rounding the distance instead of the positions is not enough, because rounded distances can be trilaterated too.
 
 ### Distance
 
-The distance is the great-circle distance between the centres of the two cells. For this, the centres are converted back to latitude φ and longitude λ with the JHS formulas from IOGP 373-7-2.
+The distance is the great-circle distance between the centres of the two cells. For this, `geoconvert` converts the centres back to latitude φ and longitude λ.
 
 ```latex
 d = 2R \arcsin\sqrt{\sin^2\frac{\varphi_B-\varphi_A}{2} + \cos\varphi_A\cos\varphi_B\,\sin^2\frac{\lambda_B-\lambda_A}{2}}, \qquad s = \min\{\, b_i \in B : d \le b_i \,\}
@@ -320,7 +320,7 @@ The table shows the preselected Rust crates and what their documentation says ab
 | ML-KEM-1024 | `ml-kem` 0.3.7 or `libcrux-ml-kem` 0.0.13 | `ml-kem`: FIPS 203 final, never independently audited. `libcrux-ml-kem`: parts formally verified with hax and F\*, constant time described as "best effort". |
 | ECDH and ECDSA on P-384 | `p384` 0.14.0 | Features `ecdh` and `ecdsa`. Never independently audited. One arithmetic core comes from the formally verified fiat-crypto. |
 | ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The page does not mention the context or the "hedged" variant. |
-| HMAC\_DRBG | `hmac-drbg` 0.3.0 | Does not mention SP 800-90A. A reseed is not described. |
+| HMAC\_DRBG | Own implementation on `hmac` 0.13.0 and `sha2` 0.11 | Follows SP 800-90A, section 10.1.2, with a reseed before every output, and is tested with NIST test vectors. The crate `hmac-drbg` 0.3.0 was not chosen: its documentation does not mention SP 800-90A and describes no reseed. |
 | SHA-3 and HMAC | `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
 | MGRS and UTM | `geoconvert` 1.0.2 | Translation of a part of GeographicLib to Rust |
 | Erasing secrets | `zeroize` 1.9.2 | Erases memory in a way that the compiler does not remove the step |
@@ -366,27 +366,31 @@ Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
 
 // bands: no default values
 Bands::new(upper_limits_m: &[u32]) -> Result<Bands, Error>
-Bands::between(&self, a: &Cell, b: &Cell) -> Band
+Bands::between(&self, a: &Cell, b: &Cell) -> Result<Band, Error>   // InvalidConfig if the lowest limit is below the cell size or the cells differ in size
 
-// limits: stateless, no default values, the app stores LimitState
+// limits: stateless, no default values, the app stores LimitState and SybilState
 LimitPolicy::new(config: LimitConfig) -> Result<LimitPolicy, Error>
 check_move(p: &LimitPolicy, s: &LimitState, to: &Cell, at_unix_s: i64) -> (Decision, LimitState)
 check_query(p: &LimitPolicy, s: &LimitState, target: TargetId, from: &Cell, at_unix_s: i64) -> (Decision, LimitState)
+check_sybil(p: &LimitPolicy, s: &SybilState, account: AccountId, at_unix_s: i64) -> (bool, SybilState)   // one SybilState per target and device or network, true is the signal
+LimitState::to_bytes(&self) -> Vec<u8>, LimitState::from_bytes(bytes: &[u8]) -> Result<LimitState, Error>   // SybilState likewise, empty input is a new state
 
 // identity: ECDSA + ML-DSA-87, only for the hybrid signature
 identity::generate() -> Result<(IdentityKey, IdentitySecret), Error>
 identity::sign_bundle(id: &IdentitySecret, bundle: &PublicBundle,
                       not_before_unix_s: u64, not_after_unix_s: u64) -> Result<SignedBundle, Error>
 identity::verify_bundle(id: &IdentityKey, signed: &SignedBundle, now_unix_s: u64) -> Result<PublicBundle, Error>
+IdentitySecret::export(&self) -> Zeroizing<Vec<u8>>, IdentitySecret::from_bytes(bytes: &[u8]) -> Result<IdentitySecret, Error>
 
 // pairing::kem: ECDH + ML-KEM-1024, derivation per SP 800-56C
 kem::keypair() -> Result<(PublicBundle, SecretBundle), Error>
+SecretBundle::export(&self) -> Zeroizing<Vec<u8>>, SecretBundle::from_bytes(bytes: &[u8]) -> Result<SecretBundle, Error>
 
 // pairing::ake: authenticated exchange per SP 800-227, section 5.2.5
 // applies between two parties and between client and server
-ake::start(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey, peer: &SignedBundle,
+ake::start(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
            pair_id: PairId, now_unix_s: u64) -> Result<(InitState, InitMsg), Error>      // A
-ake::respond(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey, peer: &SignedBundle,
+ake::respond(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
              msg: &InitMsg, pair_id: PairId, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>  // B
 ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, ConfirmMsg), Error>        // A
 ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<PairKey, Error>                  // B
@@ -396,11 +400,13 @@ PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 pet::cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error>     // grid 0 to 2, side length from 1000 m
 pet::chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey)   // consumes k_AB, one chain per direction
 ChainKey::advance(self, to_ctr: u64) -> Result<ChainKey, Error>       // deletes the old chain key
+ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
 pet::responder_msg(chain: &ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> ResponderMsg             // B
 pet::initiator_msg(chain: &ChainKey, grid: u8, own: u32) -> InitiatorMsg                              // A
 pet::server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error>            // server, rejects old counters
 pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg)
     -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B
+PetServerState::to_bytes(&self) -> Vec<u8>, PetServerState::from_bytes(bytes: &[u8]) -> Result<PetServerState, Error>   // empty input is a new state
 pet::finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>                         // A
 
 // release: verify the signature file of a release
@@ -437,9 +443,11 @@ int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 
 int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+                     const uint8_t *own_id, size_t own_id_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                      const uint8_t pair_id[16], uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
 int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+                       const uint8_t *own_id, size_t own_id_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                        const uint8_t *init_msg, size_t init_len, const uint8_t pair_id[16], uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
@@ -451,6 +459,8 @@ void    lp_ake_state_free(lp_ake_state *state);
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
 int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
+int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);
+int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
 int32_t lp_pet_responder_msg(const lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
 int32_t lp_pet_initiator_msg(const lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
@@ -484,6 +494,14 @@ All numbers are big-endian. Messages with keys or signatures start with version,
 | `InitiatorMsg` | Version `0x01` · type `0x07` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m_A` 5 B | 33 B |
 | `ServerMsg` | Version `0x01` · type `0x08` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m` 5 B | 33 B |
 | `ReleaseSignature` | Version `0x01` · suite · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
+| `LimitState` | Version `0x01` · type `0x0B` · end of lockout i64 · last position: flag 1 B, then cell and time i64 if the flag is 1 · count u16, then per own cell: cell, time i64 · count u16, then per query: target 16 B, cell, time i64 | variable |
+| `SybilState` | Version `0x01` · type `0x0C` · count u16, then per account: account 16 B, time i64 | 4 B + 24 B per account |
+| `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, value `m_B` 5 B | 29 B + 14 B per open `m_B` |
+| `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
+| `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
+| `ChainKey` | Version `0x01` · type `0x10` · `pair_id` 16 B · direction 1 B · counter u64 · chain key 32 B | 59 B |
+
+The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In the stored states a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64.
 
 Both signatures in the `SignedBundle` cover the `PublicBundle` and the two times. The messages of the equality test carry no suite byte. Their values are numbers modulo p and need 33 bits, that is 5 bytes. The receiver rejects values that are not smaller than p.
 
@@ -524,14 +542,14 @@ var band = bands.Between(a, b);
 
 | Platform | Package | Tooling |
 | --- | --- | --- |
-| Rust | Crate `libproximity` | Cargo |
+| Rust | Crate `libproximity`, as a `.crate` file on the GitHub release or as a git dependency on the release tag | Cargo |
 | .NET and MAUI | NuGet `LibProximity` | `csbindgen`, native libraries under `runtimes/<rid>/native/`, iOS statically through `__Internal` |
-| Android | Maven AAR | `uniffi`, `cargo-ndk` |
-| iOS and macOS | Swift package with `.xcframework` | `uniffi` |
-| Node.js | npm `libproximity` | `napi-rs` |
-| Browser | npm `libproximity-wasm` | `wasm-pack` |
+| Android | Maven AAR `at.lechner-systems:libproximity` | `uniffi`, `cargo-ndk` |
+| iOS and macOS | Swift package with the `.xcframework` in the commit of the release tag, and as a zip file on the GitHub release | `uniffi` |
+| Node.js | npm `@lechnersystems/libproximity` | `napi-rs` |
+| Browser | npm `@lechnersystems/libproximity-wasm` | `wasm-pack` |
 
-All packages are built in CI from the same commit and signed through the registries' mechanisms, npm packages with provenance. The release signature with ML-DSA-87 and ECDSA P-384 comes on top. License: Apache-2.0 or MIT, so commercial apps can include the library too.
+All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation that was read describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: Apache-2.0 or MIT, so commercial apps can include the library too.
 
 ## Limitations and open questions
 
@@ -541,7 +559,7 @@ All packages are built in CI from the same commit and signed through the registr
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
 - In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
 - Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing holds only if the positions of these parties do not reach it otherwise.
-- The MGRS standard NGA.STND.0037 was read from a copy on a third-party site, because the NGA server was unreachable. The NGA formula document (NGA.SIG.0012) could not be retrieved. The conversion formulas therefore come from IOGP 373-7-2.
+- The MGRS standard NGA.STND.0037 was read from a copy on a third-party site, because the NGA server was unreachable. The NGA formula document (NGA.SIG.0012) could not be retrieved. The conversion therefore relies on the crate `geoconvert` and through it on GeographicLib. It was not compared with the NGA formulas.
 - The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions. An independent review run recomputed them and found errors, which have been fixed. That does not replace an external audit.
 - The deviations from the paper in layer 3 and the ratchet of the pair key are the project's own definitions. A second review found the gaps they close. The proof in the paper does not cover them, and a proof of their own is missing.
 - No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
