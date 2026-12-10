@@ -1,0 +1,57 @@
+use core::fmt;
+
+/// Error model of the whitepaper. The discriminant is the stable code used by the C ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum Error {
+    /// Latitude outside ±90°, `NaN`, position outside the UTM range.
+    InvalidCoordinate = 1,
+    /// Bands not ascending, a threshold of the limits is missing, side length below 1000 m.
+    InvalidConfig = 2,
+    /// Message too short, wrong type, value not smaller than p.
+    Malformed = 3,
+    /// Unknown version byte.
+    UnsupportedVersion = 4,
+    /// A received key fails the checks of FIPS 203 section 7.2 or SP 800-56A.
+    InvalidKey = 5,
+    /// The operating system delivers no entropy.
+    RandomFailure = 6,
+    /// The key confirmation does not match.
+    ConfirmationFailed = 7,
+    /// Counter not larger than the last one, or `m_B` already evaluated.
+    StaleCounter = 8,
+    /// One of the two signatures is invalid.
+    SignatureInvalid = 9,
+    /// Unknown suite byte.
+    UnsupportedSuite = 10,
+    /// The signed key is not yet valid or no longer valid.
+    Expired = 11,
+}
+
+impl Error {
+    /// Stable numeric code, identical in every binding.
+    pub fn code(self) -> i32 {
+        self as i32
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Error::InvalidCoordinate => "invalid coordinate",
+            Error::InvalidConfig => "invalid configuration",
+            Error::Malformed => "malformed message",
+            Error::UnsupportedVersion => "unsupported version",
+            Error::InvalidKey => "invalid key",
+            Error::RandomFailure => "random number generator failure",
+            Error::ConfirmationFailed => "key confirmation failed",
+            Error::StaleCounter => "stale counter",
+            Error::SignatureInvalid => "invalid signature",
+            Error::UnsupportedSuite => "unsupported suite",
+            Error::Expired => "key not valid at this time",
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for Error {}
