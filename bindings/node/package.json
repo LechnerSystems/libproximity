@@ -1,0 +1,40 @@
+{
+  "name": "@lechnersystems/libproximity",
+  "version": "0.1.0",
+  "description": "Location and proximity features that resist tracking: fixed grid, distance bands, limits, private proximity test",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LechnerSystems/libproximity.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "*.node"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "napi": {
+    "binaryName": "libproximity",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release",
+    "test": "node ../js-smoke.cjs ."
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.12.0"
+  }
+}
