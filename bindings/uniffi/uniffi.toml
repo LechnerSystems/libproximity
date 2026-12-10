@@ -1,0 +1,10 @@
+[bindings.kotlin]
+package_name = "at.lechnersystems.libproximity"
+cdylib_name = "proximity_uniffi"
+# The Kotlin binding ships only as an Android library.
+android = true
+
+[bindings.swift]
+module_name = "LibProximity"
+ffi_module_name = "LibProximityFFI"
+ffi_module_filename = "LibProximityFFI"

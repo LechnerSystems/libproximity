@@ -1,0 +1,446 @@
+//! Kotlin and Swift bindings. Every function goes through the C ABI of `libproximity-ffi`.
+//!
+//! Keys, messages and stored states are byte arrays in the message format v1. Cells are MGRS references.
+
+// The parameter lists are the ones of the C ABI.
+#![allow(clippy::too_many_arguments)]
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use proximity::bridge;
+
+uniffi::setup_scaffolding!();
+
+/// The error model of libproximity. The order follows the error codes 1 to 11.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error)]
+pub enum ProximityError {
+    InvalidCoordinate,
+    InvalidConfig,
+    Malformed,
+    UnsupportedVersion,
+    InvalidKey,
+    RandomFailure,
+    ConfirmationFailed,
+    StaleCounter,
+    SignatureInvalid,
+    UnsupportedSuite,
+    Expired,
+}
+
+impl std::fmt::Display for ProximityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for ProximityError {}
+
+impl From<i32> for ProximityError {
+    fn from(code: i32) -> Self {
+        use ProximityError::*;
+        const ALL: [ProximityError; 11] = [
+            InvalidCoordinate,
+            InvalidConfig,
+            Malformed,
+            UnsupportedVersion,
+            InvalidKey,
+            RandomFailure,
+            ConfirmationFailed,
+            StaleCounter,
+            SignatureInvalid,
+            UnsupportedSuite,
+            Expired,
+        ];
+        // The C ABI returns no other codes. `Malformed` is the answer to anything unreadable.
+        ALL.get((code - 1) as usize).copied().unwrap_or(Malformed)
+    }
+}
+
+type Result<T> = std::result::Result<T, ProximityError>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A poisoned lock only means that another thread panicked. The handle itself stays valid.
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(uniffi::Record)]
+pub struct StickyCell {
+    pub cell_ref: String,
+    pub slot: u64,
+}
+
+/// Thresholds of the limits. There are no default values: every field must be larger than 0.
+#[derive(uniffi::Record)]
+pub struct LimitConfig {
+    pub max_speed_m_s: u32,
+    pub lockout_s: u32,
+    pub max_cells_per_hour: u32,
+    pub max_query_cells_per_target: u32,
+    pub query_window_s: u32,
+    pub max_accounts_per_origin: u32,
+    pub sybil_window_s: u32,
+}
+
+impl LimitConfig {
+    fn raw(&self) -> bridge::LimitConfig {
+        bridge::LimitConfig {
+            max_speed_m_s: self.max_speed_m_s,
+            lockout_s: self.lockout_s,
+            max_cells_per_hour: self.max_cells_per_hour,
+            max_query_cells_per_target: self.max_query_cells_per_target,
+            query_window_s: self.query_window_s,
+            max_accounts_per_origin: self.max_accounts_per_origin,
+            sybil_window_s: self.sybil_window_s,
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum Decision {
+    Allow,
+    Degrade,
+    Deny,
+}
+
+/// The decision and the new state, which the application stores in place of the old one.
+#[derive(uniffi::Record)]
+pub struct LimitResult {
+    pub decision: Decision,
+    pub state: Vec<u8>,
+}
+
+impl From<(u8, Vec<u8>)> for LimitResult {
+    fn from((decision, state): (u8, Vec<u8>)) -> Self {
+        let decision = match decision {
+            0 => Decision::Allow,
+            1 => Decision::Degrade,
+            _ => Decision::Deny,
+        };
+        LimitResult { decision, state }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SybilResult {
+    pub signal: bool,
+    pub state: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct KeyPair {
+    pub public_key: Vec<u8>,
+    pub secret_key: Vec<u8>,
+}
+
+/// The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.
+#[derive(uniffi::Record)]
+pub struct AkeParties {
+    pub own_secret: Vec<u8>,
+    pub own_signed: Vec<u8>,
+    pub own_id: Vec<u8>,
+    pub peer_id: Vec<u8>,
+    pub peer_signed: Vec<u8>,
+}
+
+impl AkeParties {
+    fn raw(&self) -> bridge::AkeParties<'_> {
+        bridge::AkeParties {
+            own_secret: &self.own_secret,
+            own_signed: &self.own_signed,
+            own_id: &self.own_id,
+            peer_id: &self.peer_id,
+            peer_signed: &self.peer_signed,
+        }
+    }
+}
+
+/// State of a running key exchange. Contains secret values.
+#[derive(uniffi::Object)]
+pub struct AkeState(Mutex<bridge::AkeState>);
+
+#[derive(uniffi::Record)]
+pub struct AkeStep {
+    pub state: Arc<AkeState>,
+    pub message: Vec<u8>,
+}
+
+impl From<(bridge::AkeState, Vec<u8>)> for AkeStep {
+    fn from((state, message): (bridge::AkeState, Vec<u8>)) -> Self {
+        AkeStep {
+            state: Arc::new(AkeState(Mutex::new(state))),
+            message,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct AkeResult {
+    pub pair_key: Vec<u8>,
+    pub confirm_message: Vec<u8>,
+}
+
+/// Chain key of one direction.
+#[derive(uniffi::Object)]
+pub struct Chain(Mutex<bridge::Chain>);
+
+#[derive(uniffi::Record)]
+pub struct Chains {
+    pub dir0: Arc<Chain>,
+    pub dir1: Arc<Chain>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ServerAnswer {
+    pub message: Vec<u8>,
+    pub state: Vec<u8>,
+}
+
+/// Snaps a position to its cell. `precision_m` is 1000 or 10000.
+#[uniffi::export(default(precision_m = 10000))]
+pub fn grid_snap(lat: f64, lng: f64, precision_m: u32) -> Result<String> {
+    Ok(bridge::grid_snap(precision_m, lat, lng)?)
+}
+
+/// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+#[uniffi::export]
+pub fn grid_snap_sticky(
+    precision_m: u32,
+    prev_cell_ref: String,
+    lat: f64,
+    lng: f64,
+    margin_m: u32,
+    prev_slot: u64,
+    at_unix_s: u64,
+    interval_s: u32,
+) -> Result<StickyCell> {
+    let (cell_ref, slot) = bridge::grid_snap_sticky(
+        precision_m,
+        &prev_cell_ref,
+        lat,
+        lng,
+        margin_m,
+        prev_slot,
+        at_unix_s,
+        interval_s,
+    )?;
+    Ok(StickyCell { cell_ref, slot })
+}
+
+/// Index of the band between two cells. An index equal to the number of limits means: beyond the largest limit.
+#[uniffi::export]
+pub fn bands_between(limits_m: Vec<u32>, cell_ref_a: String, cell_ref_b: String) -> Result<u8> {
+    Ok(bridge::bands_between(&limits_m, &cell_ref_a, &cell_ref_b)?)
+}
+
+/// Checks a new own position. `state` is empty before the first call.
+#[uniffi::export]
+pub fn limits_check_move(
+    config: LimitConfig,
+    state: Vec<u8>,
+    to_cell_ref: String,
+    at_unix_s: i64,
+) -> Result<LimitResult> {
+    Ok(bridge::limits_check_move(&config.raw(), &state, &to_cell_ref, at_unix_s)?.into())
+}
+
+/// Checks a query for a target (16 bytes) from the own cell.
+#[uniffi::export]
+pub fn limits_check_query(
+    config: LimitConfig,
+    state: Vec<u8>,
+    target: Vec<u8>,
+    from_cell_ref: String,
+    at_unix_s: i64,
+) -> Result<LimitResult> {
+    Ok(
+        bridge::limits_check_query(&config.raw(), &state, &target, &from_cell_ref, at_unix_s)?
+            .into(),
+    )
+}
+
+/// Counts the accounts (16 bytes each) of one device or network that query the same target.
+#[uniffi::export]
+pub fn limits_check_sybil(
+    config: LimitConfig,
+    state: Vec<u8>,
+    account: Vec<u8>,
+    at_unix_s: i64,
+) -> Result<SybilResult> {
+    let (signal, state) = bridge::limits_check_sybil(&config.raw(), &state, &account, at_unix_s)?;
+    Ok(SybilResult { signal, state })
+}
+
+#[uniffi::export]
+pub fn identity_generate() -> Result<KeyPair> {
+    let (public_key, secret_key) = bridge::identity_generate()?;
+    Ok(KeyPair {
+        public_key,
+        secret_key,
+    })
+}
+
+#[uniffi::export]
+pub fn identity_sign_bundle(
+    id_secret: Vec<u8>,
+    bundle: Vec<u8>,
+    not_before_unix_s: u64,
+    not_after_unix_s: u64,
+) -> Result<Vec<u8>> {
+    Ok(bridge::identity_sign_bundle(
+        &id_secret,
+        &bundle,
+        not_before_unix_s,
+        not_after_unix_s,
+    )?)
+}
+
+#[uniffi::export]
+pub fn identity_verify_bundle(
+    id_public: Vec<u8>,
+    signed_bundle: Vec<u8>,
+    now_unix_s: u64,
+) -> Result<()> {
+    Ok(bridge::identity_verify_bundle(
+        &id_public,
+        &signed_bundle,
+        now_unix_s,
+    )?)
+}
+
+#[uniffi::export]
+pub fn kem_keypair() -> Result<KeyPair> {
+    let (public_key, secret_key) = bridge::kem_keypair()?;
+    Ok(KeyPair {
+        public_key,
+        secret_key,
+    })
+}
+
+/// A, step 2. `pair_id` has 16 bytes.
+#[uniffi::export]
+pub fn ake_start(parties: AkeParties, pair_id: Vec<u8>, now_unix_s: u64) -> Result<AkeStep> {
+    Ok(bridge::ake_start(&parties.raw(), &pair_id, now_unix_s)?.into())
+}
+
+/// B, step 3. `pair_id` has 16 bytes.
+#[uniffi::export]
+pub fn ake_respond(
+    parties: AkeParties,
+    init_message: Vec<u8>,
+    pair_id: Vec<u8>,
+    now_unix_s: u64,
+) -> Result<AkeStep> {
+    Ok(bridge::ake_respond(&parties.raw(), &init_message, &pair_id, now_unix_s)?.into())
+}
+
+#[uniffi::export]
+impl AkeState {
+    /// A, step 4. The state is used up.
+    pub fn finish(&self, resp_message: Vec<u8>) -> Result<AkeResult> {
+        let (pair_key, confirm_message) = lock(&self.0).finish(&resp_message)?;
+        Ok(AkeResult {
+            pair_key: pair_key.to_vec(),
+            confirm_message,
+        })
+    }
+
+    /// B, step 5: returns the pair key. The state is used up.
+    pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).confirm(&confirm_message)?.to_vec())
+    }
+}
+
+#[uniffi::export]
+pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
+    Ok(bridge::pet_cell(grid, side_m, lat, lng)?)
+}
+
+/// Starts one chain per direction from the pair key (32 bytes). `pair_id` has 16 bytes.
+/// The caller erases its own copy of the pair key.
+#[uniffi::export]
+pub fn pet_chains(mut pair_key: Vec<u8>, pair_id: Vec<u8>) -> Result<Chains> {
+    let (dir0, dir1) = bridge::pet_chains(&mut pair_key, &pair_id)?;
+    Ok(Chains {
+        dir0: Arc::new(Chain(Mutex::new(dir0))),
+        dir1: Arc::new(Chain(Mutex::new(dir1))),
+    })
+}
+
+#[uniffi::export]
+impl Chain {
+    /// Reads an exported chain.
+    #[uniffi::constructor]
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Arc<Chain>> {
+        Ok(Arc::new(Chain(Mutex::new(bridge::Chain::import(&bytes)?))))
+    }
+
+    /// Exports the chain so a device can keep it across restarts. Store the bytes like a key.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).export()?)
+    }
+
+    /// Advances the chain to a larger counter and erases the old chain key.
+    pub fn advance(&self, to_ctr: u64) -> Result<()> {
+        Ok(lock(&self.0).advance(to_ctr)?)
+    }
+
+    /// B. `server_key` has 32 bytes.
+    pub fn responder_msg(&self, server_key: Vec<u8>, grid: u8, cell: u32) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).responder_msg(&server_key, grid, cell)?)
+    }
+
+    /// A.
+    pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).initiator_msg(grid, cell)?)
+    }
+
+    /// A: true when both sides are in the same cell of this grid.
+    pub fn finish(&self, grid: u8, server_message: Vec<u8>) -> Result<bool> {
+        Ok(lock(&self.0).finish(grid, &server_message)?)
+    }
+}
+
+/// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
+#[uniffi::export]
+pub fn pet_server_store(state: Vec<u8>, responder_message: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::pet_server_store(&state, &responder_message)?)
+}
+
+/// Server: answers a message from A. Save the new state in the same indivisible step.
+#[uniffi::export]
+pub fn pet_server_eval(
+    server_key: Vec<u8>,
+    state: Vec<u8>,
+    initiator_message: Vec<u8>,
+) -> Result<ServerAnswer> {
+    let (message, state) = bridge::pet_server_eval(&server_key, &state, &initiator_message)?;
+    Ok(ServerAnswer { message, state })
+}
+
+/// Verifies the signature file of a release over its checksum file.
+#[uniffi::export]
+pub fn release_verify(checksums: Vec<u8>, signature: Vec<u8>, release_key: Vec<u8>) -> Result<()> {
+    Ok(bridge::release_verify(
+        &checksums,
+        &signature,
+        &release_key,
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_codes_map_in_order() {
+        assert_eq!(ProximityError::from(1), ProximityError::InvalidCoordinate);
+        assert_eq!(ProximityError::from(11), ProximityError::Expired);
+        assert_eq!(
+            grid_snap(91.0, 0.0, 10_000),
+            Err(ProximityError::InvalidCoordinate)
+        );
+        assert_eq!(grid_snap(48.2082, 16.3738, 10_000).unwrap(), "33UXP04");
+    }
+}

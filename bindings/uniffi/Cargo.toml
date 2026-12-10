@@ -1,0 +1,25 @@
+[package]
+name = "libproximity-uniffi"
+description = "Kotlin and Swift bindings of libproximity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "proximity_uniffi"
+crate-type = ["cdylib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+libproximity-ffi = { path = "../../crates/libproximity-ffi" }
+uniffi = "=0.33.0"
