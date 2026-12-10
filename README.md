@@ -1,0 +1,144 @@
+# libproximity
+
+libproximity lets an app show how near two people are without giving away where they are. It snaps
+positions to a fixed grid, answers with distance bands, limits what one account can probe, and offers a
+private proximity test in which the server learns no position. [WHITEPAPER.md](WHITEPAPER.md) describes the
+design and the standards behind it.
+
+The library only computes. It has no network or database access, so the app calls it on the server or the
+device and stores all data itself.
+
+The code has had no external audit. Do not use layer 3 in production before one.
+
+## Layers
+
+| Layer | Module | What it does |
+| --- | --- | --- |
+| 1 | `grid`, `bands` | MGRS cells of 10 km or 1 km, distance between cell centres, distance bands |
+| 2 | `limits` | Speed rule with lockout, cells per hour, query budget per target, Sybil signal |
+| 3 | `pairing` | Hybrid key exchange (P-384 and ML-KEM-1024), hybrid signatures (ECDSA and ML-DSA-87), private equality test |
+| | `harness` | Attack test suite that an app runs against its own location API |
+
+Layer 3 and the release signature sit behind the Cargo feature `pairing`.
+
+## Rust
+
+```toml
+[dependencies]
+libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v0.1.0" }
+```
+
+```rust
+use libproximity::{Bands, Grid, LatLng};
+
+let grid = Grid::default(); // 10 km squares, Grid::mgrs(1000) for 1 km
+let a = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
+let b = grid.snap(LatLng { lat: 48.1920, lng: 16.3150 })?;
+
+let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
+let band = bands.between(&a, &b)?;
+```
+
+The app stores only `a.reference()`, for example `33UXP04`.
+
+To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
+call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
+sample application that passes and a leaky one that fails. Run the suite only against your own systems or
+with the operator's permission.
+
+## Packages
+
+Each release is built from one commit. NuGet, Maven and npm packages go to GitHub Packages, which asks for
+a GitHub token on every install, also for public packages. The crate file is attached to the GitHub
+release. The Swift package lies in the commit of the release tag with its `.xcframework`, so it also
+resolves from a private repository.
+
+| Platform | Package | Source |
+| --- | --- | --- |
+| Rust | `libproximity` | Git dependency on the release tag, or the `.crate` file of the release |
+| .NET and MAUI | NuGet `LibProximity` | `https://nuget.pkg.github.com/LechnerSystems/index.json` |
+| Android | Maven `at.lechner-systems:libproximity` | `https://maven.pkg.github.com/lechnersystems/libproximity` |
+| iOS, Mac Catalyst and macOS | Swift package `LibProximity` | This repository at the release tag |
+| Node.js | npm `@lechnersystems/libproximity` | `https://npm.pkg.github.com` |
+| Browser | npm `@lechnersystems/libproximity-wasm` | `https://npm.pkg.github.com` |
+| C | `libproximity.h` | [crates/libproximity-ffi/include](crates/libproximity-ffi/include/libproximity.h) |
+
+The Linux libraries of the NuGet and the Node.js package run on x64 and arm64 with glibc 2.17 or newer.
+The NuGet package also carries the libraries for Android, iOS and Mac Catalyst.
+
+Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
+arrays in the message format v1, cells as MGRS references.
+
+```csharp
+using LibProximity;
+
+var grid = Grid.Default();
+var a = grid.Snap(48.2082, 16.3738);
+var b = grid.Snap(48.1920, 16.3150);
+
+var bands = new Bands(10000, 25000, 50000, 100000);
+var band = bands.Between(a, b);
+```
+
+## Repository layout
+
+| Path | Content |
+| --- | --- |
+| `crates/libproximity` | The Rust crate |
+| `crates/libproximity-ffi` | C ABI, header, and the generator for the C# P/Invoke file |
+| `bindings/dotnet` | .NET wrapper and a smoke test |
+| `bindings/uniffi` | Kotlin and Swift bindings |
+| `bindings/android` | Gradle project of the AAR |
+| `bindings/swift` | Template of the Swift package manifest |
+| `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
+
+## Building and testing
+
+```sh
+cargo test --all-features                                    # core, C ABI and uniffi crate
+cargo build -p libproximity-ffi --features csharp            # regenerate the C# P/Invoke file
+dotnet run --project bindings/dotnet/Smoke -p:NativeLib=<absolute path of the built C library>
+wasm-pack build bindings/wasm --target nodejs --out-dir pkg && node bindings/js-smoke.cjs bindings/wasm/pkg/libproximity_wasm.js
+cd bindings/node && npm ci && npm run build && npm test
+```
+
+`cargo test` at the repository root leaves out the Node.js and browser crates. Build those with `-p`.
+
+## Releases
+
+1. Raise `version` in `Cargo.toml` and merge the change to `main`.
+2. Start the workflow `CD` on `main`.
+
+The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
+the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
+on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
+`.xcframework`.
+
+If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
+first attempt built and skips what is already published. A new run of `CD` for the same version stops when
+its Swift binary differs from the one in the tag. In that case raise the version.
+
+### Release signature
+
+A release can carry `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it up
+once:
+
+```sh
+cargo run --example release --features pairing -p libproximity -- keygen release-key.pub release-key.secret
+```
+
+Commit `release-key.pub`, publish it in a second place that does not depend on this repository, store the
+content of `release-key.secret` as the repository secret `LP_RELEASE_KEY`, and delete the file. Without
+that secret the workflow publishes the release with no signature file and prints a warning.
+
+To check a release:
+
+```sh
+cargo run --example release --features pairing -p libproximity -- verify SHA384SUMS SHA384SUMS.sig release-key.pub
+sha384sum --check SHA384SUMS
+```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at
+your option.
