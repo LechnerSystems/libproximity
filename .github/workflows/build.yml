@@ -1,0 +1,300 @@
+# Checks the code and builds every package of a release from one commit.
+# CI calls this for pushes and pull requests, CD calls it before publishing.
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Tests with layer 3
+        # Includes the attack test suite against the sample application (tests/harness_reference.rs).
+        # The Node.js and browser bindings are tested by their own jobs.
+        run: cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
+      - name: Tests without layer 3
+        run: cargo test -p libproximity --locked
+      - name: Generated C# file is up to date
+        run: |
+          cargo build -p libproximity-ffi --features csharp --locked
+          git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
+      - name: C header matches the library
+        run: |
+          cc -Wall -Wextra -Werror crates/libproximity-ffi/tests/smoke.c -Icrates/libproximity-ffi/include -Ltarget/debug -lproximity -o "$RUNNER_TEMP/smoke"
+          LD_LIBRARY_PATH=target/debug "$RUNNER_TEMP/smoke"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: .NET binding
+        run: dotnet run --project bindings/dotnet/Smoke -p:NativeLib="$GITHUB_WORKSPACE/target/debug/libproximity.so"
+      - name: Crate file
+        run: cargo package -p libproximity --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crate
+          path: target/package/libproximity-*.crate
+          if-no-files-found: error
+
+  native:
+    name: Native ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Linux libraries are linked against glibc 2.17, the oldest one the Rust standard library supports.
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, rid: linux-x64, lib: libproximity.so, test: true }
+          - { os: ubuntu-24.04, target: aarch64-unknown-linux-gnu, rid: linux-arm64, lib: libproximity.so, test: false }
+          - { os: macos-latest, target: aarch64-apple-darwin, rid: osx-arm64, lib: libproximity.dylib, test: true }
+          - { os: macos-latest, target: x86_64-apple-darwin, rid: osx-x64, lib: libproximity.dylib, test: false }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, rid: win-x64, lib: proximity.dll, test: true }
+    env:
+      TARGET: ${{ matrix.target }}
+      RID: ${{ matrix.rid }}
+      LIB: ${{ matrix.lib }}
+      GLIBC: "2.17"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add "$TARGET"
+      # Zig links against any glibc version and for both processor types, so Linux needs no second runner
+      # and no container with an old distribution.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: runner.os == 'Linux'
+        with:
+          version: 0.17.0
+      - name: cargo-zigbuild
+        if: runner.os == 'Linux'
+        run: cargo install cargo-zigbuild --locked --version 0.24.1
+      - name: C library
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo zigbuild --release --locked -p libproximity-ffi --target "$TARGET.$GLIBC"
+          else
+            cargo build --release --locked -p libproximity-ffi --target "$TARGET"
+          fi
+          mkdir -p "natives/$RID"
+          cp "target/$TARGET/release/$LIB" "natives/$RID/"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Node.js addon
+        working-directory: bindings/node
+        run: |
+          npm ci
+          if [ "$RUNNER_OS" = Linux ]; then
+            # --cross-compile builds with the cargo-zigbuild installed above.
+            npx napi build --platform --release --cross-compile --target "$TARGET.$GLIBC"
+          else
+            npx napi build --platform --release --target "$TARGET"
+          fi
+      - name: Libraries need no newer glibc
+        if: runner.os == 'Linux'
+        run: |
+          for file in "natives/$RID/$LIB" bindings/node/*.node; do
+            newest=$(readelf --version-info --wide "$file" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+            echo "$file: ${newest:-no glibc symbol version}"
+            if [ "$(printf '%s\n' "GLIBC_$GLIBC" $newest | sort -V | tail -n 1)" != "GLIBC_$GLIBC" ]; then
+              echo "::error::$file needs $newest, allowed is GLIBC_$GLIBC at most."
+              exit 1
+            fi
+          done
+      - name: Node.js binding
+        if: matrix.test
+        working-directory: bindings/node
+        run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-${{ matrix.rid }}
+          path: natives
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-${{ matrix.target }}
+          path: |
+            bindings/node/*.node
+            bindings/node/index.js
+            bindings/node/index.d.ts
+          if-no-files-found: error
+
+  wasm:
+    name: Browser package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install wasm-pack --locked --version 0.15.1
+      - name: Browser binding
+        run: |
+          wasm-pack build bindings/wasm --target nodejs --release --out-dir "$RUNNER_TEMP/wasm-node"
+          node bindings/js-smoke.cjs "$RUNNER_TEMP/wasm-node/libproximity_wasm.js"
+      - name: Package
+        run: wasm-pack build bindings/wasm --target web --release --scope lechnersystems --out-dir pkg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          # The newest NDK of the runner aligns libraries to 16 KB pages by default.
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          cargo install cargo-ndk --locked --version 4.1.2
+      - name: Native libraries of the AAR
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -P 24 -o bindings/android/src/main/jniLibs build --release --locked -p libproximity-uniffi
+      - name: Kotlin code
+        run: |
+          cargo build --locked -p libproximity-uniffi
+          cargo run --locked -p libproximity-uniffi --features cli --bin uniffi-bindgen -- \
+            generate target/debug/libproximity_uniffi.so --language kotlin --no-format --out-dir bindings/android/src/main/kotlin
+      - name: Native libraries of the NuGet package
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o "$RUNNER_TEMP/ffi" build --release --locked -p libproximity-ffi
+          for pair in arm64-v8a:android-arm64 armeabi-v7a:android-arm x86_64:android-x64; do
+            mkdir -p "natives/${pair#*:}"
+            cp "$RUNNER_TEMP/ffi/${pair%%:*}/libproximity.so" "natives/${pair#*:}/"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-sources
+          path: bindings/android/src
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-android
+          path: natives
+          if-no-files-found: error
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.9.3
+      - name: AAR builds
+        run: gradle -p bindings/android assembleRelease -PlibVersion=0.0.0
+
+  apple:
+    name: iOS, Mac Catalyst and macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Static libraries
+        run: |
+          targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-ios-macabi x86_64-apple-ios-macabi aarch64-apple-darwin x86_64-apple-darwin"
+          rustup target add $targets
+          for target in $targets; do
+            cargo build --release --locked -p libproximity-uniffi -p libproximity-ffi --target "$target"
+          done
+      - name: Swift code
+        run: |
+          cargo run --locked -p libproximity-uniffi --features cli --bin uniffi-bindgen -- \
+            generate target/aarch64-apple-darwin/release/libproximity_uniffi.dylib --language swift --no-format --out-dir "$RUNNER_TEMP/swift"
+      - name: XCFramework
+        run: |
+          out="$RUNNER_TEMP/xcframework"
+          mkdir -p "$out/headers" "$out/ios-sim" "$out/catalyst" "$out/macos" dist
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.h" "$out/headers/"
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.modulemap" "$out/headers/module.modulemap"
+          lipo -create target/aarch64-apple-ios-sim/release/libproximity_uniffi.a target/x86_64-apple-ios/release/libproximity_uniffi.a \
+            -output "$out/ios-sim/libproximity_uniffi.a"
+          lipo -create target/aarch64-apple-ios-macabi/release/libproximity_uniffi.a target/x86_64-apple-ios-macabi/release/libproximity_uniffi.a \
+            -output "$out/catalyst/libproximity_uniffi.a"
+          lipo -create target/aarch64-apple-darwin/release/libproximity_uniffi.a target/x86_64-apple-darwin/release/libproximity_uniffi.a \
+            -output "$out/macos/libproximity_uniffi.a"
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libproximity_uniffi.a -headers "$out/headers" \
+            -library "$out/ios-sim/libproximity_uniffi.a" -headers "$out/headers" \
+            -library "$out/catalyst/libproximity_uniffi.a" -headers "$out/headers" \
+            -library "$out/macos/libproximity_uniffi.a" -headers "$out/headers" \
+            -output "$out/LibProximityFFI.xcframework"
+          (cd "$out" && zip -r -X -y "$GITHUB_WORKSPACE/dist/LibProximityFFI.xcframework.zip" LibProximityFFI.xcframework)
+          cp "$RUNNER_TEMP/swift/LibProximity.swift" dist/
+      - name: Swift package builds
+        run: |
+          package="$RUNNER_TEMP/package"
+          mkdir -p "$package/bindings/swift/Sources/LibProximity"
+          cp -R "$RUNNER_TEMP/xcframework/LibProximityFFI.xcframework" "$package/bindings/swift/"
+          cp dist/LibProximity.swift "$package/bindings/swift/Sources/LibProximity/"
+          cp bindings/swift/Package.swift.in "$package/Package.swift"
+          swift build --package-path "$package"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple
+          path: dist
+          if-no-files-found: error
+      - name: Native libraries of the NuGet package
+        run: |
+          for pair in aarch64-apple-ios:ios-arm64 aarch64-apple-ios-sim:iossimulator-arm64 x86_64-apple-ios:iossimulator-x64 \
+            aarch64-apple-ios-macabi:maccatalyst-arm64 x86_64-apple-ios-macabi:maccatalyst-x64; do
+            mkdir -p "natives/${pair#*:}"
+            cp "target/${pair%%:*}/release/libproximity.a" "natives/${pair#*:}/"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-ios
+          path: natives
+          if-no-files-found: error
+
+  nuget:
+    name: NuGet package
+    needs: [native, android, apple]
+    # macOS, because the iOS and Mac Catalyst target frameworks of the package only build there.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: natives-*
+          merge-multiple: true
+          path: natives
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet workload install ios maccatalyst
+      - name: Pack
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          dotnet pack bindings/dotnet/LibProximity -c Release -p:IncludeIos=true -p:NativeDir="$GITHUB_WORKSPACE/natives" -p:Version="$version" -o dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget
+          path: dist/*.nupkg
+          if-no-files-found: error
