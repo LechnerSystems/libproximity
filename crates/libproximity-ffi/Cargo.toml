@@ -1,0 +1,25 @@
+[package]
+name = "libproximity-ffi"
+description = "Stable C ABI of libproximity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# libproximity.so, libproximity.dylib, libproximity.a, proximity.dll
+name = "proximity"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+libproximity = { path = "../libproximity", features = ["pairing"] }
+zeroize = "1.9.2"
+
+[features]
+# Regenerates bindings/dotnet/LibProximity/NativeMethods.g.cs from this crate: cargo build -p libproximity-ffi --features csharp
+csharp = ["dep:csbindgen"]
+
+[build-dependencies]
+csbindgen = { version = "1.9.8", optional = true }
