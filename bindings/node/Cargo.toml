@@ -1,0 +1,20 @@
+[package]
+name = "libproximity-node"
+description = "Node.js binding of libproximity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libproximity-ffi = { path = "../../crates/libproximity-ffi" }
+napi = { version = "3.17.0", features = ["napi6"] }
+napi-derive = "3.8.0"
+
+[build-dependencies]
+napi-build = "2.7.0"
