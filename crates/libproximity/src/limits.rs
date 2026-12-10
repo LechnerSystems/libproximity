@@ -1,0 +1,474 @@
+//! Layer 2: limits against spoofed positions and query series.
+//!
+//! The module stores nothing. The application passes in the previous state and gets back a decision
+//! and the new state. Reactions are meant to be quiet: apply them without an error message.
+
+use crate::Error;
+use crate::grid::{Cell, haversine_m};
+use crate::wire::{Reader, TYPE_LIMIT_STATE, TYPE_SYBIL_STATE, VERSION};
+
+/// Identifier of a queried account, chosen by the application.
+pub type TargetId = [u8; 16];
+/// Identifier of a querying account, chosen by the application.
+pub type AccountId = [u8; 16];
+
+const HOUR_S: i64 = 3600;
+/// Upper bound for remembered (target, cell) pairs of one account. A full state denies new pairs.
+const MAX_QUERY_ENTRIES: usize = 1024;
+/// A point that counts toward a cell lies at most this many cell sizes from its centre, merged squares included.
+const CELL_REACH: f64 = 2.5;
+
+/// What the application should do with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Decision {
+    /// Answer normally.
+    Allow = 0,
+    /// Answer with coarser bands for this account.
+    Degrade = 1,
+    /// `check_move`: ignore the new position. `check_query`: show the target without a distance.
+    Deny = 2,
+}
+
+/// Thresholds of the rules. There are no default values: every field must be set and non-zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitConfig {
+    /// Speed between two accepted positions above which a move counts as spoofed, in metres per second.
+    pub max_speed_m_s: Option<u32>,
+    /// How long new positions are ignored after a spoofed move, in seconds.
+    pub lockout_s: Option<u32>,
+    /// Number of different own cells per hour above which bands become coarser.
+    pub max_cells_per_hour: Option<u32>,
+    /// Number of different own cells from which one target may be queried within `query_window_s`.
+    pub max_query_cells_per_target: Option<u32>,
+    /// Window for `max_query_cells_per_target`, in seconds.
+    pub query_window_s: Option<u32>,
+    /// Number of accounts on one device or network that may query the same target within `sybil_window_s`.
+    pub max_accounts_per_origin: Option<u32>,
+    /// Window for `max_accounts_per_origin`, in seconds.
+    pub sybil_window_s: Option<u32>,
+}
+
+/// A validated configuration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitPolicy {
+    max_speed_m_s: f64,
+    lockout_s: i64,
+    max_cells_per_hour: usize,
+    max_query_cells_per_target: usize,
+    query_window_s: i64,
+    max_accounts_per_origin: usize,
+    sybil_window_s: i64,
+}
+
+impl LimitPolicy {
+    pub fn new(config: LimitConfig) -> Result<LimitPolicy, Error> {
+        let set = |v: Option<u32>| v.filter(|&v| v > 0).ok_or(Error::InvalidConfig);
+        Ok(LimitPolicy {
+            max_speed_m_s: f64::from(set(config.max_speed_m_s)?),
+            lockout_s: i64::from(set(config.lockout_s)?),
+            max_cells_per_hour: set(config.max_cells_per_hour)? as usize,
+            max_query_cells_per_target: set(config.max_query_cells_per_target)? as usize,
+            query_window_s: i64::from(set(config.query_window_s)?),
+            max_accounts_per_origin: set(config.max_accounts_per_origin)? as usize,
+            sybil_window_s: i64::from(set(config.sybil_window_s)?),
+        })
+    }
+}
+
+/// State of one account. The application stores it, for example as bytes from [`LimitState::to_bytes`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LimitState {
+    locked_until: i64,
+    last: Option<(Cell, i64)>,
+    /// Different own cells of the last hour with the time of the last visit.
+    cells: Vec<(Cell, i64)>,
+    /// Different (target, own cell) pairs within the query window with the time of the last query.
+    queries: Vec<(TargetId, Cell, i64)>,
+}
+
+/// State of one target and one device or network. The application stores it per such pair.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SybilState {
+    accounts: Vec<(AccountId, i64)>,
+}
+
+/// Checks a new own position. `Deny` means: keep using the previous position.
+pub fn check_move(
+    p: &LimitPolicy,
+    s: &LimitState,
+    to: &Cell,
+    at_unix_s: i64,
+) -> (Decision, LimitState) {
+    let mut s = s.clone();
+    if at_unix_s < s.locked_until {
+        return (Decision::Deny, s);
+    }
+    if let Some((from, since)) = s.last {
+        // Two cells say only roughly where the device was. Count the shortest way between them.
+        let reach = 2.0 * CELL_REACH * f64::from(from.precision_m().max(to.precision_m()));
+        let moved = (haversine_m(from.center_latlng(), to.center_latlng()) - reach).max(0.0);
+        let elapsed = (at_unix_s - since).max(0) as f64;
+        if moved > p.max_speed_m_s * elapsed {
+            s.locked_until = at_unix_s.saturating_add(p.lockout_s);
+            return (Decision::Deny, s);
+        }
+    }
+    s.last = Some((*to, at_unix_s));
+    s.cells.retain(|&(c, t)| c != *to && at_unix_s - t < HOUR_S);
+    s.cells.push((*to, at_unix_s));
+    // One entry above the threshold is enough to know that it is exceeded.
+    let excess = s.cells.len().saturating_sub(p.max_cells_per_hour + 1);
+    s.cells.drain(..excess);
+    (
+        if s.cells.len() > p.max_cells_per_hour {
+            Decision::Degrade
+        } else {
+            Decision::Allow
+        },
+        s,
+    )
+}
+
+/// Checks a query of this account on `target`, sent from the own cell `from`.
+pub fn check_query(
+    p: &LimitPolicy,
+    s: &LimitState,
+    target: TargetId,
+    from: &Cell,
+    at_unix_s: i64,
+) -> (Decision, LimitState) {
+    let mut s = s.clone();
+    s.queries
+        .retain(|&(_, _, t)| at_unix_s - t < p.query_window_s);
+    match s
+        .queries
+        .iter()
+        .position(|(t, c, _)| *t == target && c == from)
+    {
+        Some(i) => s.queries[i].2 = at_unix_s,
+        None if s.queries.len() >= MAX_QUERY_ENTRIES => return (Decision::Deny, s),
+        None => s.queries.push((target, *from, at_unix_s)),
+    }
+    if s.queries.iter().filter(|(t, _, _)| *t == target).count() > p.max_query_cells_per_target {
+        return (Decision::Deny, s);
+    }
+    let recent_cells = s
+        .cells
+        .iter()
+        .filter(|&&(_, t)| at_unix_s - t < HOUR_S)
+        .count();
+    (
+        if recent_cells > p.max_cells_per_hour {
+            Decision::Degrade
+        } else {
+            Decision::Allow
+        },
+        s,
+    )
+}
+
+/// Records that `account` queried the target this state belongs to, from the device or network this state belongs to.
+/// Returns `true` as a signal to the application if too many accounts did so. Nothing is blocked automatically.
+pub fn check_sybil(
+    p: &LimitPolicy,
+    s: &SybilState,
+    account: AccountId,
+    at_unix_s: i64,
+) -> (bool, SybilState) {
+    let mut s = s.clone();
+    s.accounts
+        .retain(|&(a, t)| a != account && at_unix_s - t < p.sybil_window_s);
+    s.accounts.push((account, at_unix_s));
+    let excess = s
+        .accounts
+        .len()
+        .saturating_sub(p.max_accounts_per_origin + 1);
+    s.accounts.drain(..excess);
+    (s.accounts.len() > p.max_accounts_per_origin, s)
+}
+
+impl LimitState {
+    /// Format v1: version, type `0x0B`, lockout end i64, last position (flag, cell, time), cells (u16 count, each cell and time),
+    /// queries (u16 count, each target 16 B, cell and time). A cell is a length byte and its MGRS reference.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![VERSION, TYPE_LIMIT_STATE];
+        out.extend(self.locked_until.to_be_bytes());
+        match &self.last {
+            Some((cell, t)) => {
+                out.push(1);
+                put_cell(&mut out, cell);
+                out.extend(t.to_be_bytes());
+            }
+            None => out.push(0),
+        }
+        out.extend((self.cells.len() as u16).to_be_bytes());
+        for (cell, t) in &self.cells {
+            put_cell(&mut out, cell);
+            out.extend(t.to_be_bytes());
+        }
+        out.extend((self.queries.len() as u16).to_be_bytes());
+        for (target, cell, t) in &self.queries {
+            out.extend(target);
+            put_cell(&mut out, cell);
+            out.extend(t.to_be_bytes());
+        }
+        out
+    }
+
+    /// Empty input is the state of a new account.
+    pub fn from_bytes(bytes: &[u8]) -> Result<LimitState, Error> {
+        if bytes.is_empty() {
+            return Ok(LimitState::default());
+        }
+        let mut r = Reader::header(bytes, None, TYPE_LIMIT_STATE)?;
+        let locked_until = r.i64()?;
+        let last = match r.u8()? {
+            0 => None,
+            1 => Some((get_cell(&mut r)?, r.i64()?)),
+            _ => return Err(Error::Malformed),
+        };
+        let mut cells = Vec::new();
+        for _ in 0..r.u16()? {
+            cells.push((get_cell(&mut r)?, r.i64()?));
+        }
+        let mut queries = Vec::new();
+        for _ in 0..r.u16()? {
+            queries.push((r.array()?, get_cell(&mut r)?, r.i64()?));
+        }
+        r.end()?;
+        Ok(LimitState {
+            locked_until,
+            last,
+            cells,
+            queries,
+        })
+    }
+}
+
+impl SybilState {
+    /// Format v1: version, type `0x0C`, u16 count, each account 16 B and time i64.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![VERSION, TYPE_SYBIL_STATE];
+        out.extend((self.accounts.len() as u16).to_be_bytes());
+        for (account, t) in &self.accounts {
+            out.extend(account);
+            out.extend(t.to_be_bytes());
+        }
+        out
+    }
+
+    /// Empty input is a new state.
+    pub fn from_bytes(bytes: &[u8]) -> Result<SybilState, Error> {
+        if bytes.is_empty() {
+            return Ok(SybilState::default());
+        }
+        let mut r = Reader::header(bytes, None, TYPE_SYBIL_STATE)?;
+        let mut accounts = Vec::new();
+        for _ in 0..r.u16()? {
+            accounts.push((r.array()?, r.i64()?));
+        }
+        r.end()?;
+        Ok(SybilState { accounts })
+    }
+}
+
+fn put_cell(out: &mut Vec<u8>, cell: &Cell) {
+    let reference = cell.reference();
+    out.push(reference.len() as u8);
+    out.extend(reference.as_bytes());
+}
+
+fn get_cell(r: &mut Reader<'_>) -> Result<Cell, Error> {
+    let len = usize::from(r.u8()?);
+    let reference = core::str::from_utf8(r.take(len)?).map_err(|_| Error::Malformed)?;
+    Cell::from_reference(reference)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::{Grid, LatLng};
+
+    fn policy() -> LimitPolicy {
+        LimitPolicy::new(LimitConfig {
+            max_speed_m_s: Some(70),
+            lockout_s: Some(600),
+            max_cells_per_hour: Some(3),
+            max_query_cells_per_target: Some(2),
+            query_window_s: Some(86_400),
+            max_accounts_per_origin: Some(2),
+            sybil_window_s: Some(3600),
+        })
+        .unwrap()
+    }
+
+    fn cell(lat: f64, lng: f64) -> Cell {
+        Grid::default().snap(LatLng { lat, lng }).unwrap()
+    }
+
+    #[test]
+    fn every_threshold_must_be_set() {
+        let full = LimitConfig {
+            max_speed_m_s: Some(70),
+            lockout_s: Some(600),
+            max_cells_per_hour: Some(3),
+            max_query_cells_per_target: Some(2),
+            query_window_s: Some(86_400),
+            max_accounts_per_origin: Some(2),
+            sybil_window_s: Some(3600),
+        };
+        assert!(LimitPolicy::new(full).is_ok());
+        assert_eq!(
+            LimitPolicy::new(LimitConfig::default()),
+            Err(Error::InvalidConfig)
+        );
+        assert_eq!(
+            LimitPolicy::new(LimitConfig {
+                lockout_s: None,
+                ..full
+            }),
+            Err(Error::InvalidConfig)
+        );
+        assert_eq!(
+            LimitPolicy::new(LimitConfig {
+                sybil_window_s: Some(0),
+                ..full
+            }),
+            Err(Error::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn jump_is_ignored_for_the_lockout_period() {
+        let p = policy();
+        let (vienna, neighbour, berlin) = (cell(48.2, 16.37), cell(48.2, 16.5), cell(52.52, 13.4));
+        let (d, s) = check_move(&p, &LimitState::default(), &vienna, 1000);
+        assert_eq!(d, Decision::Allow);
+        // Crossing into the neighbouring cell one second later is a normal move.
+        let (d, s) = check_move(&p, &s, &neighbour, 1001);
+        assert_eq!(d, Decision::Allow);
+        // 520 km in one minute is not.
+        let (d, s) = check_move(&p, &s, &berlin, 1060);
+        assert_eq!(d, Decision::Deny);
+        assert_eq!(s.last.unwrap().0, neighbour);
+        // During the lockout even a plausible position is ignored.
+        assert_eq!(check_move(&p, &s, &vienna, 1060 + 599).0, Decision::Deny);
+        assert_eq!(check_move(&p, &s, &vienna, 1060 + 600).0, Decision::Allow);
+        // The same trip in three hours is a flight.
+        assert_eq!(
+            check_move(&p, &s, &berlin, 1060 + 3 * 3600).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn many_cells_per_hour_degrade() {
+        let p = policy();
+        let mut s = LimitState::default();
+        let mut last = Decision::Allow;
+        for i in 0..4 {
+            (last, s) = check_move(
+                &p,
+                &s,
+                &cell(48.2, 16.0 + 0.14 * f64::from(i)),
+                1000 + 600 * i64::from(i),
+            );
+            assert_eq!(
+                last,
+                if i < 3 {
+                    Decision::Allow
+                } else {
+                    Decision::Degrade
+                }
+            );
+        }
+        assert_eq!(last, Decision::Degrade);
+        assert_eq!(
+            check_query(&p, &s, [7; 16], &cell(48.2, 16.42), 2900).0,
+            Decision::Degrade
+        );
+        // An hour after the first cell the count is back at the threshold.
+        assert_eq!(
+            check_query(&p, &s, [7; 16], &cell(48.2, 16.42), 1000 + 3600).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn target_queried_from_too_many_cells_is_denied() {
+        let p = policy();
+        let target = [1; 16];
+        let mut s = LimitState::default();
+        let mut d;
+        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.0), 0);
+        assert_eq!(d, Decision::Allow);
+        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.0), 10); // same cell again
+        assert_eq!(d, Decision::Allow);
+        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.2), 20);
+        assert_eq!(d, Decision::Allow);
+        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.4), 30);
+        assert_eq!(d, Decision::Deny);
+        // Other targets are not affected, and the window ends.
+        assert_eq!(
+            check_query(&p, &s, [2; 16], &cell(48.2, 16.4), 40).0,
+            Decision::Allow
+        );
+        assert_eq!(
+            check_query(&p, &s, target, &cell(48.2, 16.4), 30 + 86_400).0,
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn full_state_denies_instead_of_forgetting() {
+        let p = policy();
+        let from = cell(48.2, 16.0);
+        let mut s = LimitState::default();
+        for i in 0..MAX_QUERY_ENTRIES as u32 {
+            let mut target = [0; 16];
+            target[..4].copy_from_slice(&i.to_be_bytes());
+            assert_eq!(check_query(&p, &s, target, &from, 0).0, Decision::Allow);
+            s = check_query(&p, &s, target, &from, 0).1;
+        }
+        assert_eq!(check_query(&p, &s, [0xFF; 16], &from, 1).0, Decision::Deny);
+    }
+
+    #[test]
+    fn sybil_signals_without_blocking() {
+        let p = policy();
+        let mut s = SybilState::default();
+        let mut signal;
+        (signal, s) = check_sybil(&p, &s, [1; 16], 0);
+        assert!(!signal);
+        (signal, s) = check_sybil(&p, &s, [2; 16], 10);
+        assert!(!signal);
+        (signal, s) = check_sybil(&p, &s, [1; 16], 20);
+        assert!(!signal);
+        (signal, s) = check_sybil(&p, &s, [3; 16], 30);
+        assert!(signal);
+        assert!(!check_sybil(&p, &s, [3; 16], 30 + 3600).0);
+    }
+
+    #[test]
+    fn states_round_trip() {
+        let p = policy();
+        let (_, s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.37), 1000);
+        let (_, s) = check_query(&p, &s, [9; 16], &cell(-33.86, 151.21), 1001);
+        assert_eq!(LimitState::from_bytes(&s.to_bytes()), Ok(s.clone()));
+        assert_eq!(LimitState::from_bytes(&[]), Ok(LimitState::default()));
+        let bytes = s.to_bytes();
+        assert_eq!(
+            LimitState::from_bytes(&bytes[..bytes.len() - 1]),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            LimitState::from_bytes(&[2, TYPE_LIMIT_STATE]),
+            Err(Error::UnsupportedVersion)
+        );
+
+        let (_, sybil) = check_sybil(&p, &SybilState::default(), [4; 16], 5);
+        assert_eq!(SybilState::from_bytes(&sybil.to_bytes()), Ok(sybil));
+        assert_eq!(SybilState::from_bytes(&s.to_bytes()), Err(Error::Malformed));
+    }
+}
