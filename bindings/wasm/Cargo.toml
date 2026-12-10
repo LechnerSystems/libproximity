@@ -1,0 +1,19 @@
+[package]
+name = "libproximity-wasm"
+description = "Browser binding of libproximity (WebAssembly)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libproximity-ffi = { path = "../../crates/libproximity-ffi" }
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"
+# Selects the browser source of randomness for the whole build. Only this top-level crate may do that.
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
