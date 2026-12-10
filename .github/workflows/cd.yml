@@ -1,0 +1,157 @@
+# Publishes a release. Start it by hand on main after the version in Cargo.toml was raised.
+#
+# All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
+# of it that only adds the Swift package: Package.swift, the generated Swift code and the .xcframework.
+#
+# If a publish step fails, choose "Re-run failed jobs" on the run. The release job then uses the files the
+# first attempt built and skips what is already published.
+name: CD
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build.yml
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # tag and GitHub release
+      packages: write # NuGet, npm and Maven packages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # The tag exists when an earlier attempt failed after it was pushed.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            git fetch --depth 1 origin "refs/tags/v$version:refs/tags/v$version"
+            echo "TAG_EXISTS=true" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crate
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apple
+          path: apple
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: bindings/node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-sources
+          path: bindings/android/src
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@lechnersystems"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.9.3
+      - name: Package files and checksums
+        run: |
+          cp apple/LibProximityFFI.xcframework.zip dist/
+          gradle -p bindings/android assembleRelease -PlibVersion="$VERSION"
+          cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
+          (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
+          (cd bindings/wasm/pkg && npm pack --pack-destination ../../../dist)
+          (cd dist && sha384sum -- * > SHA384SUMS)
+          cat dist/SHA384SUMS
+      - name: Release signature
+        env:
+          LP_RELEASE_KEY: ${{ secrets.LP_RELEASE_KEY }}
+        run: |
+          if [ -z "$LP_RELEASE_KEY" ]; then
+            echo "::warning::The secret LP_RELEASE_KEY is not set. This release gets no signature file."
+            exit 0
+          fi
+          cargo run --release --locked -p libproximity --features pairing --example release -- sign dist/SHA384SUMS dist/SHA384SUMS.sig
+          if [ -f release-key.pub ]; then
+            cargo run --release --locked -p libproximity --features pairing --example release -- verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
+          fi
+      - name: Tag with the Swift package
+        run: |
+          unzip -q dist/LibProximityFFI.xcframework.zip -d bindings/swift
+          cp bindings/swift/Package.swift.in Package.swift
+          mkdir -p bindings/swift/Sources/LibProximity
+          cp apple/LibProximity.swift bindings/swift/Sources/LibProximity/
+          git add --force Package.swift bindings/swift/Sources/LibProximity/LibProximity.swift bindings/swift/LibProximityFFI.xcframework
+          if [ "${TAG_EXISTS:-}" = true ]; then
+            # Same files as in the tag: this run finishes the release that an earlier attempt started.
+            if git diff --cached --quiet "v$VERSION"; then
+              exit 0
+            fi
+            echo "::error::The tag v$VERSION exists with other content than this run built. To finish a failed release, choose 'Re-run failed jobs' on that run. For new code, raise the version in Cargo.toml."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Release v$VERSION"
+          git tag "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+      # Every step from here on skips what an earlier attempt already published.
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" dist/* --clobber
+          else
+            gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes
+          fi
+      - name: NuGet package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          dotnet nuget add source --username "$GITHUB_ACTOR" --password "$GITHUB_TOKEN" --store-password-in-clear-text \
+            --name github "https://nuget.pkg.github.com/LechnerSystems/index.json"
+          dotnet nuget push dist/*.nupkg --source github --api-key "$GITHUB_TOKEN" --skip-duplicate
+      - name: npm packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          for name in libproximity libproximity-wasm; do
+            if [ "$(npm view "@lechnersystems/$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
+              echo "@lechnersystems/$name $VERSION is already published."
+            else
+              npm publish "dist/lechnersystems-$name-$VERSION.tgz"
+            fi
+          done
+      # Last, because this registry has no check for an existing version that works with the workflow token.
+      - name: Maven package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: gradle -p bindings/android publish -PlibVersion="$VERSION"
