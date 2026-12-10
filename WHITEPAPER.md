@@ -1,5 +1,7 @@
 # libproximity: Technical Whitepaper
 
+10 December 2026
+
 libproximity is a planned open-source library in Rust that protects location and proximity features against tracking (draft 0.1). It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
 
 ## Problem
@@ -17,7 +19,7 @@ The attacks only require that a service reveals distances or a proximity signal.
 
 ## Goals and threat model
 
-Goal: Nobody can locate a device more precisely than the cell the app deliberately reveals. The cell size is an app setting and can be set larger per region or device.
+Goal: Nobody can locate a device more precisely than the cell the app deliberately reveals. The cell size is an app setting and can be set larger per region or device. The promise holds for a single query. What becomes visible over time is described in the section Cell changes over time.
 
 | Attacker | Capabilities | Protection by libproximity |
 | --- | --- | --- |
@@ -51,7 +53,7 @@ Both positions are set to the centre of their cell before any distance is comput
 
 ### Grid
 
-Layer 1 uses the 1 km squares of the Military Grid Reference System (MGRS). The standard for it is NGA.STND.0037, version 2.0.0, by the National Geospatial-Intelligence Agency. The grid is based on UTM coordinates in 60 zones, each 6 degrees of longitude wide, between 80 degrees south and 84 degrees north, with exceptions at southern Norway and Svalbard. The reference system is WGS 84. A square is named by the coordinate of its south-west corner, shortened to the required number of digits, for example `18SUU8301` for a 1000-metre square. The standard shortens by truncation, not by rounding. For the USA, FGDC-STD-011-2001 defines the same grid as the U.S. National Grid.
+Layer 1 uses the squares of the Military Grid Reference System (MGRS). The default is the 10 km squares. The application can switch to the 1 km squares. The standard has no other sizes between 1 km and 10 km. The standard for it is NGA.STND.0037, version 2.0.0, by the National Geospatial-Intelligence Agency. The grid is based on UTM coordinates in 60 zones, each 6 degrees of longitude wide, between 80 degrees south and 84 degrees north, with exceptions at southern Norway and Svalbard. The reference system is WGS 84. A square is named by the coordinate of its south-west corner, shortened to the required number of digits, for example `18SUU8301` for a 1000-metre square. The standard shortens by truncation, not by rounding. For the USA, FGDC-STD-011-2001 defines the same grid as the U.S. National Grid.
 
 The conversion from latitude and longitude to UTM coordinates follows IOGP 373-7-2, section 3.2.3.1, with the JHS formulas recommended there. The UTM parameters are in Table 4 of that document: scale factor 0.9996 and false easting 500,000 m at the central meridian, false northing 0 m at the equator in the northern hemisphere and 10,000,000 m in the southern hemisphere. For WGS 84 the document gives a = 6,378,137 m and 1/f = 298.2572236.
 
@@ -75,7 +77,7 @@ The library returns only the band. Within a band, the application must not sort 
 
 ### What remains visible
 
-An attacker can determine the cell of a device. The app reveals this precision deliberately. Where 1 km² is too precise, the app uses the 10 km squares of the same grid or hides distances. The library does not choose the cell size itself, because it has no population data. The application decides per region whether 1 km or 10 km applies.
+An attacker can determine the cell of a device. The app reveals this precision deliberately. With the default that is 100 km². Where that is too coarse, the app can switch to the 1 km squares of the same grid. The library has no population data and cannot adapt the size per region. It therefore starts with the coarser level. The application decides per region whether it stays at 10 km or chooses 1 km. The default is the project's own definition.
 
 ### Cells at zone boundaries
 
@@ -86,7 +88,17 @@ According to the standard, the grid lines of each zone end at the zone boundary.
 3. If a parallel cuts the square, the point counts toward the nearest complete square in the same column, away from that parallel. This concerns the limits of the UTM range at 80 degrees south and 84 degrees north and the zone exceptions at 56, 64 and 72 degrees north.
 4. If both apply, rule 2 comes first and rule 3 after it.
 
-The cell identifier is computed from the south-west corner of the target square, not from the point. Every cell therefore has at least 1 km² in the grid. On the ground it is at least 0.997 km², because the UTM scale differs slightly from the distance on the ground. This rule is the project's own definition. The standard does not prescribe it. The library rejects positions outside the UTM range.
+The cell identifier is computed from the south-west corner of the target square, not from the point. Every cell therefore has at least its full area in the grid, that is 100 km² at 10 km and 1 km² at 1 km. On the ground it is at least 99.7 percent of that, because the UTM scale differs slightly from the distance on the ground. This rule is the project's own definition. The standard does not prescribe it. The library rejects positions outside the UTM range.
+
+### Cell changes over time
+
+A change of cell shows that the device is close to a cell boundary at that moment. If the measured position flips back and forth at a boundary, an observer can take the boundary line as the location, and at a corner almost a point. `Grid::snap_sticky` therefore keeps the previous cell until the position lies more than a margin beyond the cell boundary. The application sets the margin, and there is no default value. It must be larger than the measurement error of the positioning.
+
+This prevents the flipping, not the change itself. Someone who changes cells still reveals that they crossed a boundary. Narayanan et al. state the same for their grids and call it unavoidable. The margin is the project's own definition.
+
+In addition, the library adopts a new cell only at fixed points in time. Time is divided into slots of equal length, and the number of a slot is the Unix time divided by the interval length, rounded down. Within a slot the cell stays as it is. Only the first position in a new slot can change it, and even then the margin applies. The slots are the same for all devices. The server's clock is authoritative.
+
+An observer then learns only that the device crossed the boundary at some point during the last slot. The longer the interval, the further the device can be from the boundary by then. The application sets the interval length, and there is no default value. This rule is also the project's own definition.
 
 ## Layer 2: Limits against spoofed positions and query series
 
@@ -99,7 +111,7 @@ Grid and bands limit what a single query reveals. The limits restrict how many q
 | Too many queries on the same target from different cells | Targeted trilateration | The target appears without a distance for this account |
 | Many accounts on one device or network query the same target | Sybil attacks | Signal to the app, no automatic block |
 
-The reaction is deliberately quiet, so an attacker cannot tell when throttling starts. The library ships the rules without default values. The application must set every threshold, otherwise the library rejects the configuration. No standard exists for these rules. The speed rule follows the peer-reviewed approach MaxPace by Hallgren, Ochoa and Sabelfeld (IEEE CNS 2016), which limits proximity queries by the speed of the requester. The test suite shows whether the chosen values stop the attacks from the study.
+The reaction is quiet and comes without an error message. Someone who runs a control account of their own still detects the throttling. The library ships the rules without default values. The application must set every threshold, otherwise the library rejects the configuration. No standard exists for these rules. The speed rule follows the peer-reviewed approach MaxPace by Hallgren, Ochoa and Sabelfeld (IEEE CNS 2016), which limits proximity queries by the speed of the requester. The test suite shows whether the chosen values stop the attacks from the study.
 
 ## Layer 3: Private proximity test between two parties
 
@@ -121,14 +133,14 @@ With this offset, the following holds in the plane of a strip: two points that a
 
 ```mermaid
 sequenceDiagram
-    participant A as Party A (asks), knows kAB
-    participant S as Server, knows kB, not kAB
-    participant B as Party B, knows kAB and kB
-    Note over A,B: k1, k2 = F(kAB, counter, grid) · r = F(kB, counter, grid) · all values modulo p
-    B->>S: 1. mB = r·(b + k1) + k2, counter, grid
+    participant A as Party A (asks), knows the chain key c_n
+    participant S as Server, knows kB, not c_n
+    participant B as Party B, knows c_n and kB
+    Note over A,B: k1, k2 = F(c_n, …) · r = F(kB, …) · input: pair, direction, counter, grid · all values modulo p
+    B->>S: 1. mB = r·(b + k1) + k2, direction, counter, grid
     S->>A: 2. current counter of B
     A->>S: 3. mA = a + k1
-    S->>A: 4. m = r·mA - mB
+    S->>A: 4. m = r·mA - mB, then the server deletes mB
     Note over A: 5. m + k2 = 0? Then same cell
     Note over B: B receives no message
 ```
@@ -139,18 +151,19 @@ In the end, A learns only whether both are in the same cell. B receives no messa
 
 Prerequisites:
 
-- **Keys:** A and B share the pair key `k_AB` (section Post-quantum security). Each client also shares a key with the server. For B this is `k_B`. It is created by the same authenticated exchange that two parties run with each other. Only B and the server know `k_B`.
+- **Keys:** A and B share the pair key `k_AB` (section Post-quantum security). It starts one key chain per direction, see Ratcheting the pair key. `c_n` is the chain key for counter value n. Each client also shares a key with the server. For B this is `k_B`. It is created by the same authenticated exchange that two parties run with each other. Only B and the server know `k_B`.
 - **Number space:** Locations are 32-bit numbers, and p is the prime 2^32 + 15, that is 4,294,967,311. Both come from the paper. Each side rejects received values that are not smaller than p.
-- **PRF:** F is HMAC-SHA-256 per FIPS 198-1 over the string `libproximity/v1/pet`, the counter as a 64-bit number, and the number of the grid as one byte. NIST SP 800-108 lists HMAC as a PRF. The paper itself uses AES as the PRF.
-- **Counter:** There is one counter per pair. Each run consumes its own counter value. The three grids therefore need three runs with three counter values.
+- **PRF:** F is HMAC-SHA-256 per FIPS 198-1. The input consists of the string `libproximity/v1/pet`, the `pair_id` (16 bytes), the direction (1 byte), the counter as a 64-bit number, and the number of the grid (1 byte). NIST SP 800-108 lists HMAC as a PRF. The paper itself uses AES as the PRF and only the counter as input.
+- **Direction:** The byte is `0x00` when the responding side is the one that started the key exchange, otherwise `0x01`. Each direction has its own key chain and its own counter.
+- **Counter:** Each run consumes its own counter value. The three grids therefore need three runs with three counter values. The server remembers the highest counter per pair and direction and rejects every value that is not larger.
 - **Numbers from F:** The 32 bytes of F are split into two 128-bit numbers X1 and X2. `k1 = X1 mod p` and `k2 = X2 mod p`. For r, `r = (X1 mod (p - 1)) + 1`. This is how FIPS 186-5, Appendix A.4.1 prescribes it for values from 1 to n - 1. The 128 bits exceed the length of p by more than 64 bits, as the appendix requires. So r is never 0.
 
 Flow, numbered as in the figure:
 
-1. B increments the counter, computes `(k1, k2)` from `F(k_AB, counter, grid)` and r from `F(k_B, counter, grid)`, and sends `m_B = r·(b + k1) + k2` with the counter and the grid number to the server.
+1. B increments the counter to n and advances the chain to `c_n`. B computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and sends `m_B = r·(b + k1) + k2` with direction, counter and grid number to the server. The server rejects the message if the counter is not larger than the last one.
 2. A fetches the current counter from the server and aborts if A has already used it.
-3. A computes k1 and k2 and sends `m_A = a + k1`.
-4. The server computes r and answers with `m = r·m_A - m_B`.
+3. A advances its chain to `c_n`, computes k1 and k2, and sends `m_A = a + k1`.
+4. The server computes r, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer.
 5. A checks whether `m + k2 = 0` holds. If so, both are in the same cell, otherwise not.
 
 The paper shows the following properties for this protocol:
@@ -162,7 +175,24 @@ The paper shows the following properties for this protocol:
 - Someone who lies about their own location can try guesses one at a time. For this, the paper refers to the limited query rate.
 - If a party crosses a cell boundary, a nearby peer can observe that and infer closeness to the boundary. According to the paper, this cannot be eliminated.
 
-The protocol needs no public-key cryptography. It needs only the PRF and arithmetic modulo p. According to the paper, the connection between client and server must use authenticated encryption. For this, libproximity requires TLS 1.3 per RFC 9846 with the hybrid group SecP384r1MLKEM1024 per RFC 10024. The three hexagonal grids are independent of the MGRS grid of layer 1.
+The protocol needs no public-key cryptography. It needs only the PRF and arithmetic modulo p. According to the paper, the connection between client and server must use authenticated encryption. That is a duty of the application, because the library has no network code. TLS 1.3 per RFC 9846 with the hybrid group SecP384r1MLKEM1024 per RFC 10024 is recommended. The group cannot be enforced everywhere. In the browser, the application does not choose it. The three hexagonal grids are independent of the MGRS grid of layer 1.
+
+### Deviations from the paper
+
+The paper proves security for a single pair in which no two parties collude. It derives r from the counter alone, keeps one counter per pair, and lets only A check whether a counter is fresh. In a system with many pairs that is not enough:
+
+- **Same r in two pairs:** Two peers of B with the same counter value obtain `r·(a - b)` and `r·(c - b)` with the same r. From these follow r and b. That is why the `pair_id` enters the PRF.
+- **Two answers to one `m_B`:** A peer that sends two different `m_A` against the same `m_B` solves the same equations. That is why the server deletes `m_B` after one answer.
+- **Both directions with the same counter:** The server would see `a + k1` and `b + k1` and therefore `a - b`. That is why the direction and a separate chain enter the PRF.
+- **Old counter after a restore:** A device that starts from a backup with an old counter would use k1 and k2 again. That is why the server rejects counters that do not increase. The device must then run a new key exchange.
+
+These rules are the project's own definitions. The proof in the paper does not cover them.
+
+### Query budget
+
+A can test at most as often as B uploads messages, because each message from B allows exactly one answer. The application must define how many messages B uploads per peer and time period. There is no default value. The server sees the `pair_id` and can check the rate without knowing locations.
+
+The budget slows down guessing but does not prevent it. A peer with spoofed positions of its own can narrow down the intersection of the three grids. For a = 1000 m this is a triangle of one sixth of a hexagon, about 0.43 km².
 
 ## Post-quantum security
 
@@ -171,34 +201,19 @@ The pair key `k_AB` must also hold against future quantum computers. Otherwise s
 | Building block | Scheme | Basis | Assessment |
 | --- | --- | --- | --- |
 | Post-quantum KEM | ML-KEM-1024 | FIPS 203 | Security category 5, the highest of the three levels. NIST recommends ML-KEM-768 as the default and the other levels for higher protection needs (IR 8547). The BSI recommends ML-KEM-768 and ML-KEM-1024 (TR-02102-1). |
-| Classical component | ECDH on the curve P-384 | NIST SP 800-56A Rev. 3, SP 800-186 | Not quantum-safe. 192 bits of classical security according to SP 800-186. Approved by NIST for key exchange. RFC 10024 combines P-384 with ML-KEM-1024 for TLS 1.3. In the BSI profile, brainpoolP384r1 takes its place. |
+| Classical component | ECDH on the curve P-384 | NIST SP 800-56A Rev. 3, SP 800-186 | Not quantum-safe. 192 bits of classical security according to SP 800-186. Approved by NIST for key exchange. RFC 10024 combines P-384 with ML-KEM-1024 for TLS 1.3. |
 | Combiner | One-step key derivation with SHA3-256 | NIST SP 800-227 equation 15, SP 800-56C Rev. 2, FIPS 202 | According to NIST, preserves IND-CCA security if at least one component is IND-CCA secure and the hash function is modelled as a random oracle. |
 | Authenticated exchange | Static and ephemeral KEM keys | NIST SP 800-227, section 5.2.5 | Both sides are authenticated. NIST states weak forward secrecy for the scheme. |
 | Signature of the static keys | ML-DSA-87 and ECDSA P-384 with SHA-384 together | FIPS 204, FIPS 186-5, FIPS 180-4, BSI TR-02102-1 section 5.3.4 | ML-DSA-87 has security category 5. The BSI recommends post-quantum signatures only together with a classical signature and names ECDSA as a classical scheme. |
 | Key confirmation | HMAC-SHA-256 with a dedicated confirmation key | NIST SP 800-227 section 4.4 and Appendix C.1, FIPS 198-1 | Approved for security strengths from 128 to 256 bits according to SP 800-227 |
-| PRF in the equality test | HMAC-SHA-256 | NIST SP 800-108, FIPS 198-1, FIPS 180-4 | Symmetric |
+| PRF in the equality test and ratchet of the pair key | HMAC-SHA-256 | NIST SP 800-108, FIPS 198-1, FIPS 180-4 | Symmetric |
 | Random numbers | HMAC\_DRBG with SHA-256, seed from the operating system | NIST SP 800-90A Rev. 1, SP 800-57 Part 1 | 256 bits of security strength. The source of the seed depends on the platform. |
-| Transport to the server | TLS 1.3 with SecP384r1MLKEM1024 | RFC 9846, RFC 10024 | Hybrid |
+| Transport to the server | Authenticated encrypted channel, recommended TLS 1.3 with SecP384r1MLKEM1024 | RFC 9846, RFC 10024 | Hybrid |
 | Release signature | ML-DSA-87 and ECDSA P-384 in a separate signature file | FIPS 204, FIPS 186-5 | The BSI recommends post-quantum signatures for update paths in products with a lifetime beyond 2030. |
 
 For the symmetric building blocks, NIST IR 8547 states: all NIST-approved symmetric schemes with at least 128 bits of classical security meet at least security category 1 by current assessment. The BSI advises 256-bit keys for symmetric encryption where long-term protection is needed. libproximity uses 256-bit keys for HMAC throughout. NIST no longer permits any quantum-vulnerable scheme, including ECDH and ECDSA, after 2035 (IR 8547).
 
-### Profiles
-
-libproximity has two profiles. They differ only in the classical curve and in the key derivation. ML-KEM-1024 and ML-DSA-87 are the same in both.
-
-|  | Standard profile | BSI profile |
-| --- | --- | --- |
-| Curve for ECDH and ECDSA | P-384 (NIST SP 800-186) | brainpoolP384r1 (RFC 5639) |
-| Basis for the curve choice | Approved by NIST for key exchange and ECDSA | Recommended by the BSI in TR-02102-1, Table B.3. NIST allows Brainpool for interoperability reasons (SP 800-186, Appendix H.1). |
-| Key derivation | One-step with SHA3-256 (SP 800-56C, section 4) | Two-step with HMAC-SHA-256 (SP 800-56C, section 5). The BSI recommends two-step derivation and HKDF (TR-02102-1, Table B.1). |
-| Label `domain_sep` | `libproximity/v1/P384-MLKEM1024/SHA3-256` | `libproximity/v1/BP384-MLKEM1024/HKDF-SHA256` |
-
-Both curves work with 384-bit coordinates. For brainpoolP384r1, RFC 5639 gives a prime and a group order of 384 bits each, cofactor 1, and SHA-384 and SHA-512 as suitable hash functions. Keys, ciphertexts and signatures therefore have the same size in both profiles. Two parties must use the same profile. The profile is stated in every message except those of the equality test and enters the key derivation through `domain_sep`.
-
-In the BSI profile, `K_E || K_M` is the input to the extraction step, with the default salt of zero bytes per SP 800-56C. Ciphertexts, public keys and `domain_sep` form the input to the expansion step. The following sections describe the standard profile.
-
-For TLS, RFC 10024 names no hybrid group with Brainpool. In TR-02102-2 (version 2026-01), the BSI also recommends the group secp384r1 for TLS 1.3 and announces that it will recommend the hybrid group SecP384r1MLKEM1024 once the RFC is adopted. The connection to the server therefore uses SecP384r1MLKEM1024 in both profiles.
+The classical curve is P-384. In TR-02102-1, Table B.3, the BSI lists Brainpool curves such as brainpoolP384r1 (RFC 5639). A variant with it is not part of this design, because it doubles the audit surface and the crate `bp384` documents no ECDH. Every message with keys or signatures carries a suite byte, so another suite remains possible later. For TLS 1.3, the BSI also recommends the group secp384r1 in TR-02102-2 (version 2026-01).
 
 ### Keys of a party
 
@@ -206,9 +221,9 @@ For TLS, RFC 10024 names no hybrid group with Brainpool. In TR-02102-2 (version 
 - **Static KEM key:** ECDH P-384 and ML-KEM-1024. The party signs it with its identity key. This signature takes the role of the certificate in SP 800-227.
 - **Ephemeral KEM keys:** They are valid for one exchange and are deleted afterwards.
 
-A signature is valid only if both component signatures are valid. The BSI recommends this combination because the hybrid signature then stays secure as long as one of the two schemes is secure. ML-DSA runs in the "hedged" variant and without pre-hashing. FIPS 204 specifies both as the default, and the BSI recommends it. ECDSA runs per FIPS 186-5 with SHA-384. The standard requires that hash function and curve reach the required security strength, and recommends the same strength for both.
+A signature is valid only if both component signatures are valid. The BSI recommends this combination because the hybrid signature then stays secure as long as one of the two schemes is secure. ML-DSA runs in the "hedged" variant and without pre-hashing. FIPS 204 specifies both as the default, and the BSI recommends it. ECDSA runs per FIPS 186-5 with SHA-384 in the deterministic variant from section 6.3.2. The ECDSA signature therefore does not depend on random values. The standard requires that hash function and curve reach the required security strength, and recommends the same strength for both.
 
-For the validity period, the upper limits from NIST SP 800-57 Part 1, Table 1 apply. There, an identity key is a private signature key and is valid for 1 to 3 years. A static KEM key is a private static key-agreement key and is valid for 1 to 2 years. An ephemeral key is valid for exactly one exchange. libproximity treats the pair key like a symmetric master key with about 1 year. This mapping is the project's own classification. The application may set shorter periods.
+For the validity period, the upper limits from NIST SP 800-57 Part 1, Table 1 apply. There, an identity key is a private signature key and is valid for 1 to 3 years. A static KEM key is a private static key-agreement key and is valid for 1 to 2 years. An ephemeral key is valid for exactly one exchange. libproximity treats the key chains from the pair key like a symmetric master key. After about 1 year, a new exchange replaces them. This mapping is the project's own classification. The application may set shorter periods. Start and expiry are stated in the signed key and are covered by the signature. The library rejects expired keys. The application must handle revocation before expiry. The SHA-384 value of the signed key serves as its identifier for that.
 
 ### Composite KEM
 
@@ -237,13 +252,23 @@ The exchange follows the example for mutually authenticated key exchange in NIST
 \mathit{KC\_Key} \,\|\, k_{AB} = \operatorname{KDF}\big(Z = K \,\|\, K_A \,\|\, K_B,\;\; \mathit{FixedInfo} = \text{ake\_sep} \,\|\, \text{pair\_id},\;\; L = 512\big)
 ```
 
-`ake_sep` is the string `libproximity/v1/AKE/P384-MLKEM1024/SHA3-256` in the standard profile and `libproximity/v1/AKE/BP384-MLKEM1024/HKDF-SHA256` in the BSI profile. It deliberately differs from `domain_sep`, so the two derivations never have the same input.
+`ake_sep` is the string `libproximity/v1/AKE/P384-MLKEM1024/SHA3-256`. It deliberately differs from `domain_sep`, so the two derivations never have the same input.
 
 The first 32 bytes are the confirmation key `KC_Key`, the second 32 bytes the pair key `k_AB`. SP 800-227 specifies this order in section 4.4.2. `KC_Key` serves only the confirmation and is deleted afterwards, as the standard requires.
 
 `MAC_Data` follows the format in section 4.4.1: the label, the identity keys of both sides, and the ephemeral values of both sides. The ephemeral value of A is the whole `InitMsg`, that of B the whole `RespMsg` without its HMAC field. B carries the label for the decapsulating side, because B decapsulates the first ciphertext. A carries the label for the encapsulating side. SP 800-227 names exactly these two labels for a bilateral confirmation.
 
 A side proves possession of its static key by being able to decapsulate the ciphertext addressed to it. Only then is its key confirmation correct. The ephemeral key is deleted after the exchange (SP 800-227, requirement RS6).
+
+### Ratcheting the pair key
+
+If `k_AB` stayed unchanged for a year, someone who records the server's messages and later captures a device could evaluate all old runs. The pair key is therefore used only once, to start one chain per direction, and is then deleted:
+
+```latex
+c_0 = \operatorname{HMAC}\big(k_{AB},\; \text{libproximity/v1/chain} \,\|\, \text{pair\_id} \,\|\, \text{direction}\big), \qquad c_n = \operatorname{HMAC}\big(c_{n-1},\; \text{libproximity/v1/step}\big)
+```
+
+HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`. No earlier chain key can be computed from `c_n` as long as HMAC is a PRF. If A skips counter values, A advances the chain by several steps. The chain is the project's own definition. The server key `k_B` is not ratcheted.
 
 ### Obligations from the standards
 
@@ -259,7 +284,8 @@ A side proves possession of its static key by being able to decapsulate the ciph
 FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. For this, libproximity runs its own HMAC\_DRBG with SHA-256 per NIST SP 800-90A, section 10.1.2. SP 800-57 Part 1 assigns SHA-256 a security strength of 256 bits for random number generators.
 
 - **Start:** 256 bits of entropy and a nonce with 128 bits of entropy, as SP 800-90A requires for this security strength. Both come from the operating system.
-- **Refresh:** Before every key generation, the library fetches a fresh 256 bits from the operating system and performs a reseed.
+- **Refresh:** Before every output, the library requests prediction resistance (SP 800-90A, section 9.3.3). The generator then fetches a fresh 256 bits from the operating system and performs a reseed before it returns values. This applies to key generation, encapsulation and ML-DSA signatures.
+- **Copies of the state:** After a fork or a restored VM snapshot, the internal state exists twice. The reseed before every output makes both copies return different values, as long as the operating system delivers different entropy. In addition, the library detects a fork by the process ID and sets up the generator anew. This detection is the project's own definition. ECDSA signs deterministically and needs no random value.
 - **State:** The internal state never leaves the library and is deleted on exit.
 
 NIST SP 800-90C describes this setup as a tree of generators (RBGC): an application runs its own DRBG and obtains the seed from the operating system's generator on the same device. For this, the standard requires that all components are validated against the SP 800-90 series and FIPS 140, and that seed and internal state do not leave the device. The vendors document the following about their generators:
@@ -283,7 +309,7 @@ If the application already has an end-to-end encrypted channel, a device can sen
 
 ### Release signature
 
-The package registry documentation that was read names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The public release key is in the source code repository.
+The package registry documentation that was read names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The public release key is in the source code repository and also in a second place that is independent of it. Otherwise someone who takes over only the repository could swap code and key at the same time.
 
 ### Implementations in Rust
 
@@ -293,7 +319,6 @@ The table shows the preselected Rust crates and what their documentation says ab
 | --- | --- | --- |
 | ML-KEM-1024 | `ml-kem` 0.3.7 or `libcrux-ml-kem` 0.0.13 | `ml-kem`: FIPS 203 final, never independently audited. `libcrux-ml-kem`: parts formally verified with hax and F\*, constant time described as "best effort". |
 | ECDH and ECDSA on P-384 | `p384` 0.14.0 | Features `ecdh` and `ecdsa`. Never independently audited. One arithmetic core comes from the formally verified fiat-crypto. |
-| brainpoolP384r1 | `bp384` 0.14.0 | Curve types for brainpoolP384r1. The page does not mention ECDH or ECDSA. |
 | ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The page does not mention the context or the "hedged" variant. |
 | HMAC\_DRBG | `hmac-drbg` 0.3.0 | Does not mention SP 800-90A. A reseed is not described. |
 | SHA-3 and HMAC | `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
@@ -301,11 +326,13 @@ The table shows the preselected Rust crates and what their documentation says ab
 | Erasing secrets | `zeroize` 1.9.2 | Erases memory in a way that the compiler does not remove the step |
 | Seed of the random number generator | `getrandom` 0.4.4 | Calls the operating system's source and prefers to abort rather than return insecure values |
 
-No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA, the reseed for HMAC\_DRBG, or ECDH on Brainpool, the implementation must meet and test it itself. The external audit makes the final choice.
+No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA, deterministic ECDSA, or the reseed for HMAC\_DRBG, the implementation must meet and test it itself. The external audit makes the final choice.
 
 ## Attack test suite
 
-The `harness` test suite attacks a location API the way an attacker would and measures how precisely it can locate a test account. The result is one number per scenario: the error of the estimated position in metres. A value below the cell size counts as a failure.
+The `harness` test suite attacks a location API the way an attacker would. For each scenario it places the test account on several positions within the same cell, one after the other, and repeats the attack. A scenario passes if all answers of the API stay the same. The attacker then cannot tell anything apart within the cell.
+
+The suite also reports the error of the estimated position in metres. That is a measurement, not a criterion. The cell is deliberately visible, and someone who guesses its centre is at most 707 m off with a 1 km edge length.
 
 | Scenario | Procedure |
 | --- | --- |
@@ -313,6 +340,7 @@ The `harness` test suite attacks a location API the way an attacker would and me
 | Oracle search | Move the own position step by step until the band flips, join the boundaries into an area |
 | Repetition | Send the same query many times. The answer must not change |
 | Sorting | Move the own position and watch the order of the list |
+| Cell change | Let the test account flip at a cell boundary and watch the changes |
 | Slow probing | The same attacks, spread over hours and days to get under the limits |
 | Sybil | The same attacks, spread over several accounts |
 
@@ -329,12 +357,10 @@ The interfaces have three levels: the Rust API, a stable C ABI for all bindings,
 ### Rust API
 
 ```rust
-// Profile: Standard (P-384) or BSI (brainpoolP384r1)
-enum Profile { Standard, Bsi }
-
 // grid (layer 1, MGRS)
-Grid::mgrs(precision_m: u32) -> Result<Grid, Error>      // 1000 or 10000
+Grid::mgrs(precision_m: u32) -> Result<Grid, Error>      // 1000 or 10000, Grid::default() uses 10000
 Grid::snap(&self, p: LatLng) -> Result<Cell, Error>      // merges clipped squares
+Grid::snap_sticky(&self, prev: &Cell, prev_slot: u64, p: LatLng, margin_m: u32, at_unix_s: u64, interval_s: u32) -> Result<(Cell, u64), Error>  // change only in a new time slot and beyond the margin
 Cell::reference(&self) -> String        // e.g. "18SUU8301", the only thing the app stores
 Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
 
@@ -348,33 +374,40 @@ check_move(p: &LimitPolicy, s: &LimitState, to: &Cell, at_unix_s: i64) -> (Decis
 check_query(p: &LimitPolicy, s: &LimitState, target: TargetId, from: &Cell, at_unix_s: i64) -> (Decision, LimitState)
 
 // identity: ECDSA + ML-DSA-87, only for the hybrid signature
-identity::generate(profile: Profile) -> Result<(IdentityKey, IdentitySecret), Error>
-identity::sign_bundle(id: &IdentitySecret, bundle: &PublicBundle) -> Result<SignedBundle, Error>
-identity::verify_bundle(id: &IdentityKey, signed: &SignedBundle) -> Result<PublicBundle, Error>
+identity::generate() -> Result<(IdentityKey, IdentitySecret), Error>
+identity::sign_bundle(id: &IdentitySecret, bundle: &PublicBundle,
+                      not_before_unix_s: u64, not_after_unix_s: u64) -> Result<SignedBundle, Error>
+identity::verify_bundle(id: &IdentityKey, signed: &SignedBundle, now_unix_s: u64) -> Result<PublicBundle, Error>
 
 // pairing::kem: ECDH + ML-KEM-1024, derivation per SP 800-56C
-kem::keypair(profile: Profile) -> Result<(PublicBundle, SecretBundle), Error>
+kem::keypair() -> Result<(PublicBundle, SecretBundle), Error>
 
 // pairing::ake: authenticated exchange per SP 800-227, section 5.2.5
 // applies between two parties and between client and server
-ake::start(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey,
-           peer: &SignedBundle, pair_id: PairId) -> Result<(InitState, InitMsg), Error>      // A
-ake::respond(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey,
-             peer: &SignedBundle, msg: &InitMsg, pair_id: PairId) -> Result<(RespState, RespMsg), Error>  // B
+ake::start(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey, peer: &SignedBundle,
+           pair_id: PairId, now_unix_s: u64) -> Result<(InitState, InitMsg), Error>      // A
+ake::respond(own: &SecretBundle, own_signed: &SignedBundle, peer_id: &IdentityKey, peer: &SignedBundle,
+             msg: &InitMsg, pair_id: PairId, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>  // B
 ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, ConfirmMsg), Error>        // A
 ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<PairKey, Error>                  // B
 PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 
-// pairing::pet: equality test after Narayanan et al., protocol 2
+// pairing::pet: equality test after Narayanan et al., protocol 2, with the deviations from layer 3
 pet::cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error>     // grid 0 to 2, side length from 1000 m
-pet::responder_msg(k_ab: &PairKey, k_srv: &PairKey, ctr: u64, grid: u8, own: u32) -> ResponderMsg             // B
-pet::initiator_msg(k_ab: &PairKey, ctr: u64, grid: u8, own: u32) -> InitiatorMsg                              // A
-pet::server_eval(k_srv: &PairKey, a: &InitiatorMsg, b: &ResponderMsg) -> Result<ServerMsg, Error>   // server
-pet::finish(k_ab: &PairKey, ctr: u64, grid: u8, m: &ServerMsg) -> bool                                        // A
+pet::chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey)   // consumes k_AB, one chain per direction
+ChainKey::advance(self, to_ctr: u64) -> Result<ChainKey, Error>       // deletes the old chain key
+pet::responder_msg(chain: &ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> ResponderMsg             // B
+pet::initiator_msg(chain: &ChainKey, grid: u8, own: u32) -> InitiatorMsg                              // A
+pet::server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error>            // server, rejects old counters
+pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg)
+    -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B
+pet::finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>                         // A
 
 // release: verify the signature file of a release
 release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKey) -> Result<(), Error>
 ```
+
+The server stores `PetServerState` per pair and direction. The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
 
 `start` and `respond` first verify both signatures of the other side and then the keys per FIPS 203 and SP 800-56A. Every step can fail. B receives the pair key only when A's confirmation is correct.
 
@@ -387,28 +420,28 @@ All bindings call the same C functions. Every function returns a status code, da
 ```c
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 typedef struct lp_ake_state lp_ake_state;   /* opaque, contains secret values */
+typedef struct lp_chain lp_chain;           /* opaque, chain key of one direction */
 
-#define LP_PROFILE_STANDARD 1   /* P-384 */
-#define LP_PROFILE_BSI      2   /* brainpoolP384r1 */
-
-int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);
+int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
+int32_t lp_grid_snap_sticky(uint32_t precision_m, const char *prev_cell_ref, double lat, double lng,
+                            uint32_t margin_m, uint64_t prev_slot, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *cell_ref_out, uint64_t *slot_out);
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
 
-int32_t lp_identity_generate(uint8_t profile, lp_buffer *public_out, lp_buffer *secret_out);
-int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len,
-                                const uint8_t *bundle, size_t bundle_len, lp_buffer *signed_out);
+int32_t lp_identity_generate(lp_buffer *public_out, lp_buffer *secret_out);
+int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len, const uint8_t *bundle, size_t bundle_len,
+                                uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
-                                  const uint8_t *signed_bundle, size_t signed_len);
+                                  const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
 
-int32_t lp_kem_keypair(uint8_t profile, lp_buffer *public_out, lp_buffer *secret_out);
+int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 
 int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                     const uint8_t pair_id[16], lp_ake_state **state_out, lp_buffer *init_msg_out);
+                     const uint8_t pair_id[16], uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
 int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                       const uint8_t *init_msg, size_t init_len, const uint8_t pair_id[16],
+                       const uint8_t *init_msg, size_t init_len, const uint8_t pair_id[16], uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
 int32_t lp_ake_finish(lp_ake_state *state, const uint8_t *resp_msg, size_t resp_len,
                       uint8_t key_out[32], lp_buffer *confirm_msg_out);
@@ -416,11 +449,15 @@ int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t c
 void    lp_ake_state_free(lp_ake_state *state);
 
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-int32_t lp_pet_responder_msg(const uint8_t k_ab[32], const uint8_t k_srv[32], uint64_t ctr, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
-int32_t lp_pet_initiator_msg(const uint8_t k_ab[32], uint64_t ctr, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
-int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *a_msg, size_t a_len,
-                           const uint8_t *b_msg, size_t b_len, lp_buffer *msg_out);
-int32_t lp_pet_finish(const uint8_t k_ab[32], uint64_t ctr, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);
+int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab */
+int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
+void    lp_pet_chain_free(lp_chain *chain);
+int32_t lp_pet_responder_msg(const lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+int32_t lp_pet_initiator_msg(const lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
+int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *state, size_t state_len,
+                           const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
+int32_t lp_pet_finish(const lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);
 
 int32_t lp_release_verify(const uint8_t *checksums, size_t checksums_len,
                           const uint8_t *signature, size_t signature_len,
@@ -433,22 +470,22 @@ The functions for `limits` follow the same pattern.
 
 ### Message format v1
 
-All numbers are big-endian. Messages with keys or signatures start with version, profile (`0x01` standard, `0x02` BSI) and type. A curve point is encoded uncompressed and is 97 bytes long. This representation and the order ECDH before ML-KEM match RFC 10024. RFC 9846 and BSI TR-03111 describe the same point representation: one byte with the value 4, followed by X and Y with 48 bytes each. The other sizes come from FIPS 203, Table 3 (ML-KEM-1024) and FIPS 204, Table 2 (ML-DSA-87). A KEM key consists of the curve point (97 B) and the ML-KEM-1024 key (1568 B). A ciphertext consists of the ephemeral curve point (97 B) and the ML-KEM-1024 ciphertext (1568 B). An ECDSA signature consists of r and s with 48 bytes each. This is the plain format from BSI TR-03111, section 5.2.1, which the guideline recommends for all applications.
+All numbers are big-endian. Messages with keys or signatures start with version, suite and type. The only suite is `0x01`: P-384, ML-KEM-1024, ML-DSA-87 and SHA3-256. A curve point is encoded uncompressed and is 97 bytes long. This representation and the order ECDH before ML-KEM match RFC 10024. RFC 9846 and BSI TR-03111 describe the same point representation: one byte with the value 4, followed by X and Y with 48 bytes each. The other sizes come from FIPS 203, Table 3 (ML-KEM-1024) and FIPS 204, Table 2 (ML-DSA-87). A KEM key consists of the curve point (97 B) and the ML-KEM-1024 key (1568 B). A ciphertext consists of the ephemeral curve point (97 B) and the ML-KEM-1024 ciphertext (1568 B). An ECDSA signature consists of r and s with 48 bytes each. This is the plain format from BSI TR-03111, section 5.2.1, which the guideline recommends for all applications. Times are seconds since 1970 as u64.
 
 | Message | Layout | Size |
 | --- | --- | --- |
-| `IdentityKey` | Version `0x01` · profile · type `0x01` · curve point 97 B · ML-DSA-87 key 2592 B | 2692 B |
-| `PublicBundle` | Version `0x01` · profile · type `0x03` · KEM key 1665 B | 1668 B |
-| `SignedBundle` | Version `0x01` · profile · type `0x02` · `PublicBundle` 1668 B · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 6394 B |
-| `InitMsg` | Version `0x01` · profile · type `0x04` · ephemeral KEM key 1665 B · ciphertext `c_B` 1665 B | 3333 B |
-| `RespMsg` | Version `0x01` · profile · type `0x05` · ciphertext `c` 1665 B · ciphertext `c_A` 1665 B · HMAC-SHA-256 32 B | 3365 B |
-| `ConfirmMsg` | Version `0x01` · profile · type `0x09` · HMAC-SHA-256 32 B | 35 B |
-| `ResponderMsg` | Version `0x01` · type `0x06` · `pair_id` 16 B · counter u64 · grid 1 B · value `m_B` 5 B | 32 B |
-| `InitiatorMsg` | Version `0x01` · type `0x07` · `pair_id` 16 B · counter u64 · grid 1 B · value `m_A` 5 B | 32 B |
-| `ServerMsg` | Version `0x01` · type `0x08` · `pair_id` 16 B · counter u64 · grid 1 B · value `m` 5 B | 32 B |
-| `ReleaseSignature` | Version `0x01` · profile · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
+| `IdentityKey` | Version `0x01` · suite · type `0x01` · curve point 97 B · ML-DSA-87 key 2592 B | 2692 B |
+| `PublicBundle` | Version `0x01` · suite · type `0x03` · KEM key 1665 B | 1668 B |
+| `SignedBundle` | Version `0x01` · suite · type `0x02` · `PublicBundle` 1668 B · valid from u64 · valid until u64 · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 6410 B |
+| `InitMsg` | Version `0x01` · suite · type `0x04` · ephemeral KEM key 1665 B · ciphertext `c_B` 1665 B | 3333 B |
+| `RespMsg` | Version `0x01` · suite · type `0x05` · ciphertext `c` 1665 B · ciphertext `c_A` 1665 B · HMAC-SHA-256 32 B | 3365 B |
+| `ConfirmMsg` | Version `0x01` · suite · type `0x09` · HMAC-SHA-256 32 B | 35 B |
+| `ResponderMsg` | Version `0x01` · type `0x06` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m_B` 5 B | 33 B |
+| `InitiatorMsg` | Version `0x01` · type `0x07` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m_A` 5 B | 33 B |
+| `ServerMsg` | Version `0x01` · type `0x08` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m` 5 B | 33 B |
+| `ReleaseSignature` | Version `0x01` · suite · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
 
-The messages of the equality test carry no profile byte. Their values are numbers modulo p and need 33 bits, that is 5 bytes. The receiver rejects values that are not smaller than p.
+Both signatures in the `SignedBundle` cover the `PublicBundle` and the two times. The messages of the equality test carry no suite byte. Their values are numbers modulo p and need 33 bits, that is 5 bytes. The receiver rejects values that are not smaller than p.
 
 A new format version gets a new version byte and a new `domain_sep`.
 
@@ -458,14 +495,15 @@ A new format version gets a new version byte and a new `domain_sep`.
 | --- | --- | --- |
 | `InvalidCoordinate` | 1 | Latitude outside ±90°, `NaN`, position outside the UTM range |
 | `InvalidConfig` | 2 | Bands not ascending, a threshold of the limits is missing, side length below 1000 m |
-| `Malformed` | 3 | Message too short, wrong type, value not smaller than p, messages from A and B with different grid numbers |
+| `Malformed` | 3 | Message too short, wrong type, value not smaller than p, messages from A and B with different grid numbers or directions |
 | `UnsupportedVersion` | 4 | Unknown version byte |
 | `InvalidKey` | 5 | ML-KEM key fails the check per FIPS 203 section 7.2, curve point fails the check per SP 800-56A |
-| `RandomFailure` | 6 | The operating system delivers no seed for the random number generator |
+| `RandomFailure` | 6 | The operating system delivers no entropy for the random number generator |
 | `ConfirmationFailed` | 7 | The key confirmation does not match |
-| `StaleCounter` | 8 | Counter already used, or the messages from A and B carry different counters |
+| `StaleCounter` | 8 | Counter not larger than the last one, `m_B` already evaluated, or the messages from A and B carry different counters |
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
-| `ProfileMismatch` | 10 | The two sides use different profiles |
+| `UnsupportedSuite` | 10 | Unknown suite byte |
+| `Expired` | 11 | The signed key is not yet valid or no longer valid |
 
 In Rust this is an `enum Error`. The bindings map the code to the usual form of the language: `LibProximityException` in .NET, `throws` in Kotlin and Swift, `Error` with `code` in JavaScript.
 
@@ -474,11 +512,11 @@ In Rust this is an `enum Error`. The bindings map the code to the usual form of 
 ```csharp
 using LibProximity;
 
-var grid = Grid.Mgrs(1000);
+var grid = Grid.Default();   // 10 km squares, Grid.Mgrs(1000) for 1 km
 var a = grid.Snap(48.2082, 16.3738);
 var b = grid.Snap(48.1920, 16.3150);
 
-var bands = new Bands(2000, 5000, 10000, 25000);   // limits in metres, chosen by the app
+var bands = new Bands(10000, 25000, 50000, 100000);   // limits in metres, chosen by the app
 var band = bands.Between(a, b);
 ```
 
@@ -500,25 +538,32 @@ All packages are built in CI from the same commit and signed through the registr
 - There is no implementation yet. This document describes the design.
 - Before production use, the library needs an external audit. Funding is open. According to their own documentation, the preselected Rust crates are not independently audited, and none is a validated cryptographic module.
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
+- The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
+- In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
+- Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing holds only if the positions of these parties do not reach it otherwise.
 - The MGRS standard NGA.STND.0037 was read from a copy on a third-party site, because the NGA server was unreachable. The NGA formula document (NGA.SIG.0012) could not be retrieved. The conversion formulas therefore come from IOGP 373-7-2.
-- The rule for clipped squares, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions. An independent review run recomputed them and found errors, which have been fixed. That does not replace an external audit.
-- No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect.
+- The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions. An independent review run recomputed them and found errors, which have been fixed. That does not replace an external audit.
+- The deviations from the paper in layer 3 and the ratchet of the pair key are the project's own definitions. A second review found the gaps they close. The proof in the paper does not cover them, and a proof of their own is missing.
+- No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
+- The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
-- The signatures bind the KEM keys to an identity key. The application must establish who an identity key belongs to.
-- In the BSI profile, the connection to the server runs over P-384. The BSI has announced the hybrid group with ML-KEM-1024, but has not yet recommended it in the version of TR-02102-2 that was read.
+- The signatures bind the KEM keys to an identity key. The application must establish who an identity key belongs to. If it does not, an active server can swap identity keys and read along. The application also handles revocation before expiry.
+- The application provides the channel to the server. The hybrid TLS group cannot be enforced everywhere. The BSI has announced it, but has not yet recommended it in the version of TR-02102-2 that was read.
+- The BSI lists Brainpool curves in TR-02102-1. This design uses only P-384.
 - NIST SP 800-224, the successor to FIPS 198-1, is still a draft. libproximity relies on FIPS 198-1.
-- A formal approval of the random number generator under SP 800-90C requires a validated operating system generator. That is documented only for Windows.
-- ML-KEM-1024 and ML-DSA-87 make the messages larger. A signed static key has 6394 bytes.
-- The application sets the band limits and the limit thresholds. The library prescribes no values for them.
+- A formal approval of the random number generator under SP 800-90C requires a validated operating system generator. That is documented only for Windows. The library cannot detect a restored VM snapshot. Protection there depends on fresh entropy from the operating system.
+- Security category 5 protects the recorded key exchange. It does not help against guessing by an authorized peer, because only a few hundred cells are plausible in a city.
+- ML-KEM-1024 and ML-DSA-87 make the messages larger. A signed static key has 6410 bytes.
+- The application sets the band limits, the limit thresholds, margin and interval at a cell change, and the query budget. The library prescribes no values for them. Only the cell size has a default.
 
 ## Roadmap
 
-A version is only done when the test suite repels all known attacks with an error above the cell size.
+A version is only done when the test suite cannot tell two positions within the same cell apart in any scenario.
 
 1. **0.1:** `grid`, `bands` and `harness` in Rust. Reference integration in a sample application.
 2. **0.2:** `limits` and the .NET binding as a NuGet package. Publication of the source code and the test suite.
-3. **0.3:** Layer 3 with authenticated hybrid key exchange, both profiles, HMAC\_DRBG and the equality test after Narayanan et al. Implementation behind a feature flag.
+3. **0.3:** Layer 3 with authenticated hybrid key exchange, HMAC\_DRBG and the equality test after Narayanan et al. Implementation behind a feature flag.
 4. **Audit:** External review of specification and code. The report is published.
 5. **1.0:** Stable API, bindings for Kotlin, Swift, Node.js and WebAssembly, signed packages in all registries.
 
