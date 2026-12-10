@@ -1,0 +1,585 @@
+//! Layer 1: fixed MGRS grid. Maps a position to a cell and merges squares clipped at zone boundaries.
+
+use crate::Error;
+use geoconvert::{LatLon, Mgrs, UtmUps};
+
+/// Semi-major axis of WGS 84 in metres. Used as sphere radius for every great-circle distance.
+pub(crate) const EARTH_RADIUS_M: f64 = 6_378_137.0;
+
+const CENTRAL_EASTING_M: f64 = 500_000.0;
+/// Tolerance in degrees for corners that lie exactly on a zone boundary (the central meridian of zone 31 at 56°N to 64°N).
+const BOUNDARY_EPS_DEG: f64 = 1e-9;
+/// Upper bound for merge steps. Real positions need at most a handful.
+const MAX_MERGE_STEPS: usize = 64;
+/// Points on the margin circle in `snap_sticky`.
+const MARGIN_SAMPLES: usize = 128;
+
+/// Position in degrees, WGS 84.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatLng {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+/// UTM coordinate: zone, hemisphere, easting and northing in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridPoint {
+    pub zone: u8,
+    pub north: bool,
+    pub easting_m: f64,
+    pub northing_m: f64,
+}
+
+/// A complete MGRS square, identified by its south-west corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Cell {
+    zone: u8,
+    north: bool,
+    easting_m: u32,
+    northing_m: u32,
+    precision_m: u32,
+}
+
+/// The fixed grid. The same for every user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    precision_m: u32,
+}
+
+impl Default for Grid {
+    /// 10 km squares.
+    fn default() -> Self {
+        Grid {
+            precision_m: 10_000,
+        }
+    }
+}
+
+impl Grid {
+    /// `precision_m` is 1000 or 10000. The standard has no other sizes in between.
+    pub fn mgrs(precision_m: u32) -> Result<Grid, Error> {
+        match precision_m {
+            1_000 | 10_000 => Ok(Grid { precision_m }),
+            _ => Err(Error::InvalidConfig),
+        }
+    }
+
+    pub fn precision_m(&self) -> u32 {
+        self.precision_m
+    }
+
+    /// Maps a position to its cell. Squares clipped by a zone boundary are merged into a complete neighbour.
+    pub fn snap(&self, p: LatLng) -> Result<Cell, Error> {
+        let (lat, lng) = validate(p)?;
+        let utm = LatLon::create(lat, lng)
+            .map_err(|_| Error::InvalidCoordinate)?
+            .to_utmups();
+        let zone = utm.zone();
+        let north = utm.is_north();
+        let size = f64::from(self.precision_m);
+        let mut e0 = (utm.easting() / size).floor() * size;
+        let mut n0 = (utm.northing() / size).floor() * size;
+
+        let home_band = shape_band(lat);
+        let home = zone_bounds(zone, lat).ok_or(Error::InvalidCoordinate)?;
+
+        for _ in 0..MAX_MERGE_STEPS {
+            let mut corners = [(0.0, 0.0); 4];
+            for (i, (de, dn)) in [(0.0, 0.0), (size, 0.0), (0.0, size), (size, size)]
+                .into_iter()
+                .enumerate()
+            {
+                let c = UtmUps::create(zone, north, e0 + de, n0 + dn)
+                    .map_err(|_| Error::InvalidCoordinate)?
+                    .to_latlon();
+                corners[i] = (
+                    c.latitude(),
+                    offset_from_central_meridian(zone, c.longitude()),
+                );
+            }
+
+            // Rule 2: a meridian cuts the square. Move within the row towards the central meridian.
+            if corners.iter().any(|&(_, off)| !within(home, off)) {
+                e0 += if e0 < CENTRAL_EASTING_M { size } else { -size };
+                continue;
+            }
+
+            // Rule 3: a parallel cuts the square. Move within the column away from that parallel.
+            let cut = corners.iter().find_map(|&(c_lat, off)| {
+                if c_lat >= 84.0 {
+                    Some(-size)
+                } else if c_lat < -80.0 {
+                    Some(size)
+                } else if shape_band(c_lat) != home_band
+                    && !zone_bounds(zone, c_lat).is_some_and(|b| within(b, off))
+                {
+                    Some(if c_lat > lat { -size } else { size })
+                } else {
+                    None
+                }
+            });
+            if let Some(step) = cut {
+                n0 += step;
+                continue;
+            }
+
+            return Ok(Cell {
+                zone: zone as u8,
+                north,
+                easting_m: e0 as u32,
+                northing_m: n0 as u32,
+                precision_m: self.precision_m,
+            });
+        }
+        Err(Error::InvalidCoordinate)
+    }
+
+    /// Like [`Grid::snap`], but keeps `prev` within a time slot and until the position lies more than
+    /// `margin_m` beyond the boundary of `prev`. Returns the cell and the slot it was decided in.
+    ///
+    /// The slot number is `at_unix_s / interval_s`. Use the server clock.
+    pub fn snap_sticky(
+        &self,
+        prev: &Cell,
+        prev_slot: u64,
+        p: LatLng,
+        margin_m: u32,
+        at_unix_s: u64,
+        interval_s: u32,
+    ) -> Result<(Cell, u64), Error> {
+        if interval_s == 0 || prev.precision_m != self.precision_m {
+            return Err(Error::InvalidConfig);
+        }
+        let now = self.snap(p)?;
+        let slot = at_unix_s / u64::from(interval_s);
+        if slot <= prev_slot {
+            return Ok((*prev, prev_slot));
+        }
+        if now == *prev || self.within_margin(prev, p, margin_m) {
+            return Ok((*prev, slot));
+        }
+        Ok((now, slot))
+    }
+
+    /// True if some point at distance `margin_m` from `p` still belongs to `prev`.
+    ///
+    /// shortcut: the circle is sampled at 128 points, so a straight boundary is detected from
+    /// 0.9997 * margin_m on. Replace with an exact region distance if the margin must hold to the metre.
+    fn within_margin(&self, prev: &Cell, p: LatLng, margin_m: u32) -> bool {
+        (0..MARGIN_SAMPLES).any(|i| {
+            let bearing = core::f64::consts::TAU * (i as f64) / (MARGIN_SAMPLES as f64);
+            self.snap(destination(p, bearing, f64::from(margin_m)))
+                .is_ok_and(|c| c == *prev)
+        })
+    }
+}
+
+impl Cell {
+    /// MGRS reference of the square, for example `18SUU8301`. The only thing an app has to store.
+    pub fn reference(&self) -> String {
+        // geoconvert 1.0.2 panics when it formats a northern coordinate with northing 0. Half a metre north
+        // of the equator has the same band letter (N) and the same truncated digits.
+        let northing = if self.north && self.northing_m == 0 {
+            0.5
+        } else {
+            f64::from(self.northing_m)
+        };
+        // The south-west corner of a complete square always lies inside its zone, so the conversion cannot fail.
+        UtmUps::create(
+            i32::from(self.zone),
+            self.north,
+            f64::from(self.easting_m),
+            northing,
+        )
+        .map(|sw| sw.to_mgrs(self.digits()).to_string())
+        .unwrap_or_default()
+    }
+
+    /// Parses a reference produced by [`Cell::reference`].
+    pub fn from_reference(reference: &str) -> Result<Cell, Error> {
+        let b = reference.as_bytes();
+        let precision_m = match b.len() {
+            7 => 10_000,
+            9 => 1_000,
+            _ => return Err(Error::Malformed),
+        };
+        let well_formed = b[..2].iter().all(u8::is_ascii_digit)
+            && b[2..5].iter().all(u8::is_ascii_uppercase)
+            && b[5..].iter().all(u8::is_ascii_digit);
+        if !well_formed {
+            return Err(Error::Malformed);
+        }
+        let centre = Mgrs::parse_str(reference)
+            .map_err(|_| Error::Malformed)?
+            .to_utmups();
+        let size = f64::from(precision_m);
+        let cell = Cell {
+            zone: u8::try_from(centre.zone()).map_err(|_| Error::Malformed)?,
+            north: centre.is_north(),
+            easting_m: ((centre.easting() / size).floor() * size) as u32,
+            northing_m: ((centre.northing() / size).floor() * size) as u32,
+            precision_m,
+        };
+        if cell.reference() != reference {
+            return Err(Error::Malformed);
+        }
+        Ok(cell)
+    }
+
+    /// Centre of the square in UTM coordinates.
+    pub fn center(&self) -> GridPoint {
+        let half = f64::from(self.precision_m) / 2.0;
+        GridPoint {
+            zone: self.zone,
+            north: self.north,
+            easting_m: f64::from(self.easting_m) + half,
+            northing_m: f64::from(self.northing_m) + half,
+        }
+    }
+
+    /// Edge length of the square in metres.
+    pub fn precision_m(&self) -> u32 {
+        self.precision_m
+    }
+
+    /// Centre as latitude and longitude in degrees.
+    pub(crate) fn center_latlng(&self) -> LatLng {
+        self.point(0.5, 0.5)
+    }
+
+    /// Point of the square, given as fractions of its edge east and north of the south-west corner.
+    pub(crate) fn point(&self, east: f64, north: f64) -> LatLng {
+        let size = f64::from(self.precision_m);
+        let utm = UtmUps::create(
+            i32::from(self.zone),
+            self.north,
+            f64::from(self.easting_m) + east * size,
+            f64::from(self.northing_m) + north * size,
+        );
+        // A cell only exists for a complete square, so points in and next to it are valid UTM coordinates.
+        utm.map(|u| u.to_latlon())
+            .map(|ll| LatLng {
+                lat: ll.latitude(),
+                lng: ll.longitude(),
+            })
+            .unwrap_or(LatLng {
+                lat: f64::NAN,
+                lng: f64::NAN,
+            })
+    }
+
+    fn digits(&self) -> i32 {
+        if self.precision_m == 1_000 { 2 } else { 1 }
+    }
+}
+
+/// Great-circle distance in metres on a sphere with the WGS 84 semi-major axis as radius.
+pub(crate) fn haversine_m(a: LatLng, b: LatLng) -> f64 {
+    let (phi_a, phi_b) = (a.lat.to_radians(), b.lat.to_radians());
+    let d_phi = phi_b - phi_a;
+    let d_lambda = (b.lng - a.lng).to_radians();
+    let h =
+        (d_phi / 2.0).sin().powi(2) + phi_a.cos() * phi_b.cos() * (d_lambda / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
+}
+
+/// Point reached from `p` after `distance_m` on the great circle with the initial bearing `bearing_rad` (clockwise from north).
+pub(crate) fn destination(p: LatLng, bearing_rad: f64, distance_m: f64) -> LatLng {
+    let delta = distance_m / EARTH_RADIUS_M;
+    let (lat, lng) = (p.lat.to_radians(), p.lng.to_radians());
+    let lat2 = (lat.sin() * delta.cos() + lat.cos() * delta.sin() * bearing_rad.cos()).asin();
+    let lng2 = lng
+        + (bearing_rad.sin() * delta.sin() * lat.cos()).atan2(delta.cos() - lat.sin() * lat2.sin());
+    LatLng {
+        lat: lat2.to_degrees(),
+        lng: (lng2.to_degrees() + 540.0).rem_euclid(360.0) - 180.0,
+    }
+}
+
+/// Checks a position for the UTM range and returns it with the longitude in `[-180, 180)`.
+pub(crate) fn validate(p: LatLng) -> Result<(f64, f64), Error> {
+    let in_range = p.lat.is_finite()
+        && p.lng.is_finite()
+        && (-80.0..84.0).contains(&p.lat)
+        && (-180.0..=180.0).contains(&p.lng);
+    if !in_range {
+        return Err(Error::InvalidCoordinate);
+    }
+    Ok((p.lat, if p.lng == 180.0 { -180.0 } else { p.lng }))
+}
+
+/// Latitude ranges in which the zone layout differs: below 56°N, Norway (56 to 64), 64 to 72, Svalbard (from 72).
+fn shape_band(lat: f64) -> u8 {
+    match lat {
+        l if l < 56.0 => 0,
+        l if l < 64.0 => 1,
+        l if l < 72.0 => 2,
+        _ => 3,
+    }
+}
+
+/// West and east edge of a zone at a latitude, in degrees relative to its central meridian.
+/// `None` where the zone does not exist (32, 34 and 36 at Svalbard).
+fn zone_bounds(zone: i32, lat: f64) -> Option<(f64, f64)> {
+    let (west, east) = match (shape_band(lat), zone) {
+        (1, 31) => (0.0, 3.0),
+        (1, 32) => (3.0, 12.0),
+        (3, 31) => (0.0, 9.0),
+        (3, 33) => (9.0, 21.0),
+        (3, 35) => (21.0, 33.0),
+        (3, 37) => (33.0, 42.0),
+        (3, 32 | 34 | 36) => return None,
+        _ => (f64::from(6 * zone - 186), f64::from(6 * zone - 180)),
+    };
+    let central = f64::from(6 * zone - 183);
+    Some((west - central, east - central))
+}
+
+fn offset_from_central_meridian(zone: i32, lng: f64) -> f64 {
+    (lng - f64::from(6 * zone - 183) + 540.0).rem_euclid(360.0) - 180.0
+}
+
+fn within(bounds: (f64, f64), offset: f64) -> bool {
+    offset >= bounds.0 - BOUNDARY_EPS_DEG && offset <= bounds.1 + BOUNDARY_EPS_DEG
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ll(lat: f64, lng: f64) -> LatLng {
+        LatLng { lat, lng }
+    }
+
+    #[test]
+    fn precision_is_1000_or_10000() {
+        assert!(Grid::mgrs(1_000).is_ok());
+        assert_eq!(Grid::default(), Grid::mgrs(10_000).unwrap());
+        assert_eq!(Grid::mgrs(5_000), Err(Error::InvalidConfig));
+    }
+
+    #[test]
+    fn reference_truncates_to_the_south_west_corner() {
+        // 18SUU8362601432 is a published 1 m reference in Washington, D.C. The whitepaper names 18SUU8301 for its 1 km square.
+        let p = ll(38.8895, -77.0352);
+        assert_eq!(
+            Grid::mgrs(1_000).unwrap().snap(p).unwrap().reference(),
+            "18SUJ2306"
+        );
+        let vienna = Grid::default().snap(ll(48.2082, 16.3738)).unwrap();
+        assert_eq!(vienna.reference(), "33UXP04");
+        assert_eq!(
+            vienna.center(),
+            GridPoint {
+                zone: 33,
+                north: true,
+                easting_m: 605_000.0,
+                northing_m: 5_345_000.0
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_positions_outside_the_utm_range() {
+        let g = Grid::default();
+        for p in [
+            ll(84.0, 0.0),
+            ll(-80.1, 0.0),
+            ll(f64::NAN, 0.0),
+            ll(0.0, 180.1),
+            ll(91.0, 0.0),
+            ll(0.0, f64::INFINITY),
+        ] {
+            assert_eq!(g.snap(p), Err(Error::InvalidCoordinate), "{p:?}");
+        }
+        assert_eq!(g.snap(ll(10.0, 180.0)), g.snap(ll(10.0, -180.0)));
+    }
+
+    #[test]
+    fn same_cell_for_every_point_inside() {
+        let g = Grid::mgrs(1_000).unwrap();
+        let cell = g.snap(ll(48.2082, 16.3738)).unwrap();
+        let c = cell.center_latlng();
+        for (dlat, dlng) in [(0.003, 0.0), (-0.003, 0.004), (0.0, -0.005), (0.004, 0.006)] {
+            assert_eq!(g.snap(ll(c.lat + dlat, c.lng + dlng)).unwrap(), cell);
+        }
+    }
+
+    #[test]
+    fn reference_round_trips() {
+        for g in [Grid::default(), Grid::mgrs(1_000).unwrap()] {
+            for p in [
+                ll(48.2082, 16.3738),
+                ll(-33.86, 151.21),
+                ll(0.01, -78.5),
+                ll(-0.01, -78.5),
+                ll(47.99, 8.0),
+                ll(71.9, 25.0),
+                ll(-79.9, 179.9),
+            ] {
+                let cell = g.snap(p).unwrap();
+                assert_eq!(Cell::from_reference(&cell.reference()), Ok(cell), "{p:?}");
+            }
+        }
+        for bad in [
+            "", "33UXP0", "33uxp02", "99UXP02", "33UXP0é", "33IXP02", "INVALID", "33UXP020",
+        ] {
+            assert_eq!(Cell::from_reference(bad), Err(Error::Malformed), "{bad}");
+        }
+    }
+
+    /// Every cell is a complete square: all four corners lie in the cell's own zone and in the UTM range,
+    /// and the cell is its own target.
+    #[test]
+    fn merged_cells_are_complete_everywhere() {
+        for g in [Grid::default(), Grid::mgrs(1_000).unwrap()] {
+            let size = f64::from(g.precision_m);
+            let mut lat = -80.0;
+            while lat < 84.0 {
+                // Dense around every zone boundary, including the Norway and Svalbard exceptions.
+                for boundary in (-180..=180).step_by(3) {
+                    for d in [-0.11, -0.03, -0.001, 0.0, 0.001, 0.03, 0.11] {
+                        let lng = f64::from(boundary) + d;
+                        if !(-180.0..=180.0).contains(&lng) {
+                            continue;
+                        }
+                        let cell = g
+                            .snap(ll(lat, lng))
+                            .unwrap_or_else(|e| panic!("{lat} {lng}: {e}"));
+                        for (de, dn) in [(0.0, 0.0), (size, 0.0), (0.0, size), (size, size)] {
+                            let c = UtmUps::create(
+                                i32::from(cell.zone),
+                                cell.north,
+                                f64::from(cell.easting_m) + de,
+                                f64::from(cell.northing_m) + dn,
+                            )
+                            .unwrap()
+                            .to_latlon();
+                            assert!((-80.0..84.0).contains(&c.latitude()), "{lat} {lng}");
+                            let off =
+                                offset_from_central_meridian(i32::from(cell.zone), c.longitude());
+                            assert!(
+                                zone_bounds(i32::from(cell.zone), c.latitude())
+                                    .is_some_and(|b| within(b, off)),
+                                "{lat} {lng} -> {}",
+                                cell.reference()
+                            );
+                        }
+                        assert_eq!(g.snap(cell.center_latlng()), Ok(cell), "{lat} {lng}");
+                        assert_eq!(
+                            Cell::from_reference(&cell.reference()),
+                            Ok(cell),
+                            "{lat} {lng}"
+                        );
+                    }
+                }
+                lat += 0.37;
+            }
+        }
+    }
+
+    /// geoconvert panics on some inputs. Neither formatting nor parsing may reach such a case.
+    #[test]
+    fn references_never_panic() {
+        for g in [Grid::default(), Grid::mgrs(1_000).unwrap()] {
+            // Both sides of the equator and of every 8 degree band boundary.
+            for band_edge in (-80..=80).step_by(8) {
+                for d in [-0.05, -0.0001, 0.0, 0.0001, 0.05] {
+                    for lng in [-179.99, -78.5, 0.0, 2.9, 3.1, 16.4, 179.99] {
+                        let lat = f64::from(band_edge) + d;
+                        if lat < -80.0 {
+                            continue;
+                        }
+                        let cell = g.snap(ll(lat, lng)).unwrap();
+                        assert_eq!(
+                            Cell::from_reference(&cell.reference()),
+                            Ok(cell),
+                            "{lat} {lng}"
+                        );
+                    }
+                }
+            }
+        }
+        // Any well-formed string is either a canonical reference or rejected.
+        let letters = b'A'..=b'Z';
+        for zone in ["01", "31", "32", "60"] {
+            for a in letters.clone() {
+                for b in letters.clone() {
+                    for c in letters.clone() {
+                        for digits in ["00", "99", "0000", "9999"] {
+                            let s =
+                                format!("{zone}{}{}{}{digits}", a as char, b as char, c as char);
+                            if let Ok(cell) = Cell::from_reference(&s) {
+                                assert_eq!(cell.reference(), s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_square_moves_towards_the_central_meridian() {
+        let g = Grid::default();
+        // Just east of the boundary between zones 32 and 33 at 12°E: zone 33, west edge.
+        let cell = g.snap(ll(48.0, 12.0001)).unwrap();
+        assert_eq!(cell.zone, 33);
+        let own = (UtmUps::from_latlon(&LatLon::create(48.0, 12.0001).unwrap()).easting()
+            / 10_000.0)
+            .floor()
+            * 10_000.0;
+        assert_eq!(f64::from(cell.easting_m), own + 10_000.0);
+    }
+
+    #[test]
+    fn sticky_keeps_the_cell_within_slot_and_margin() {
+        let g = Grid::mgrs(1_000).unwrap();
+        let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
+        let c = prev.center_latlng();
+        let just_outside = ll(c.lat + 0.0046, c.lng); // about 510 m north of the centre, 10 m beyond the edge
+        let far_outside = ll(c.lat + 0.0090, c.lng); // about 1000 m north
+        assert_ne!(g.snap(just_outside).unwrap(), prev);
+
+        // Same slot: nothing changes, not even far away.
+        assert_eq!(
+            g.snap_sticky(&prev, 10, far_outside, 50, 10 * 600 + 599, 600)
+                .unwrap(),
+            (prev, 10)
+        );
+        // New slot, within the margin: cell stays, slot advances.
+        assert_eq!(
+            g.snap_sticky(&prev, 10, just_outside, 50, 11 * 600, 600)
+                .unwrap(),
+            (prev, 11)
+        );
+        // New slot, beyond the margin: cell changes.
+        let (cell, slot) = g
+            .snap_sticky(&prev, 10, far_outside, 50, 11 * 600, 600)
+            .unwrap();
+        assert_eq!((cell, slot), (g.snap(far_outside).unwrap(), 11));
+        // Margin zero behaves like snap in a new slot.
+        assert_eq!(
+            g.snap_sticky(&prev, 10, just_outside, 0, 11 * 600, 600)
+                .unwrap()
+                .0,
+            g.snap(just_outside).unwrap()
+        );
+
+        assert_eq!(
+            g.snap_sticky(&prev, 10, far_outside, 50, 0, 0),
+            Err(Error::InvalidConfig)
+        );
+        assert_eq!(
+            Grid::default().snap_sticky(&prev, 10, far_outside, 50, 0, 600),
+            Err(Error::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn haversine_matches_a_known_distance() {
+        // One degree of longitude on the equator: R * pi / 180.
+        let d = haversine_m(ll(0.0, 0.0), ll(0.0, 1.0));
+        assert!((d - EARTH_RADIUS_M * core::f64::consts::PI / 180.0).abs() < 1e-6);
+    }
+}
