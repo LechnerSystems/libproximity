@@ -1,5 +1,5 @@
 # Checks the code and builds every package of a release from one commit.
-# CI calls this for pushes and pull requests, CD calls it before publishing.
+# Continuous Integration calls this for pushes and pull requests, Continuous Deployment calls it before publishing.
 name: Build
 
 on:

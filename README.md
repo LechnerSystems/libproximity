@@ -107,7 +107,7 @@ cd bindings/node && npm ci && npm run build && npm test
 ## Releases
 
 1. Raise `version` in `Cargo.toml` and merge the change to `main`.
-2. Start the workflow `CD` on `main`.
+2. Start the workflow `Continuous Deployment` on `main`.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
 the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
@@ -115,7 +115,7 @@ on top of `main` that adds the Swift package: `Package.swift`, the generated Swi
 `.xcframework`.
 
 If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
-first attempt built and skips what is already published. A new run of `CD` for the same version stops when
+first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same version stops when
 its Swift binary differs from the one in the tag. In that case raise the version.
 
 ### Release signature
