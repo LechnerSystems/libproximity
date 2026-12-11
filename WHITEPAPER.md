@@ -549,7 +549,7 @@ var band = bands.Between(a, b);
 | Node.js | npm `@lechnersystems/libproximity` | `napi-rs` |
 | Browser | npm `@lechnersystems/libproximity-wasm` | `wasm-pack` |
 
-All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation that was read describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: Apache-2.0 or MIT, so commercial apps can include the library too.
+All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation that was read describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: AGPL-3.0-only (GNU Affero General Public License, version 3). A program that includes the library falls under the same license: its users, also those who reach it only over a network, must be able to get its source code.
 
 ## Limitations and open questions
 

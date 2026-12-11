@@ -140,5 +140,4 @@ sha384sum --check SHA384SUMS
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at
-your option.
+Licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`).

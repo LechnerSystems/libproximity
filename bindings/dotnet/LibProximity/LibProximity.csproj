@@ -17,7 +17,7 @@
     <Version>0.1.0</Version>
     <Authors>Lechner Systems</Authors>
     <Description>Location and proximity features that resist tracking: fixed grid, distance bands, limits, private proximity test.</Description>
-    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/LechnerSystems/libproximity</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
