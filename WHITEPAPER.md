@@ -126,10 +126,12 @@ The paper does not define how a cell becomes a number, and shows the offset of t
 1. **Strip:** t is the latitude in degrees, rounded down, plus 90. Layer 3 applies in the same range as layer 1, from 80 degrees south to below 84 degrees north. t is therefore between 10 and 173.
 2. **Plane:** Within the strip, `x = R · cos(φ_m) · λ` and `y = R · (φ - φ_s)`, with angles in radians. φ\_s is the southern edge and φ\_m the middle of the strip, and λ lies between -π and π. R is 6,378,137 m, the semi-major axis of WGS 84.
 3. **Grid:** The hexagons have a side length a of at least 1000 m and are pointy-topped. The centres are at `(√3 · a · (q + r/2), 1.5 · a · r)` for integers q and r. The second grid is shifted by `(0, a)`, the third by `(0, -a)`. The centres of each grid therefore lie on vertices of the other two.
-4. **Cell:** A point belongs to the cell with the nearest centre. On a tie, the smaller r wins, then the smaller q.
+4. **Cell:** A point belongs to the hexagon with the nearest centre. On a tie, the smaller r wins, then the smaller q. A hexagon that an edge of the strip cuts is not a cell of its own, because the piece inside the strip would be smaller than a hexagon. The hexagons of row r reach from a below their centres to a above them. A row is complete if the southern and the northern edge of the strip cut none of its hexagons. A point whose hexagon lies in another row counts toward the nearest complete row, and there toward the hexagon whose centre is nearest in the east-west direction. On a tie, the smaller q wins. If no row is complete, the lowest row counts that the southern edge does not cut. In the same way, a hexagon that the 180th meridian cuts counts toward the nearest hexagon of its row that lies entirely within the strip.
 5. **Number:** `n = t · 2^24 + (r + 2) · 2^16 + (q + 32768)`. For a from 1000 m upward, `r + 2 < 256` and `q + 32768 < 65536` hold. So n is smaller than 180 · 2^24 and fits in 32 bits.
 
-With this offset, the following holds in the plane of a strip: two points that are closer than `√3/2 · a` share a cell in at least one of the three grids. This is the same value the paper gives. It does not hold across strip boundaries or across the 180th meridian. On the ground, the east-west scale deviates at the edge of a strip, by up to 8 percent at 84 degrees north.
+With this offset, the following holds in the plane of a strip: two points that are closer than `√3/2 · a` share a cell in at least one of the three grids. This is the same value the paper gives. It also holds for the merged cells at the edges of a strip. It does not hold across strip boundaries or across the 180th meridian. On the ground, the east-west scale deviates at the edge of a strip, by up to 8 percent at 84 degrees north.
+
+A merged cell is larger than a hexagon. At the southern or northern edge of a strip it is up to `3.5 · a` high, where a hexagon is `2 · a` high. At the 180th meridian it is up to twice as wide. Two parties there count as close at somewhat larger distances. Merging the cut hexagons is the project's own definition.
 
 ```mermaid
 sequenceDiagram
@@ -192,7 +194,7 @@ These rules are the project's own definitions. The proof in the paper does not c
 
 A can test at most as often as B uploads messages, because each message from B allows exactly one answer. The application must define how many messages B uploads per peer and time period. There is no default value. The server sees the `pair_id` and can check the rate without knowing locations.
 
-The budget slows down guessing but does not prevent it. A peer with spoofed positions of its own can narrow down the intersection of the three grids. For a = 1000 m this is a triangle of one sixth of a hexagon, about 0.43 km².
+The budget slows down guessing but does not prevent it. A peer with spoofed positions of its own can narrow down the intersection of the three grids. For a = 1000 m this is a triangle of one sixth of a hexagon, about 0.43 km². Without the merging in step 4 of the cell definition, the pieces of cut hexagons would leave much smaller areas at every full degree of latitude. A sampled measurement for side lengths from 1000 m to 20 km found no area more than 7 percent below one sixth of a hexagon, and 7 percent is the tolerance of the sampling. Larger side lengths were not measured.
 
 ## Post-quantum security
 
