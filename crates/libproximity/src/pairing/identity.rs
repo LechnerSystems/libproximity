@@ -188,12 +188,12 @@ pub(crate) fn sign(
         .try_sign(&[context, message].concat())
         .map_err(|_| Error::InvalidKey)?;
 
-    // ML-DSA.Sign (FIPS 204, algorithm 2): M' = 0 || len(ctx) || ctx || M, signed with fresh randomness.
-    let rnd = drbg::bytes::<32>()?;
-    let mldsa = id.mldsa_key().expanded_key().sign_internal(
-        &[&[0], &[context.len() as u8], context, message],
-        &ml_dsa::B32::from(*rnd),
-    );
+    // ML-DSA.Sign (FIPS 204, algorithm 2) with fresh randomness from the operating system.
+    let mldsa = id
+        .mldsa_key()
+        .expanded_key()
+        .sign_randomized(message, context, &mut getrandom::SysRng)
+        .map_err(|_| Error::RandomFailure)?;
 
     let mut mldsa_bytes = Box::new([0u8; MLDSA_SIG_LEN]);
     mldsa_bytes.copy_from_slice(mldsa.encode().as_slice());
