@@ -227,6 +227,9 @@ fn gen_napi_value_map_impl(
         )?;
 
         // libproximity patch: never dereference a null pointer, even if napi_unwrap reports success.
+        // The check runs on a fresh binding: CodeQL does not follow a check on a variable whose address
+        // went to napi_unwrap.
+        let wrapped_val = wrapped_val;
         if wrapped_val.is_null() {
           return Err(napi::Error::new(
             napi::Status::InvalidArg,
@@ -274,6 +277,9 @@ fn gen_napi_value_map_impl(
         )?;
 
         // libproximity patch: never dereference a null pointer, even if napi_unwrap reports success.
+        // The check runs on a fresh binding: CodeQL does not follow a check on a variable whose address
+        // went to napi_unwrap.
+        let wrapped_val = wrapped_val;
         if wrapped_val.is_null() {
           return Err(napi::Error::new(
             napi::Status::InvalidArg,

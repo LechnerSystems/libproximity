@@ -13,8 +13,10 @@ The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`. It i
 
 `src/codegen/struct.rs` generates `FromNapiRef` and `FromNapiMutRef` for every class. The generated code
 starts with a null pointer, lets `napi_unwrap` fill it, and dereferences it without a check. The patch
-adds `if wrapped_val.is_null()` before both dereferences and returns an `InvalidArg` error in that case.
-The lines carry the comment `libproximity patch`. Nothing else differs from the published crate.
+rebinds the pointer after `napi_unwrap` and adds `if wrapped_val.is_null()` before both dereferences. In
+that case the code returns an `InvalidArg` error. The check runs on the new binding because CodeQL does not
+follow a check on a variable whose address went to a C function. The lines carry the comment
+`libproximity patch`. Nothing else differs from the published crate.
 
 ## Updating napi
 
