@@ -26,7 +26,7 @@ Goal: Nobody can locate a device more precisely than the cell the app deliberate
 | Foreign client | Any spoofed positions, many queries, scripts | Grid, distance bands, limits (layers 1 and 2) |
 | Several fake accounts (Sybil) | Spreads queries across accounts | Limits per device and target, only partly (see Limitations) |
 | Authorized peer | Knows the shared key, can spoof their own position | The equality test reveals only whether both are in the same cell. Each message is valid for one run (layer 3) |
-| Server operator, honest but curious | Sees all messages to the server | Learns nothing in the equality test, not even the result, as long as it colludes with neither side |
+| Server operator, honest but curious | Sees all messages to the server | Learns nothing about the locations in the equality test, not even the result, as long as it colludes with neither side. It sees which pairs test and when |
 | Server and peer together | Share their knowledge | Not covered |
 | Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key. This protects only if each side has checked whom the identity key of the other belongs to, for example by comparing its fingerprint over another channel. Without that check, a server that delivers the keys can swap them and read along (see What the signature does not provide) |
 | Record now, decrypt later | Stores the key exchange and attacks it with a future quantum computer | Key exchange with ML-KEM-1024, combined with ECDH on P-384 |
@@ -149,7 +149,7 @@ sequenceDiagram
 
 *Private equality test after Narayanan et al., 5 steps. The server only computes with masked values.*
 
-In the end, A learns only whether both are in the same cell. B receives no message, and the server sees only values that are masked with k1 and k2.
+In the end, A learns only whether both are in the same cell. B receives no message, and of the locations the server sees only values that are masked with k1 and k2.
 
 Prerequisites:
 
@@ -172,7 +172,7 @@ Flow, numbered as in the figure:
 The paper shows the following properties for this protocol:
 
 - It is secure as long as no two of the three parties collude. If the server colludes with one side, both learn the location of the other side.
-- The server learns nothing, not even the result. Its view can be simulated with two random values.
+- The server learns nothing about the locations, not even the result. The values `m_A` and `m_B` that it sees can be simulated with two random values.
 - B learns nothing. Only A receives the result. For both directions the protocol runs twice.
 - Each message from B is valid for exactly one run.
 - Someone who lies about their own location can try guesses one at a time. For this, the paper refers to the limited query rate.
@@ -589,6 +589,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The limits of layer 2 slow an attacker down less than the table suggests. The speed rule compares cell centres, and a point can lie up to 2.5 cell sizes from the centre of its cell. Each step therefore has 5 cell sizes free, however little time has passed. With the default grid that is 50 km. The first position of an account is not checked at all. The rule that counts is the number of own cells per target, and several accounts get around it, because the rule for several accounts only gives a signal. Repeated queries from the same cell are never counted. Someone who only watches over a long time therefore sees every cell change of a target, and with it the cells of home and work and the times in between. A state holds at most 1024 pairs of target and own cell within the query window. An account beyond that gets `deny` for every new pair until old entries expire.
 - A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued.
 - The messages of the equality test are not authenticated by the library. Without the binding of `pair_id` and role to an account, someone who knows a `pair_id` can use up messages or block a direction.
+- The server sees the metadata of the equality test: the `pair_id`, direction, counter, grid number and salt of every message, and when and how often a pair tests. With the binding to accounts it knows which accounts are paired. The locations and the result stay hidden from it.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
 - The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
