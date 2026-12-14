@@ -147,10 +147,13 @@ Every release carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature o
 up once:
 
 ```sh
-cargo run --example release --features pairing -p libproximity -- keygen release-key.pub release-key.secret
+cargo run --example release --features pairing -p libproximity -- keygen <folder>/release-key.pub <folder>/release-key.secret
 ```
 
-Commit `release-key.pub` and publish it in a second place that does not depend on this repository. Create
+Use a folder outside the repository, so the secret key cannot end up in a commit. Keep a copy of
+`release-key.secret` in a password manager or on encrypted offline storage: a lost key means a new one,
+and users have to learn to trust it first. Copy `release-key.pub` to the repository root, commit it and
+publish its SHA-256 hash in a second place that does not depend on this repository. Create
 the environment `release` in the repository settings and give it required reviewers. Under "Deployment
 branches and tags", allow only the branch `main`, so that a workflow on another branch cannot ask for the
 key. Turn off "Allow administrators to bypass configured protection rules". Store the content of
