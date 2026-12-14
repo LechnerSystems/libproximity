@@ -428,7 +428,7 @@ Secret types (`PairKey`, `SecretBundle`) erase their memory when they go out of 
 
 ### C ABI
 
-All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself.
+All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself. A panic inside the library does not end the calling process: the function returns `Internal`. On a target that cannot unwind, such as WebAssembly, a panic still stops the instance.
 
 ```c
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
@@ -530,6 +530,7 @@ A new format version gets a new version byte and a new `domain_sep`.
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
 | `UnsupportedSuite` | 10 | Unknown suite byte |
 | `Expired` | 11 | The signed key is not yet valid or no longer valid |
+| `Internal` | 12 | A defect inside the library. The C ABI returns it when a function panics |
 
 In Rust this is an `enum Error`. The bindings map the code to the usual form of the language: `LibProximityException` in .NET, `throws` in Kotlin and Swift, `Error` with `code` in JavaScript.
 
