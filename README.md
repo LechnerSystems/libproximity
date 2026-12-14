@@ -115,6 +115,13 @@ To release the newest commit of `main`, start the workflow `Continuous Deploymen
 or minor first, change `version` in `Cargo.toml` (keep `.0` as its last part), run `cargo build` so that
 `Cargo.lock` follows, and merge both files.
 
+A breaking change raises the minor while the major is 0, and the major after that. A dependency on `^0.1`
+accepts every `0.1.x`, so a patch number must never carry one. Breaking are a changed public API in any
+language, a changed C ABI, and a changed message or storage format. A changed format also gets a new
+version byte and new labels, and the tests with known answers fail until it does. Mark the commit with `!`
+before the colon of its subject or with a `BREAKING CHANGE:` footer. The workflow stops if such a commit
+lies after the last release and major and minor are still the same (`.github/check-breaking.sh`).
+
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
 the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
 on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the

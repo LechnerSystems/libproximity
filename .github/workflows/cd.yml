@@ -2,7 +2,8 @@
 #
 # The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
 # in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
-# before a release.
+# before a release. The exception is a breaking change: it needs a higher major or minor, and the release
+# stops without one (.github/check-breaking.sh).
 #
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that only adds the Swift package: Package.swift, the generated Swift code and the .xcframework.
@@ -41,9 +42,12 @@ jobs:
       packages: write # NuGet, npm and Maven packages
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the check for breaking changes reads the commits since the last tag
       - name: Version
         run: |
           version=$(sh .github/version.sh --apply)
+          sh .github/check-breaking.sh "$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           # The tag exists when an earlier attempt failed after it was pushed.
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
