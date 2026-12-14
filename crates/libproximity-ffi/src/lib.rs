@@ -3,6 +3,9 @@
 //! Every function returns 0 on success or the code of the error model. A null pointer, a text that is not
 //! UTF-8 and a handle that was already used give `Malformed` (3). On an error no output is written.
 //!
+//! A panic inside the library gives `Internal` (12) where the target can unwind. Free the handles that
+//! such a call used: their content may be half updated.
+//!
 //! Output buffers belong to the library. Return each one with [`lp_buffer_free`], which erases it first.
 //! A cell reference in a buffer ends with a NUL byte that `len` counts, so `ptr` is a C string.
 //!
@@ -61,8 +64,12 @@ pub struct lp_limit_config {
 
 type Res = Result<(), Error>;
 
+/// Runs the body of a C function. A panic becomes `Internal`, so a defect in the library does not end the
+/// process that loaded it.
 fn run(f: impl FnOnce() -> Res) -> i32 {
-    f().map_or_else(Error::code, |()| 0)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or(Err(Error::Internal))
+        .map_or_else(Error::code, |()| 0)
 }
 
 fn required(pointers: &[*const ()]) -> Res {

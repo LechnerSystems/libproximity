@@ -495,6 +495,14 @@ mod tests {
         sybil_window_s: 86_400,
     };
 
+    /// A defect in the library must not end the process that loaded it.
+    #[test]
+    fn a_panic_becomes_an_error_code() {
+        assert_eq!(crate::run(|| panic!("defect")), 12);
+        assert_eq!(error_name(12), "Internal");
+        assert_eq!(crate::run(|| Ok(())), 0);
+    }
+
     #[test]
     fn layers_1_and_2_through_the_c_abi() {
         let vienna = grid_snap(10_000, 48.2082, 16.3738).unwrap();

@@ -9,6 +9,9 @@
  * A null pointer, a text that is not UTF-8 and a handle that was already used give Malformed (3).
  * On an error no output is written.
  *
+ * A panic inside the library gives Internal (12) where the target can unwind. Free the handles that
+ * such a call used: their content may be half updated.
+ *
  * Output buffers belong to the library. Return each one with lp_buffer_free, which erases it first.
  * A cell reference in a buffer ends with a NUL byte that len counts, so ptr is a C string.
  */
