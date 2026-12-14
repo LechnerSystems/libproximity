@@ -129,7 +129,10 @@ license and notices. Do not reproduce code or text of others from memory.
 ## CI and supply chain
 
 - `ci.yml` runs on pushes and pull requests and calls `build.yml`. `cd.yml` releases and is started by
-  hand on `main`.
+  hand on `main`. `fuzz.yml` fuzzes for an hour every week. `scorecard.yml` rates the supply chain with
+  OpenSSF Scorecard; the Scorecard API rejects its results if that workflow gets top-level `env` or
+  `defaults`, or a step outside its list of approved actions.
+- `.github/CODEOWNERS` names the maintainer as reviewer of every change.
 - Pin every action to a full commit SHA with the version as a comment. Pin installed tools with
   `--locked --version`.
 - Workflows default to `permissions: contents: read` and check out with `persist-credentials: false`. Give a
