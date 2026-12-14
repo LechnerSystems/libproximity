@@ -2,8 +2,8 @@
 #
 # The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
 # in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
-# before a release. The exception is a breaking change: it needs a higher major or minor, and the release
-# stops without one (.github/check-breaking.sh).
+# before a release. The exception is a breaking change: it needs a higher major or minor, and the job
+# "Breaking changes" stops the release without one (.github/check-breaking.sh).
 #
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that only adds the Swift package: Package.swift, the generated Swift code and the .xcframework.
@@ -31,9 +31,32 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/build.yml
 
+  # A job of its own with a read-only token and no environment. It installs a tool whose build runs code of
+  # many dependencies. That code must not reach the token that tags and publishes, the files that get
+  # signed, or the signing tool.
+  check:
+    name: Breaking changes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the check reads the commits since the last tag
+          persist-credentials: false
+      - name: Compare with the last release
+        run: |
+          version=$(sh .github/version.sh --apply)
+          # The first release has no earlier one to compare with and does not need the tool.
+          if [ -n "$(git tag --list 'v[0-9]*')" ]; then
+            cargo install cargo-semver-checks --locked --version 0.52.0
+          fi
+          sh .github/check-breaking.sh "$version"
+
   release:
     name: Release
-    needs: build
+    needs: [build, check]
     runs-on: ubuntu-24.04
     # The release key is a secret of this environment. With required reviewers on it, nobody signs alone.
     environment: release
@@ -42,16 +65,9 @@ jobs:
       packages: write # NuGet, npm and Maven packages
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the check for breaking changes reads the commits since the last tag
       - name: Version
         run: |
           version=$(sh .github/version.sh --apply)
-          # The first release has no earlier one to compare with and does not need the tool.
-          if [ -n "$(git tag --list 'v[0-9]*')" ]; then
-            cargo install cargo-semver-checks --locked --version 0.52.0
-          fi
-          sh .github/check-breaking.sh "$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           # The tag exists when an earlier attempt failed after it was pushed.
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
