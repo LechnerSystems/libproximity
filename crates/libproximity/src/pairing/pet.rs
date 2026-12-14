@@ -25,8 +25,8 @@ const MSG_LEN: usize = 33;
 /// The message from B also carries its salt, before the value.
 const SALTED_MSG_LEN: usize = MSG_LEN + 16;
 
-/// Random value a device draws for each of its chains. It enters r when the device responds, so two pairs
-/// of one device never share an r, whatever their `pair_id` is. It is not secret: the server reads it.
+/// Random value B draws for each of its messages. It enters r, so two pairs of one device never share an r,
+/// whatever their `pair_id` is. It is not secret: the server reads it.
 type Salt = [u8; 16];
 
 /// Number of the hexagonal cell of `p` in grid 0, 1 or 2 with side length `side_m` (at least 1000 m).
