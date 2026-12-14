@@ -35,7 +35,6 @@ assert.equal(lp.limitsCheckSybil(config, new Uint8Array(), new Uint8Array(16), 1
 
 // Layer 3
 const now = 1700000000n;
-const pairId = new Uint8Array(16).fill(9);
 const side = () => {
     const id = lp.identityGenerate();
     const kem = lp.kemKeypair();
@@ -49,16 +48,19 @@ assert.equal(lp.identityFingerprint(a.id).length, 48);
 assert.notDeepEqual(Buffer.from(lp.identityFingerprint(a.id)), Buffer.from(lp.identityFingerprint(b.id)));
 
 const parties = (own, peer) => ({ ownSecret: own.secret, ownSigned: own.signed, ownId: own.id, peerId: peer.id, peerSigned: peer.signed });
-const aState = lp.AkeState.start(parties(a, b), pairId, now);
-const bState = lp.AkeState.respond(parties(b, a), aState.message, pairId, now);
+const aState = lp.AkeState.start(parties(a, b), now);
+const bState = lp.AkeState.respond(parties(b, a), aState.message, now);
 const finished = aState.finish(bState.message);
-const bKey = bState.confirm(finished.confirmMessage);
+const bPair = bState.confirm(finished.confirmMessage);
+const bKey = bPair.pairKey;
 assert.deepEqual(Buffer.from(finished.pairKey), Buffer.from(bKey));
+assert.equal(finished.pairId.length, 16);
+assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
 const aKey = finished.pairKey;
-const [aChain] = lp.petChains(aKey, pairId);
-const [bChain] = lp.petChains(bKey, pairId);
+const [aChain] = lp.petChains(aKey, finished.pairId);
+const [bChain] = lp.petChains(bKey, bPair.pairId);
 assert.deepEqual(Buffer.from(aKey), Buffer.alloc(32));
 const serverKey = new Uint8Array(32).fill(5);
 const here = lp.petCell(0, 1000, 48.2082, 16.3738);

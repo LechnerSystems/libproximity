@@ -12,7 +12,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
-/// Identifier of a pair of parties, chosen by the application. It enters every key derivation.
+/// Identifier of a pair of parties. The key exchange returns it. It enters every key derivation.
 pub type PairId = [u8; 16];
 
 /// Uncompressed P-384 point: one byte `0x04`, then X and Y with 48 bytes each.

@@ -79,28 +79,30 @@ namespace LibProximity
         internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_buffer* secret_out);
 
         /// <summary>
-        ///  A, step 2. `pair_id` has 16 bytes.
+        ///  A, step 2.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_start", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_start(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* pair_id, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
+        internal static extern int lp_ake_start(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
 
         /// <summary>
-        ///  B, step 3. `pair_id` has 16 bytes.
+        ///  B, step 3.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_respond", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_respond(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, byte* pair_id, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
+        internal static extern int lp_ake_respond(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
 
         /// <summary>
-        ///  A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key.
+        ///  A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
+        ///  `pair_id_out` the 16 bytes of the identifier of the pair.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_finish", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_finish(lp_ake_state* state, byte* resp_msg, nuint resp_len, byte* key_out, lp_buffer* confirm_msg_out);
+        internal static extern int lp_ake_finish(lp_ake_state* state, byte* resp_msg, nuint resp_len, byte* key_out, byte* pair_id_out, lp_buffer* confirm_msg_out);
 
         /// <summary>
-        ///  B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key.
+        ///  B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
+        ///  `pair_id_out` the 16 bytes of the identifier of the pair.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_confirm", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_confirm(lp_ake_state* state, byte* confirm_msg, nuint confirm_len, byte* key_out);
+        internal static extern int lp_ake_confirm(lp_ake_state* state, byte* confirm_msg, nuint confirm_len, byte* key_out, byte* pair_id_out);
 
         [DllImport(__DllName, EntryPoint = "lp_ake_state_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void lp_ake_state_free(lp_ake_state* state);

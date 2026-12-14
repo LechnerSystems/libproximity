@@ -149,7 +149,16 @@ impl AkeParties {
 #[napi(object)]
 pub struct AkeResult {
     pub pair_key: Buffer,
+    /// Identifier of the pair, 16 bytes. `petChains` takes it.
+    pub pair_id: Buffer,
     pub confirm_message: Buffer,
+}
+
+#[napi(object)]
+pub struct Pair {
+    pub pair_key: Buffer,
+    /// Identifier of the pair, 16 bytes. `petChains` takes it.
+    pub pair_id: Buffer,
 }
 
 #[napi(object)]
@@ -331,38 +340,27 @@ pub struct AkeState {
 
 #[napi]
 impl AkeState {
-    /// A, step 2. `pairId` has 16 bytes. Send `message` to B.
+    /// A, step 2. Send `message` to B.
     #[napi(factory)]
-    pub fn start(
-        env: &Env,
-        parties: AkeParties,
-        pair_id: &[u8],
-        now_unix_s: BigInt,
-    ) -> Result<AkeState> {
+    pub fn start(env: &Env, parties: AkeParties, now_unix_s: BigInt) -> Result<AkeState> {
         let (state, message) = js(
             env,
-            bridge::ake_start(&parties.raw(), pair_id, unsigned(env, &now_unix_s)?),
+            bridge::ake_start(&parties.raw(), unsigned(env, &now_unix_s)?),
         )?;
         Ok(AkeState { state, message })
     }
 
-    /// B, step 3. `pairId` has 16 bytes. Send `message` to A.
+    /// B, step 3. Send `message` to A.
     #[napi(factory)]
     pub fn respond(
         env: &Env,
         parties: AkeParties,
         init_message: &[u8],
-        pair_id: &[u8],
         now_unix_s: BigInt,
     ) -> Result<AkeState> {
         let (state, message) = js(
             env,
-            bridge::ake_respond(
-                &parties.raw(),
-                init_message,
-                pair_id,
-                unsigned(env, &now_unix_s)?,
-            ),
+            bridge::ake_respond(&parties.raw(), init_message, unsigned(env, &now_unix_s)?),
         )?;
         Ok(AkeState { state, message })
     }
@@ -376,19 +374,22 @@ impl AkeState {
     /// A, step 4. The state is used up.
     #[napi]
     pub fn finish(&mut self, env: &Env, resp_message: &[u8]) -> Result<AkeResult> {
-        let (pair_key, confirm_message) = js(env, self.state.finish(resp_message))?;
+        let (pair_key, pair_id, confirm_message) = js(env, self.state.finish(resp_message))?;
         Ok(AkeResult {
             pair_key: pair_key.to_vec().into(),
+            pair_id: pair_id.to_vec().into(),
             confirm_message: confirm_message.into(),
         })
     }
 
-    /// B, step 5: returns the pair key. The state is used up.
+    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
     #[napi]
-    pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<Buffer> {
-        Ok(js(env, self.state.confirm(confirm_message))?
-            .to_vec()
-            .into())
+    pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<Pair> {
+        let (pair_key, pair_id) = js(env, self.state.confirm(confirm_message))?;
+        Ok(Pair {
+            pair_key: pair_key.to_vec().into(),
+            pair_id: pair_id.to_vec().into(),
+        })
     }
 }
 
@@ -402,7 +403,7 @@ pub fn pet_cell(env: &Env, grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<
 pub struct Chain(bridge::Chain);
 
 /// Starts the chains of direction 0 and 1 from the pair key (32 bytes), which is overwritten with zeros.
-/// `pairId` has 16 bytes.
+/// `pairId` has 16 bytes and comes from the key exchange.
 #[napi]
 pub fn pet_chains(env: &Env, mut pair_key: BufferSlice, pair_id: &[u8]) -> Result<Vec<Chain>> {
     let (dir0, dir1) = js(env, bridge::pet_chains(pair_key.as_mut(), pair_id))?;

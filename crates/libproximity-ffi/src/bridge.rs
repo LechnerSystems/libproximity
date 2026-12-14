@@ -268,7 +268,7 @@ pub struct AkeParties<'a> {
 }
 
 /// A, step 2: returns the state and the first message.
-pub fn ake_start(p: &AkeParties, pair_id: &[u8], now_unix_s: u64) -> Result<(AkeState, Vec<u8>)> {
+pub fn ake_start(p: &AkeParties, now_unix_s: u64) -> Result<(AkeState, Vec<u8>)> {
     let (mut state, mut msg) = (null_mut(), empty());
     check(unsafe {
         lp_ake_start(
@@ -282,7 +282,6 @@ pub fn ake_start(p: &AkeParties, pair_id: &[u8], now_unix_s: u64) -> Result<(Ake
             p.peer_id.len(),
             p.peer_signed.as_ptr(),
             p.peer_signed.len(),
-            fixed::<16>(pair_id)?,
             now_unix_s,
             &mut state,
             &mut msg,
@@ -295,7 +294,6 @@ pub fn ake_start(p: &AkeParties, pair_id: &[u8], now_unix_s: u64) -> Result<(Ake
 pub fn ake_respond(
     p: &AkeParties,
     init_msg: &[u8],
-    pair_id: &[u8],
     now_unix_s: u64,
 ) -> Result<(AkeState, Vec<u8>)> {
     let (mut state, mut msg) = (null_mut(), empty());
@@ -313,7 +311,6 @@ pub fn ake_respond(
             p.peer_signed.len(),
             init_msg.as_ptr(),
             init_msg.len(),
-            fixed::<16>(pair_id)?,
             now_unix_s,
             &mut state,
             &mut msg,
@@ -323,33 +320,36 @@ pub fn ake_respond(
 }
 
 impl AkeState {
-    /// A, step 4: returns the pair key and the confirmation message. The state is used up.
-    pub fn finish(&mut self, resp_msg: &[u8]) -> Result<([u8; 32], Vec<u8>)> {
-        let (mut key, mut confirm) = ([0; 32], empty());
+    /// A, step 4: returns the pair key, the identifier of the pair and the confirmation message.
+    /// The state is used up.
+    pub fn finish(&mut self, resp_msg: &[u8]) -> Result<([u8; 32], [u8; 16], Vec<u8>)> {
+        let (mut key, mut pair_id, mut confirm) = ([0; 32], [0; 16], empty());
         check(unsafe {
             lp_ake_finish(
                 self.0,
                 resp_msg.as_ptr(),
                 resp_msg.len(),
                 key.as_mut_ptr(),
+                pair_id.as_mut_ptr(),
                 &mut confirm,
             )
         })?;
-        Ok((key, take(confirm)))
+        Ok((key, pair_id, take(confirm)))
     }
 
-    /// B, step 5: returns the pair key. The state is used up.
-    pub fn confirm(&mut self, confirm_msg: &[u8]) -> Result<[u8; 32]> {
-        let mut key = [0; 32];
+    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
+    pub fn confirm(&mut self, confirm_msg: &[u8]) -> Result<([u8; 32], [u8; 16])> {
+        let (mut key, mut pair_id) = ([0; 32], [0; 16]);
         check(unsafe {
             lp_ake_confirm(
                 self.0,
                 confirm_msg.as_ptr(),
                 confirm_msg.len(),
                 key.as_mut_ptr(),
+                pair_id.as_mut_ptr(),
             )
         })?;
-        Ok(key)
+        Ok((key, pair_id))
     }
 }
 
@@ -572,7 +572,6 @@ mod tests {
 
     #[test]
     fn layer_3_through_the_c_abi() {
-        let pair_id = [9u8; 16];
         let now = 1_700_000_000;
         let side = || {
             let (id, id_secret) = identity_generate().unwrap();
@@ -602,11 +601,12 @@ mod tests {
             peer_id: &a_id,
             peer_signed: &a_signed,
         };
-        let (mut a_state, init) = ake_start(&a, &pair_id, now).unwrap();
-        let (mut b_state, resp) = ake_respond(&b, &init, &pair_id, now).unwrap();
-        let (mut a_key, confirm) = a_state.finish(&resp).unwrap();
-        let mut b_key = b_state.confirm(&confirm).unwrap();
-        assert_eq!(a_key, b_key);
+        let (mut a_state, init) = ake_start(&a, now).unwrap();
+        let (mut b_state, resp) = ake_respond(&b, &init, now).unwrap();
+        let (mut a_key, pair_id, confirm) = a_state.finish(&resp).unwrap();
+        let (mut b_key, b_pair_id) = b_state.confirm(&confirm).unwrap();
+        assert_eq!((a_key, pair_id), (b_key, b_pair_id));
+        assert_ne!(pair_id, [0; 16]);
         // A used state gives no second key.
         assert_eq!(a_state.finish(&resp).err(), Some(3));
 

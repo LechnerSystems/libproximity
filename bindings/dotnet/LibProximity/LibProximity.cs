@@ -239,8 +239,11 @@ public static class Kem
 /// <summary>The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.</summary>
 public readonly record struct AkeParties(byte[] OwnSecret, byte[] OwnSigned, byte[] OwnId, byte[] PeerId, byte[] PeerSigned);
 
-/// <summary>The pair key (32 bytes) and the confirmation message for the other side.</summary>
-public readonly record struct AkeResult(byte[] PairKey, byte[] ConfirmMessage);
+/// <summary>The pair key (32 bytes), the identifier of the pair (16 bytes) and the confirmation message for the other side.</summary>
+public readonly record struct AkeResult(byte[] PairKey, byte[] PairId, byte[] ConfirmMessage);
+
+/// <summary>The pair key (32 bytes) and the identifier of the pair (16 bytes), which <see cref="Pet.Chains"/> takes.</summary>
+public readonly record struct Pair(byte[] PairKey, byte[] PairId);
 
 /// <summary>A running authenticated key exchange. Contains secret values.</summary>
 public sealed unsafe class AkeState : IDisposable
@@ -256,32 +259,30 @@ public sealed unsafe class AkeState : IDisposable
     /// <summary>The message this side sends.</summary>
     public byte[] Message { get; }
 
-    /// <summary>A, step 2. <paramref name="pairId"/> has 16 bytes. Send <see cref="Message"/> to B.</summary>
-    public static AkeState Start(AkeParties parties, ReadOnlySpan<byte> pairId, ulong nowUnixS)
+    /// <summary>A, step 2. Send <see cref="Message"/> to B.</summary>
+    public static AkeState Start(AkeParties parties, ulong nowUnixS)
     {
-        Native.RequireLength(pairId, 16);
         lp_ake_state* state;
         lp_buffer message;
-        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, pair = pairId)
+        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned)
         {
             Native.Check(NativeMethods.lp_ake_start(
                 ownSecret, Native.Length(parties.OwnSecret), ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
-                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), pair, nowUnixS, &state, &message));
+                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
     }
 
-    /// <summary>B, step 3. <paramref name="pairId"/> has 16 bytes. Send <see cref="Message"/> to A.</summary>
-    public static AkeState Respond(AkeParties parties, ReadOnlySpan<byte> initMessage, ReadOnlySpan<byte> pairId, ulong nowUnixS)
+    /// <summary>B, step 3. Send <see cref="Message"/> to A.</summary>
+    public static AkeState Respond(AkeParties parties, ReadOnlySpan<byte> initMessage, ulong nowUnixS)
     {
-        Native.RequireLength(pairId, 16);
         lp_ake_state* state;
         lp_buffer message;
-        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, init = initMessage, pair = pairId)
+        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, init = initMessage)
         {
             Native.Check(NativeMethods.lp_ake_respond(
                 ownSecret, Native.Length(parties.OwnSecret), ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
-                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, pair, nowUnixS, &state, &message));
+                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
     }
@@ -289,26 +290,26 @@ public sealed unsafe class AkeState : IDisposable
     /// <summary>A, step 4. The state is used up.</summary>
     public AkeResult Finish(ReadOnlySpan<byte> respMessage)
     {
-        var key = new byte[32];
+        var (key, pairId) = (new byte[32], new byte[16]);
         lp_buffer confirm;
         using var lease = _handle.Lease();
-        fixed (byte* resp = respMessage, keyPointer = key)
+        fixed (byte* resp = respMessage, keyPointer = key, pairPointer = pairId)
         {
-            Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, keyPointer, &confirm));
+            Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, keyPointer, pairPointer, &confirm));
         }
-        return new AkeResult(key, Native.Take(confirm));
+        return new AkeResult(key, pairId, Native.Take(confirm));
     }
 
-    /// <summary>B, step 5: returns the pair key (32 bytes). The state is used up.</summary>
-    public byte[] Confirm(ReadOnlySpan<byte> confirmMessage)
+    /// <summary>B, step 5: returns the pair key and the identifier of the pair. The state is used up.</summary>
+    public Pair Confirm(ReadOnlySpan<byte> confirmMessage)
     {
-        var key = new byte[32];
+        var (key, pairId) = (new byte[32], new byte[16]);
         using var lease = _handle.Lease();
-        fixed (byte* confirm = confirmMessage, keyPointer = key)
+        fixed (byte* confirm = confirmMessage, keyPointer = key, pairPointer = pairId)
         {
-            Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, keyPointer));
+            Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, keyPointer, pairPointer));
         }
-        return key;
+        return new Pair(key, pairId);
     }
 
     /// <summary>Erases and frees the state.</summary>
@@ -330,7 +331,7 @@ public static unsafe class Pet
     }
 
     /// <summary>Starts one chain per direction from the pair key (32 bytes), which is overwritten with zeros.
-    /// <paramref name="pairId"/> has 16 bytes.</summary>
+    /// <paramref name="pairId"/> has 16 bytes and comes from the key exchange.</summary>
     public static (Chain Direction0, Chain Direction1) Chains(Span<byte> pairKey, ReadOnlySpan<byte> pairId)
     {
         Native.RequireLength(pairKey, 32);

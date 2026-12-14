@@ -16,13 +16,13 @@ pub mod bridge;
 use core::ffi::{CStr, c_char};
 use core::{ptr, slice};
 
+use libproximity::pairing::PairKey;
 use libproximity::pairing::ake::{self, ConfirmMsg, InitMsg, InitState, RespMsg, RespState};
 use libproximity::pairing::identity::{self, IdentityKey, IdentitySecret, SignedBundle};
 use libproximity::pairing::kem::{self, PublicBundle, SecretBundle};
 use libproximity::pairing::pet::{
     self, ChainKey, InitiatorMsg, PetServerState, ResponderMsg, ServerMsg,
 };
-use libproximity::pairing::{PairId, PairKey};
 use libproximity::release::{self, ReleaseSignature};
 use libproximity::{
     Bands, Cell, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, SybilState,
@@ -369,7 +369,6 @@ struct Parties {
     own_id: IdentityKey,
     peer_id: IdentityKey,
     peer: SignedBundle,
-    pair_id: PairId,
 }
 
 unsafe fn parties(
@@ -383,7 +382,6 @@ unsafe fn parties(
     peer_id_len: usize,
     peer_signed: *const u8,
     peer_signed_len: usize,
-    pair_id: *const u8,
 ) -> Result<Parties, Error> {
     unsafe {
         Ok(Parties {
@@ -392,12 +390,11 @@ unsafe fn parties(
             own_id: IdentityKey::from_bytes(bytes(own_id, own_id_len)?)?,
             peer_id: IdentityKey::from_bytes(bytes(peer_id, peer_id_len)?)?,
             peer: SignedBundle::from_bytes(bytes(peer_signed, peer_signed_len)?)?,
-            pair_id: *array(pair_id)?,
         })
     }
 }
 
-/// A, step 2. `pair_id` has 16 bytes.
+/// A, step 2.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_start(
     own_secret: *const u8,
@@ -410,7 +407,6 @@ pub unsafe extern "C" fn lp_ake_start(
     peer_id_len: usize,
     peer_signed: *const u8,
     peer_signed_len: usize,
-    pair_id: *const u8,
     now_unix_s: u64,
     state_out: *mut *mut lp_ake_state,
     init_msg_out: *mut lp_buffer,
@@ -428,7 +424,6 @@ pub unsafe extern "C" fn lp_ake_start(
             peer_id_len,
             peer_signed,
             peer_signed_len,
-            pair_id,
         )?;
         let (state, msg) = ake::start(
             &p.own,
@@ -436,7 +431,6 @@ pub unsafe extern "C" fn lp_ake_start(
             &p.own_id,
             &p.peer_id,
             &p.peer,
-            p.pair_id,
             now_unix_s,
         )?;
         state_out.write(handle(lp_ake_state(Some(Side::Init(Box::new(state))))));
@@ -445,7 +439,7 @@ pub unsafe extern "C" fn lp_ake_start(
     })
 }
 
-/// B, step 3. `pair_id` has 16 bytes.
+/// B, step 3.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_respond(
     own_secret: *const u8,
@@ -460,7 +454,6 @@ pub unsafe extern "C" fn lp_ake_respond(
     peer_signed_len: usize,
     init_msg: *const u8,
     init_len: usize,
-    pair_id: *const u8,
     now_unix_s: u64,
     state_out: *mut *mut lp_ake_state,
     resp_msg_out: *mut lp_buffer,
@@ -478,7 +471,6 @@ pub unsafe extern "C" fn lp_ake_respond(
             peer_id_len,
             peer_signed,
             peer_signed_len,
-            pair_id,
         )?;
         let init = InitMsg::from_bytes(bytes(init_msg, init_len)?)?;
         let (state, msg) = ake::respond(
@@ -488,7 +480,6 @@ pub unsafe extern "C" fn lp_ake_respond(
             &p.peer_id,
             &p.peer,
             &init,
-            p.pair_id,
             now_unix_s,
         )?;
         state_out.write(handle(lp_ake_state(Some(Side::Resp(state)))));
@@ -497,45 +488,52 @@ pub unsafe extern "C" fn lp_ake_respond(
     })
 }
 
-/// A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key.
+/// A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
+/// `pair_id_out` the 16 bytes of the identifier of the pair.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_finish(
     state: *mut lp_ake_state,
     resp_msg: *const u8,
     resp_len: usize,
     key_out: *mut u8,
+    pair_id_out: *mut u8,
     confirm_msg_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
-        required(&[key_out.cast(), confirm_msg_out.cast()])?;
+        required(&[key_out.cast(), pair_id_out.cast(), confirm_msg_out.cast()])?;
         let Some(Side::Init(init)) = state.as_mut().and_then(|s| s.0.take()) else {
             return Err(Error::Malformed);
         };
-        let (key, confirm) = ake::finish(*init, &RespMsg::from_bytes(bytes(resp_msg, resp_len)?)?)?;
+        let (key, pair_id, confirm) =
+            ake::finish(*init, &RespMsg::from_bytes(bytes(resp_msg, resp_len)?)?)?;
         ptr::copy_nonoverlapping(key.export().as_ptr(), key_out, 32);
+        ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         confirm_msg_out.write(buffer(confirm.as_bytes()));
         Ok(())
     })
 }
 
-/// B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key.
+/// B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
+/// `pair_id_out` the 16 bytes of the identifier of the pair.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_confirm(
     state: *mut lp_ake_state,
     confirm_msg: *const u8,
     confirm_len: usize,
     key_out: *mut u8,
+    pair_id_out: *mut u8,
 ) -> i32 {
     run(|| unsafe {
-        required(&[key_out.cast()])?;
+        required(&[key_out.cast(), pair_id_out.cast()])?;
         let Some(Side::Resp(resp)) = state.as_mut().and_then(|s| s.0.take()) else {
             return Err(Error::Malformed);
         };
-        let key = ake::confirm(
+        let (key, pair_id) = ake::confirm(
             resp,
             &ConfirmMsg::from_bytes(bytes(confirm_msg, confirm_len)?)?,
         )?;
         ptr::copy_nonoverlapping(key.export().as_ptr(), key_out, 32);
+        ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         Ok(())
     })
 }

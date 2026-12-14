@@ -47,7 +47,6 @@ Expect(!Limits.CheckSybil(config, [], new byte[16], 1_700_000_000).Signal, "sybi
 
 // Layer 3
 const ulong now = 1_700_000_000;
-var pairId = Enumerable.Repeat((byte)9, 16).ToArray();
 static (byte[] Id, byte[] Secret, byte[] Signed) Side()
 {
     var identity = Identity.Generate();
@@ -60,15 +59,16 @@ Expect(Code(() => Identity.VerifyBundle(alice.Id, alice.Signed, now + 11)) == Er
 Expect(Code(() => Identity.VerifyBundle(bob.Id, alice.Signed, now)) == ErrorCode.SignatureInvalid, "wrong identity");
 Expect(Identity.Fingerprint(alice.Id).Length == 48 && !Identity.Fingerprint(alice.Id).AsSpan().SequenceEqual(Identity.Fingerprint(bob.Id)), "fingerprint");
 
-using var aliceState = AkeState.Start(new AkeParties(alice.Secret, alice.Signed, alice.Id, bob.Id, bob.Signed), pairId, now);
-using var bobState = AkeState.Respond(new AkeParties(bob.Secret, bob.Signed, bob.Id, alice.Id, alice.Signed), aliceState.Message, pairId, now);
+using var aliceState = AkeState.Start(new AkeParties(alice.Secret, alice.Signed, alice.Id, bob.Id, bob.Signed), now);
+using var bobState = AkeState.Respond(new AkeParties(bob.Secret, bob.Signed, bob.Id, alice.Id, alice.Signed), aliceState.Message, now);
 var finished = aliceState.Finish(bobState.Message);
-var bobKey = bobState.Confirm(finished.ConfirmMessage);
-Expect(finished.PairKey.AsSpan().SequenceEqual(bobKey), "pair key");
+var bobPair = bobState.Confirm(finished.ConfirmMessage);
+Expect(finished.PairKey.AsSpan().SequenceEqual(bobPair.PairKey), "pair key");
+Expect(finished.PairId.AsSpan().SequenceEqual(bobPair.PairId) && finished.PairId.Any(value => value != 0), "pair id");
 Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "used state");
 
-var (aliceChain, aliceOther) = Pet.Chains(finished.PairKey, pairId);
-var (bobChain, bobOther) = Pet.Chains(bobKey, pairId);
+var (aliceChain, aliceOther) = Pet.Chains(finished.PairKey, finished.PairId);
+var (bobChain, bobOther) = Pet.Chains(bobPair.PairKey, bobPair.PairId);
 using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
 {
     Expect(finished.PairKey.All(value => value == 0), "pair key erased");

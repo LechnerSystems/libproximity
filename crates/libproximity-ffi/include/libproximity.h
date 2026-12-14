@@ -69,20 +69,22 @@ int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 
-/* authenticated key exchange. lp_ake_finish and lp_ake_confirm use up the state, which must still be freed. */
+/* authenticated key exchange. lp_ake_finish and lp_ake_confirm use up the state, which must still be freed.
+   They return the pair key and the identifier of the pair, which lp_pet_chains takes. */
 
 int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                      const uint8_t *own_id, size_t own_id_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                     const uint8_t pair_id[16], uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
+                     uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
 int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                        const uint8_t *own_id, size_t own_id_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                       const uint8_t *init_msg, size_t init_len, const uint8_t pair_id[16], uint64_t now_unix_s,
+                       const uint8_t *init_msg, size_t init_len, uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
 int32_t lp_ake_finish(lp_ake_state *state, const uint8_t *resp_msg, size_t resp_len,
-                      uint8_t key_out[32], lp_buffer *confirm_msg_out);
-int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len, uint8_t key_out[32]);
+                      uint8_t key_out[32], uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
+int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len,
+                       uint8_t key_out[32], uint8_t pair_id_out[16]);
 void    lp_ake_state_free(lp_ake_state *state);
 
 /* private equality test */

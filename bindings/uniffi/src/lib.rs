@@ -178,7 +178,16 @@ impl From<(bridge::AkeState, Vec<u8>)> for AkeStep {
 #[derive(uniffi::Record)]
 pub struct AkeResult {
     pub pair_key: Vec<u8>,
+    /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
+    pub pair_id: Vec<u8>,
     pub confirm_message: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Pair {
+    pub pair_key: Vec<u8>,
+    /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
+    pub pair_id: Vec<u8>,
 }
 
 /// Chain key of one direction.
@@ -324,37 +333,37 @@ pub fn kem_keypair() -> Result<KeyPair> {
     })
 }
 
-/// A, step 2. `pair_id` has 16 bytes.
+/// A, step 2.
 #[uniffi::export]
-pub fn ake_start(parties: AkeParties, pair_id: Vec<u8>, now_unix_s: u64) -> Result<AkeStep> {
-    Ok(bridge::ake_start(&parties.raw(), &pair_id, now_unix_s)?.into())
+pub fn ake_start(parties: AkeParties, now_unix_s: u64) -> Result<AkeStep> {
+    Ok(bridge::ake_start(&parties.raw(), now_unix_s)?.into())
 }
 
-/// B, step 3. `pair_id` has 16 bytes.
+/// B, step 3.
 #[uniffi::export]
-pub fn ake_respond(
-    parties: AkeParties,
-    init_message: Vec<u8>,
-    pair_id: Vec<u8>,
-    now_unix_s: u64,
-) -> Result<AkeStep> {
-    Ok(bridge::ake_respond(&parties.raw(), &init_message, &pair_id, now_unix_s)?.into())
+pub fn ake_respond(parties: AkeParties, init_message: Vec<u8>, now_unix_s: u64) -> Result<AkeStep> {
+    Ok(bridge::ake_respond(&parties.raw(), &init_message, now_unix_s)?.into())
 }
 
 #[uniffi::export]
 impl AkeState {
     /// A, step 4. The state is used up.
     pub fn finish(&self, resp_message: Vec<u8>) -> Result<AkeResult> {
-        let (pair_key, confirm_message) = lock(&self.0).finish(&resp_message)?;
+        let (pair_key, pair_id, confirm_message) = lock(&self.0).finish(&resp_message)?;
         Ok(AkeResult {
             pair_key: pair_key.to_vec(),
+            pair_id: pair_id.to_vec(),
             confirm_message,
         })
     }
 
-    /// B, step 5: returns the pair key. The state is used up.
-    pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).confirm(&confirm_message)?.to_vec())
+    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
+    pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Pair> {
+        let (pair_key, pair_id) = lock(&self.0).confirm(&confirm_message)?;
+        Ok(Pair {
+            pair_key: pair_key.to_vec(),
+            pair_id: pair_id.to_vec(),
+        })
     }
 }
 
@@ -363,7 +372,8 @@ pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
     Ok(bridge::pet_cell(grid, side_m, lat, lng)?)
 }
 
-/// Starts one chain per direction from the pair key (32 bytes). `pair_id` has 16 bytes.
+/// Starts one chain per direction from the pair key (32 bytes). `pair_id` has 16 bytes and comes from the
+/// key exchange.
 /// The caller erases its own copy of the pair key.
 #[uniffi::export]
 pub fn pet_chains(mut pair_key: Vec<u8>, pair_id: Vec<u8>) -> Result<Chains> {
