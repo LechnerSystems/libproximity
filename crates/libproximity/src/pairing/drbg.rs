@@ -23,13 +23,21 @@ impl Drop for HmacDrbg {
     }
 }
 
+/// Key = 0x00 ... 00 and V = 0x01 ... 01, the values that section 10.1.2.3 prescribes before the first
+/// update. They are public constants of the standard and never serve as a key on their own: `instantiate`
+/// mixes entropy, nonce and personalization into them before the generator returns any output. The CodeQL
+/// model in `.github/codeql/extensions` records this, so code scanning does not report them as a key.
+fn initial_state() -> HmacDrbg {
+    HmacDrbg {
+        k: [0x00; 32],
+        v: [0x01; 32],
+    }
+}
+
 impl HmacDrbg {
     /// HMAC_DRBG_Instantiate_algorithm.
     fn instantiate(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> HmacDrbg {
-        let mut drbg = HmacDrbg {
-            k: [0x00; 32],
-            v: [0x01; 32],
-        };
+        let mut drbg = initial_state();
         drbg.update(&[entropy, nonce, personalization]);
         drbg
     }

@@ -1,0 +1,9 @@
+# Models for CodeQL code scanning. Default setup and advanced setup both read model packs in
+# .github/codeql/extensions.
+name: lechnersystems/libproximity-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/rust-all: "*"
+dataExtensions:
+  - models/*.yml
