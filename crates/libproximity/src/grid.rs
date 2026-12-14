@@ -130,8 +130,9 @@ impl Grid {
                 northing_m: n0 as u32,
                 precision_m: self.precision_m,
             };
-            // Every cell that exists has a reference. Cell::reference relies on that.
+            // Every cell that exists has a reference and a centre. Later calls rely on that.
             cell.try_reference()?;
+            cell.center_latlng()?;
             return Ok(cell);
         }
         Err(Error::InvalidCoordinate)
@@ -158,7 +159,7 @@ impl Grid {
         if slot <= prev_slot {
             return Ok((*prev, prev_slot));
         }
-        if now == *prev || self.within_margin(prev, p, margin_m) {
+        if now == *prev || self.within_margin(prev, p, margin_m)? {
             return Ok((*prev, slot));
         }
         Ok((now, slot))
@@ -171,14 +172,14 @@ impl Grid {
     ///
     /// shortcut: the line is sampled at 128 points, so a straight boundary is detected from
     /// 0.9997 * margin_m on. Replace with an exact region distance if the margin must hold to the metre.
-    fn within_margin(&self, prev: &Cell, p: LatLng, margin_m: u32) -> bool {
+    fn within_margin(&self, prev: &Cell, p: LatLng, margin_m: u32) -> Result<bool, Error> {
         let margin_m = f64::from(margin_m);
-        haversine_m(p, prev.center_latlng()) <= margin_m
+        Ok(haversine_m(p, prev.center_latlng()?) <= margin_m
             || (0..MARGIN_SAMPLES).any(|i| {
                 let bearing = core::f64::consts::TAU * (i as f64) / (MARGIN_SAMPLES as f64);
                 self.snap(destination(p, bearing, margin_m))
                     .is_ok_and(|c| c == *prev)
-            })
+            }))
     }
 }
 
@@ -241,9 +242,11 @@ impl Cell {
             precision_m,
         };
         // A clipped square is merged into a neighbour, so its centre snaps to another cell.
-        if cell.try_reference().as_deref() != Ok(reference)
-            || (Grid { precision_m }).snap(cell.center_latlng()) != Ok(cell)
-        {
+        let round_trips = cell.try_reference().is_ok_and(|r| r == reference)
+            && cell
+                .center_latlng()
+                .is_ok_and(|centre| (Grid { precision_m }).snap(centre) == Ok(cell));
+        if !round_trips {
             return Err(Error::Malformed);
         }
         Ok(cell)
@@ -266,12 +269,15 @@ impl Cell {
     }
 
     /// Centre as latitude and longitude in degrees.
-    pub(crate) fn center_latlng(&self) -> LatLng {
+    pub(crate) fn center_latlng(&self) -> Result<LatLng, Error> {
         self.point(0.5, 0.5)
     }
 
     /// Point of the square, given as fractions of its edge east and north of the south-west corner.
-    pub(crate) fn point(&self, east: f64, north: f64) -> LatLng {
+    ///
+    /// Fails with `Internal` if the point has no latitude and longitude. A caller must not go on with a
+    /// made-up position.
+    pub(crate) fn point(&self, east: f64, north: f64) -> Result<LatLng, Error> {
         let size = f64::from(self.precision_m);
         let utm = UtmUps::create(
             i32::from(self.zone),
@@ -285,10 +291,7 @@ impl Cell {
                 lat: ll.latitude(),
                 lng: ll.longitude(),
             })
-            .unwrap_or(LatLng {
-                lat: f64::NAN,
-                lng: f64::NAN,
-            })
+            .map_err(|_| Error::Internal)
     }
 
     fn digits(&self) -> i32 {
@@ -441,7 +444,7 @@ mod tests {
     fn same_cell_for_every_point_inside() {
         let g = Grid::mgrs(1_000).unwrap();
         let cell = g.snap(ll(48.2082, 16.3738)).unwrap();
-        let c = cell.center_latlng();
+        let c = cell.center_latlng().unwrap();
         for (dlat, dlng) in [(0.003, 0.0), (-0.003, 0.004), (0.0, -0.005), (0.004, 0.006)] {
             assert_eq!(g.snap(ll(c.lat + dlat, c.lng + dlng)).unwrap(), cell);
         }
@@ -530,7 +533,11 @@ mod tests {
                                 cell.reference()
                             );
                         }
-                        assert_eq!(g.snap(cell.center_latlng()), Ok(cell), "{lat} {lng}");
+                        assert_eq!(
+                            g.snap(cell.center_latlng().unwrap()),
+                            Ok(cell),
+                            "{lat} {lng}"
+                        );
                         assert_eq!(
                             Cell::from_reference(&cell.reference()),
                             Ok(cell),
@@ -601,7 +608,7 @@ mod tests {
     fn sticky_keeps_the_cell_within_slot_and_margin() {
         let g = Grid::mgrs(1_000).unwrap();
         let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
-        let c = prev.center_latlng();
+        let c = prev.center_latlng().unwrap();
         let just_outside = ll(c.lat + 0.0046, c.lng); // about 510 m north of the centre, 10 m beyond the edge
         let far_outside = ll(c.lat + 0.0090, c.lng); // about 1000 m north
         assert_ne!(g.snap(just_outside).unwrap(), prev);
@@ -648,8 +655,8 @@ mod tests {
         let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
         // 10 m and 3 km beyond the middle of the east edge.
         let east = core::f64::consts::FRAC_PI_2;
-        let near = destination(prev.center_latlng(), east, 510.0);
-        let far = destination(prev.center_latlng(), east, 3_500.0);
+        let near = destination(prev.center_latlng().unwrap(), east, 510.0);
+        let far = destination(prev.center_latlng().unwrap(), east, 3_500.0);
         assert_ne!(g.snap(near).unwrap(), prev);
         for margin in [1_000, 1_200, 1_400, 2_000] {
             assert_eq!(

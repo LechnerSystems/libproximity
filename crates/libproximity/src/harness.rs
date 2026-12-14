@@ -214,7 +214,7 @@ impl<'a> Suite<'a> {
             adapter,
             cfg,
             cell,
-            centre: cell.center_latlng(),
+            centre: cell.center_latlng()?,
             next_run: cfg.start_unix_s,
         })
     }
@@ -245,8 +245,14 @@ impl<'a> Suite<'a> {
         };
 
         // Positions of the test account: the centre of the cell and one point towards each corner.
-        let positions = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)]
-            .map(|(e, n)| self.cell.point(e, n));
+        let at = |e, n| self.cell.point(e, n);
+        let positions = [
+            at(0.5, 0.5)?,
+            at(0.1, 0.1)?,
+            at(0.9, 0.1)?,
+            at(0.1, 0.9)?,
+            at(0.9, 0.9)?,
+        ];
         let mut transcripts = Vec::new();
         let mut worst_error: Option<f64> = None;
         for target in positions {
@@ -321,8 +327,8 @@ impl<'a> Suite<'a> {
         let cfg = self.cfg;
         let offset = cfg.flip_offset_m / f64::from(self.cell.precision_m());
         let sides = [
-            self.cell.point(1.0 - offset, 0.5),
-            self.cell.point(1.0 + offset, 0.5),
+            self.cell.point(1.0 - offset, 0.5)?,
+            self.cell.point(1.0 + offset, 0.5)?,
         ];
         let probes: Vec<Probe> = self
             .rays(|_| FIRST_ATTACKER)

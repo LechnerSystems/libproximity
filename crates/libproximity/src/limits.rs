@@ -104,10 +104,17 @@ pub fn check_move(
     if at_unix_s < s.locked_until {
         return (Decision::Deny, s);
     }
+    // A cell without a centre cannot be measured. Deny instead of letting the step through.
+    let Ok(to_centre) = to.center_latlng() else {
+        return (Decision::Deny, s);
+    };
     if let Some((from, since)) = s.last {
+        let Ok(from_centre) = from.center_latlng() else {
+            return (Decision::Deny, s);
+        };
         // Two cells say only roughly where the device was. Count the shortest way between them.
         let reach = 2.0 * CELL_REACH * f64::from(from.precision_m().max(to.precision_m()));
-        let moved = (haversine_m(from.center_latlng(), to.center_latlng()) - reach).max(0.0);
+        let moved = (haversine_m(from_centre, to_centre) - reach).max(0.0);
         let elapsed = (at_unix_s - since).max(0) as f64;
         if moved > p.max_speed_m_s * elapsed {
             s.locked_until = at_unix_s.saturating_add(p.lockout_s);
@@ -336,6 +343,25 @@ mod tests {
                 ..full
             }),
             Err(Error::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn a_failed_conversion_denies_the_move() {
+        let p = policy();
+        let vienna = cell(48.2, 16.37);
+        let fresh = LimitState::default();
+        assert_eq!(
+            check_move(&p, &fresh, &Cell::broken(), 0),
+            (Decision::Deny, fresh)
+        );
+        let from_broken = LimitState {
+            last: Some((Cell::broken(), 0)),
+            ..LimitState::default()
+        };
+        assert_eq!(
+            check_move(&p, &from_broken, &vienna, 86_400).0,
+            Decision::Deny
         );
     }
 

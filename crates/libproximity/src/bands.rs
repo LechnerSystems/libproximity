@@ -32,12 +32,13 @@ impl Bands {
 
     /// Band of the great-circle distance between the two cell centres: the smallest limit that is not below it.
     ///
-    /// Fails with `InvalidConfig` if the cells have different sizes or the lowest limit is smaller than the cell size.
+    /// Fails with `InvalidConfig` if the cells have different sizes or the lowest limit is smaller than the cell size,
+    /// and with `Internal` if a cell centre cannot be converted.
     pub fn between(&self, a: &Cell, b: &Cell) -> Result<Band, Error> {
         if a.precision_m() != b.precision_m() || self.upper_limits_m[0] < a.precision_m() {
             return Err(Error::InvalidConfig);
         }
-        let d = haversine_m(a.center_latlng(), b.center_latlng());
+        let d = haversine_m(a.center_latlng()?, b.center_latlng()?);
         let index = self
             .upper_limits_m
             .partition_point(|&limit| f64::from(limit) < d);
@@ -52,6 +53,25 @@ impl Bands {
 mod tests {
     use super::*;
     use crate::grid::{Grid, LatLng};
+
+    #[test]
+    fn a_failed_conversion_is_an_error_and_not_a_band() {
+        let bands = Bands::new(&[10_000, 25_000]).unwrap();
+        let vienna = Grid::default()
+            .snap(LatLng {
+                lat: 48.2082,
+                lng: 16.3738,
+            })
+            .unwrap();
+        assert_eq!(
+            bands.between(&Cell::broken(), &vienna),
+            Err(Error::Internal)
+        );
+        assert_eq!(
+            bands.between(&vienna, &Cell::broken()),
+            Err(Error::Internal)
+        );
+    }
 
     #[test]
     fn limits_must_ascend() {
