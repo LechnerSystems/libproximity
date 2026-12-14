@@ -1,0 +1,47 @@
+# Fuzzes the parsers for an hour every week. The corpus is kept in the Actions cache, so every run starts
+# from the inputs the earlier runs found. The two-minute run in build.yml only catches crashes from a change.
+name: Fuzzing
+
+on:
+  schedule:
+    - cron: "40 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The same date as NIGHTLY in build.yml.
+  NIGHTLY: nightly-2026-12-10
+
+jobs:
+  parse:
+    name: Parsers, one hour
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz
+        run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=3600
+      - name: Shrink the corpus
+        run: cargo "+$NIGHTLY" fuzz cmin parse
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash
+          path: fuzz/artifacts
+          if-no-files-found: ignore

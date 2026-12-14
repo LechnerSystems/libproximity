@@ -12,7 +12,8 @@ env:
   CARGO_TERM_COLOR: always
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
-  # Miri and cargo-fuzz need a nightly compiler. shortcut: Dependabot does not update this date, raise it by hand.
+  # Miri and cargo-fuzz need a nightly compiler. shortcut: Dependabot does not update this date, raise it by
+  # hand here and in fuzz.yml.
   NIGHTLY: nightly-2026-12-10
 
 defaults:
