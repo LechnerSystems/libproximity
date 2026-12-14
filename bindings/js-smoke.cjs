@@ -45,6 +45,8 @@ const [a, b] = [side(), side()];
 lp.identityVerifyBundle(a.id, a.signed, now);
 assert.equal(code(() => lp.identityVerifyBundle(a.id, a.signed, now + 11n)), 11);
 assert.equal(code(() => lp.identityVerifyBundle(b.id, a.signed, now)), 9);
+assert.equal(lp.identityFingerprint(a.id).length, 48);
+assert.notDeepEqual(Buffer.from(lp.identityFingerprint(a.id)), Buffer.from(lp.identityFingerprint(b.id)));
 
 const parties = (own, peer) => ({ ownSecret: own.secret, ownSigned: own.signed, ownId: own.id, peerId: peer.id, peerSigned: peer.signed });
 const aState = lp.AkeState.start(parties(a, b), pairId, now);

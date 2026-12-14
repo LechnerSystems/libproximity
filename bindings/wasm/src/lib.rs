@@ -310,6 +310,12 @@ pub fn identity_verify_bundle(
     ))
 }
 
+/// SHA-384 of the identity key. Two people compare it over a channel the server does not control.
+#[wasm_bindgen(js_name = identityFingerprint)]
+pub fn identity_fingerprint(id_public: &[u8]) -> Result<Vec<u8>> {
+    Ok(js(bridge::identity_fingerprint(id_public))?.to_vec())
+}
+
 #[wasm_bindgen(js_name = kemKeypair)]
 pub fn kem_keypair() -> Result<KeyPair> {
     Ok(js(bridge::kem_keypair())?.into())
