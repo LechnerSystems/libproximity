@@ -221,7 +221,7 @@ The pair key `k_AB` must also hold against future quantum computers. Otherwise s
 | Signature of the static keys | ML-DSA-87 and ECDSA P-384 with SHA-384 together | FIPS 204, FIPS 186-5, FIPS 180-4, BSI TR-02102-1 section 5.3.4 | ML-DSA-87 has security category 5. The BSI recommends post-quantum signatures only together with a classical signature and names ECDSA as a classical scheme. |
 | Key confirmation | HMAC-SHA-256 with a dedicated confirmation key | NIST SP 800-227 section 4.4 and Appendix C.1, FIPS 198-1 | Approved for security strengths from 128 to 256 bits according to SP 800-227 |
 | PRF in the equality test and ratchet of the pair key | HMAC-SHA-256 | NIST SP 800-108, FIPS 198-1, FIPS 180-4 | Symmetric |
-| Random numbers | HMAC\_DRBG with SHA-256, seed from the operating system | NIST SP 800-90A Rev. 1, SP 800-57 Part 1 | 256 bits of security strength. The source of the seed depends on the platform. |
+| Random numbers | Generator of the operating system | FIPS 203, FIPS 204 | Both standards require an approved generator with 256 bits of security strength. Whether the generator of the operating system is approved depends on the platform. |
 | Transport to the server | Authenticated encrypted channel, recommended TLS 1.3 with SecP384r1MLKEM1024 | RFC 9846, RFC 10024 | Hybrid |
 | Release signature | ML-DSA-87 and ECDSA P-384 in a separate signature file | FIPS 204, FIPS 186-5 | The BSI recommends post-quantum signatures for update paths in products with a lifetime beyond 2030. |
 
@@ -290,21 +290,18 @@ HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`
 
 - Before the library encapsulates to a foreign ML-KEM key, it checks the key per FIPS 203, section 7.2. Before each decapsulation it checks the ciphertext per section 7.3. If a check fails, the call aborts with an error.
 - The library fully validates every received P-384 point per SP 800-56A, section 5.6.2.3.3. RFC 9846 and RFC 10024 require this check for TLS.
-- Random values need a generator with at least 256 bits of security. FIPS 203 requires this for ML-KEM-1024 and FIPS 204 for ML-DSA-87. libproximity uses its own HMAC\_DRBG per SP 800-90A for this, see section Random numbers.
+- Random values need a generator with at least 256 bits of security. FIPS 203 requires this for ML-KEM-1024 and FIPS 204 for ML-DSA-87. libproximity takes them from the generator of the operating system, see section Random numbers.
 - Intermediate values are deleted as soon as they are no longer needed (FIPS 203, section 3.3).
 - ML-KEM does not report a wrong ciphertext as an error. FIPS 203 forbids outputting the internal rejection signal in any form. Whether both sides have the same key only shows in the key confirmation.
 - According to FIPS 204, the context of an ML-DSA signature may be at most 255 bytes long. libproximity sets it to `libproximity/v1/bundle`. For ECDSA, the same string stands at the start of the signed message.
 
 ### Random numbers
 
-FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. For this, libproximity runs its own HMAC\_DRBG with SHA-256 per NIST SP 800-90A, section 10.1.2. SP 800-57 Part 1 assigns SHA-256 a security strength of 256 bits for random number generators.
+FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. libproximity takes every random value directly from the generator of the operating system: key generation, encapsulation, ML-DSA signatures and the salts of the equality test. ECDSA signs deterministically and needs no random value. The library keeps no generator state of its own, so a fork or a restored VM snapshot cannot duplicate one inside it.
 
-- **Start:** 256 bits of entropy and a nonce with 128 bits of entropy, as SP 800-90A requires for this security strength. Both come from the operating system.
-- **Refresh:** Before every output, the library requests prediction resistance (SP 800-90A, section 9.3.3). The generator then fetches a fresh 256 bits from the operating system and performs a reseed before it returns values. This applies to key generation, encapsulation, ML-DSA signatures and the salts of the equality test.
-- **Copies of the state:** After a fork or a restored VM snapshot, the internal state exists twice. The reseed before every output makes both copies return different values, as long as the operating system delivers different entropy. In addition, the library detects a fork by the process ID and sets up the generator anew. This detection is the project's own definition. ECDSA signs deterministically and needs no random value.
-- **State:** The internal state never leaves the library. Each thread has its own state, and the library erases it when the thread ends. Rust does not guarantee that this also happens for the main thread or when the process exits. The state can then stay in memory until the operating system releases it.
+If the operating system delivers no random values, the call fails with `RandomFailure`. One call differs: the crate `ml-kem` accepts only a generator that cannot fail, so a failure during the ML-KEM encapsulation is a panic. The C ABI returns `Internal` for it, and WebAssembly traps. The library draws the ECDH value of the same encapsulation first and with error handling, so a generator that is down fails there.
 
-NIST SP 800-90C describes this setup as a tree of generators (RBGC): an application runs its own DRBG and obtains the seed from the operating system's generator on the same device. For this, the standard requires that all components are validated against the SP 800-90 series and FIPS 140, and that seed and internal state do not leave the device. The vendors document the following about their generators:
+The vendors document the following about their generators:
 
 | Platform | Interface | Vendor statement |
 | --- | --- | --- |
@@ -313,7 +310,7 @@ NIST SP 800-90C describes this setup as a tree of generators (RBGC): an applicat
 | Linux, Android | System call `getrandom` | The manual pages name no standard. |
 | Browser | `Crypto.getRandomValues` | The W3C specification requires cryptographically secure random bytes. It names no standard and no lower bound for the entropy. |
 
-The generator itself is thus the same on every platform and standardized. A formal approval under SP 800-90C requires that the operating system's generator is validated too. A documented indication of that exists only for Windows. On the other platforms the setup is technically the same, but not formally approved.
+A formal approval requires a generator that is validated against the SP 800-90 series and FIPS 140. A documented indication of that exists only for Windows.
 
 ### What the signature does not provide
 
@@ -338,13 +335,12 @@ The table shows Rust crates for each scheme and what their documentation says ab
 | ML-KEM-1024 | `ml-kem` 0.3.7 | FIPS 203 final, never independently audited. |
 | ECDH and ECDSA on P-384 | `p384` 0.14.0 | Features `ecdh` and `ecdsa`. Never independently audited. One arithmetic core comes from the formally verified fiat-crypto. |
 | ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The documentation does not mention the context or the "hedged" variant. |
-| HMAC\_DRBG | Own implementation on `hmac` 0.13.0 and `sha2` 0.11 | Follows SP 800-90A, section 10.1.2, with a reseed before every output, and is tested with NIST test vectors. The crate `hmac-drbg` 0.3.0 was not chosen: its documentation does not mention SP 800-90A and describes no reseed. |
-| SHA-3 and HMAC | `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
+| SHA-2, SHA-3 and HMAC | `sha2` 0.11, `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
 | MGRS and UTM | `geoconvert` 1.0.2 | Translation of a part of GeographicLib to Rust |
 | Erasing secrets | `zeroize` 1.9.2 | Erases memory in a way that the compiler does not remove the step |
-| Seed of the random number generator | `getrandom` 0.4.4 | Calls the operating system's source and prefers to abort rather than return insecure values |
+| Random values | `getrandom` 0.4.4 | Calls the operating system's source and prefers to abort rather than return insecure values |
 
-No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA, deterministic ECDSA, or the reseed for HMAC\_DRBG, the implementation must meet and test it itself.
+No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA or deterministic ECDSA, the implementation must meet and test it itself.
 
 ## Attack test suite
 
@@ -610,7 +606,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The application provides the channel to the server. The hybrid TLS group cannot be enforced everywhere. The BSI has announced it, but has not yet recommended it in TR-02102-2, version 2026-01.
 - The BSI lists Brainpool curves in TR-02102-1. This design uses only P-384.
 - NIST SP 800-224, the successor to FIPS 198-1, is still a draft. libproximity relies on FIPS 198-1.
-- A formal approval of the random number generator under SP 800-90C requires a validated operating system generator. That is documented only for Windows. The library cannot detect a restored VM snapshot. Protection there depends on fresh entropy from the operating system.
+- A formal approval requires a generator that is validated against the SP 800-90 series and FIPS 140. A documented indication of that exists only for Windows. The library cannot detect a restored VM snapshot. Protection there depends on fresh entropy from the operating system.
 - Security category 5 protects the recorded key exchange. It does not help against guessing by an authorized peer, because only a few hundred cells are plausible in a city.
 - ML-KEM-1024 and ML-DSA-87 make the messages larger. A signed static key has 6410 bytes.
 - The application sets the band limits, the limit thresholds, margin and interval at a cell change, and the query budget. The library prescribes no values for them. Only the cell size has a default.
@@ -630,7 +626,6 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - [NIST SP 800-57 Part 1 Rev. 5: Recommendation for Key Management](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf), May 2020
 - [NIST SP 800-108r1: Recommendation for Key Derivation Using Pseudorandom Functions](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-108r1-upd1.pdf)
 - [NIST SP 800-186: Elliptic Curve Domain Parameters](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-186.pdf), February 2023
-- [NIST SP 800-90A Rev. 1: Random Number Generation Using Deterministic Random Bit Generators](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-90Ar1.pdf), June 2015
 - [NIST SP 800-90C: Recommendation for Random Bit Generator (RBG) Constructions](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-90C.pdf), September 2025
 - [NIST IR 8547: Transition to Post-Quantum Cryptography Standards](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf), October 2026
 - [BSI TR-02102-1: Cryptographic Mechanisms, Recommendations and Key Lengths](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TG02102/BSI-TR-02102-1.pdf?__blob=publicationFile), version 2026-01
