@@ -310,7 +310,8 @@ pub(crate) fn validate(p: LatLng) -> Result<(f64, f64), Error> {
     if !in_range {
         return Err(Error::InvalidCoordinate);
     }
-    Ok((p.lat, if p.lng == 180.0 { -180.0 } else { p.lng }))
+    // Adding 0.0 turns -0.0 into 0.0: the equator belongs to the northern hemisphere, whatever its sign.
+    Ok((p.lat + 0.0, if p.lng == 180.0 { -180.0 } else { p.lng }))
 }
 
 /// Latitude ranges in which the zone layout differs: below 56°N, Norway (56 to 64), 64 to 72, Svalbard (from 72).
@@ -603,6 +604,18 @@ mod tests {
                 "margin {margin}"
             );
         }
+    }
+
+    /// The latitude -0.0 is the equator. It must not give a square of the southern hemisphere north of it.
+    #[test]
+    fn negative_zero_latitude_is_the_equator() {
+        let cell = Grid::mgrs(1_000).unwrap().snap(ll(-0.0, 16.0)).unwrap();
+        assert_eq!(cell.reference(), "33NXA1100");
+        assert_eq!(Cell::from_reference("33NXA1100").unwrap(), cell);
+        assert_eq!(
+            Grid::default().snap(ll(-0.0, 16.0)).unwrap(),
+            Grid::default().snap(ll(0.0, 16.0)).unwrap()
+        );
     }
 
     #[test]
