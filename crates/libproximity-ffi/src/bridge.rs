@@ -666,7 +666,55 @@ mod tests {
         assert_eq!(signals, [false, false, true]);
     }
 
+    /// The handles, buffers and error paths of layer 3 without key generation, signatures or the key
+    /// exchange, so that Miri can check the unsafe code in seconds instead of hours.
     #[test]
+    fn layer_3_handles_and_errors_through_the_c_abi() {
+        // A secret is copied in, the caller's bytes are wiped, and the export gives the same bytes back.
+        let mut bytes = [5u8; 32];
+        let mut k_ab = Secret::import(SECRET_KEY, &mut bytes).unwrap();
+        assert_eq!(bytes, [0; 32]);
+        assert_eq!(k_ab.export().unwrap(), [5; 32]);
+        assert_eq!(Secret::import(4, &mut [0; 32]).err(), Some(2));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(3));
+        assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
+
+        // Chains take the key out of its handle and survive an export.
+        assert_eq!(pet_chains(&mut k_ab, &[0; 15]).err(), Some(3));
+        let (mut chain, other) = pet_chains(&mut k_ab, &[9; 16]).unwrap();
+        assert_eq!(k_ab.export().err(), Some(3));
+        drop(other);
+        chain.advance(2).unwrap();
+        assert_eq!(chain.advance(1), Err(8));
+        let exported = chain.export().unwrap();
+        assert_eq!(
+            Chain::import(&exported).unwrap().export().unwrap(),
+            exported
+        );
+        assert_eq!(
+            Chain::import(&exported[..exported.len() - 1]).err(),
+            Some(3)
+        );
+        assert_eq!(Chain::import(&[]).err(), Some(3));
+
+        // Messages, states and keys that cannot be read are refused with an error code.
+        assert_eq!(pet_server_revision(&[]), Ok(0));
+        let k_srv = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
+        for garbage in [&[][..], &[1], &[1, 1, 1], &[0; 64]] {
+            assert!(identity_fingerprint(garbage).is_err());
+            assert!(identity_verify_bundle(garbage, garbage, 0).is_err());
+            assert!(pet_server_revision(garbage).is_err() || garbage.is_empty());
+            assert!(pet_server_store(&[], garbage, 0).is_err());
+            assert!(pet_server_eval(&k_srv, &[], garbage, 0, 600).is_err());
+            assert!(chain.finish(0, garbage).is_err());
+            assert!(release_verify(b"checksums", garbage, garbage).is_err());
+        }
+    }
+
+    // Key generation, signatures and the key exchange take hours under Miri. The test above covers the
+    // unsafe code of layer 3 for Miri.
+    #[test]
+    #[cfg_attr(miri, ignore = "the cryptography takes hours under Miri")]
     fn layer_3_through_the_c_abi() {
         let now = 1_700_000_000;
         let side = || {
