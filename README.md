@@ -171,4 +171,6 @@ manager checks it: compare the installed package file with `SHA384SUMS` by hand.
 
 ## License
 
-Licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`).
+Copyright (c) 2026 Julian Lechner. Licensed under the [Mozilla Public License, version 2.0](LICENSE) (`MPL-2.0`).
+The copyleft applies per file: changed files of the library stay under the MPL, the rest of an application
+keeps its own license. For other license terms, write to office@lechner-systems.at.
