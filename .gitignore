@@ -34,3 +34,9 @@ bindings/wasm/pkg/
 bindings/android/.gradle/
 bindings/android/build/
 bindings/android/src/
+
+# cargo-fuzz
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/
