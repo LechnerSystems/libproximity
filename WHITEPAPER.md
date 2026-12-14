@@ -28,7 +28,7 @@ Goal: Nobody can locate a device more precisely than the cell the app deliberate
 | Authorized peer | Knows the shared key, can spoof their own position | The equality test reveals only whether both are in the same cell. Each message is valid for one run (layer 3) |
 | Server operator, honest but curious | Sees all messages to the server | Learns nothing in the equality test, not even the result, as long as it colludes with neither side |
 | Server and peer together | Share their knowledge | Not covered |
-| Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key |
+| Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key. This protects only if each side has checked whom the identity key of the other belongs to, for example by comparing its fingerprint over another channel. Without that check, a server that delivers the keys can swap them and read along (see What the signature does not provide) |
 | Record now, decrypt later | Stores the key exchange and attacks it with a future quantum computer | Key exchange with ML-KEM-1024, combined with ECDH on P-384 |
 
 Out of scope: a compromised device, locating through IP address, cell towers or photos, and metadata such as online times. Apps must protect these channels separately.
@@ -301,7 +301,9 @@ The generator itself is thus the same on every platform and standardized. A form
 
 ### What the signature does not provide
 
-The signature binds the static KEM key to an identity key, also against an attacker with a quantum computer. libproximity cannot know who an identity key belongs to. SP 800-227 requires a trusted party for this, or a proof of possession together with verification of the real identity. That remains the application's task.
+The signature binds the static KEM key to an identity key, also against an attacker with a quantum computer. libproximity cannot know who an identity key belongs to. SP 800-227 requires a trusted party for this, or a proof of possession together with verification of the real identity. That remains the application's task. A server that delivers the identity keys can otherwise give each side a key of its own, run the exchange with both, and obtain both pair keys. With the chain keys and r it then computes the cells of both sides.
+
+`IdentityKey::fingerprint` helps with the check. It returns the SHA-384 value of the encoded identity key, 48 bytes. Two people who compare this value over a channel the server does not control, for example by reading it out or scanning a code in person, detect a swapped key. The library does not prescribe how the application shows the value.
 
 ### Existing channel as an alternative
 
@@ -380,6 +382,7 @@ identity::generate() -> Result<(IdentityKey, IdentitySecret), Error>
 identity::sign_bundle(id: &IdentitySecret, bundle: &PublicBundle,
                       not_before_unix_s: u64, not_after_unix_s: u64) -> Result<SignedBundle, Error>
 identity::verify_bundle(id: &IdentityKey, signed: &SignedBundle, now_unix_s: u64) -> Result<PublicBundle, Error>
+IdentityKey::fingerprint(&self) -> [u8; 48]   // SHA-384 of the identity key, compared over another channel
 IdentitySecret::export(&self) -> Zeroizing<Vec<u8>>, IdentitySecret::from_bytes(bytes: &[u8]) -> Result<IdentitySecret, Error>
 
 // pairing::kem: ECDH + ML-KEM-1024, derivation per SP 800-56C
@@ -439,6 +442,7 @@ int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len, const u
                                 uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
+int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 
