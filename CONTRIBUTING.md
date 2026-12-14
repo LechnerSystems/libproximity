@@ -1,0 +1,95 @@
+# Contributing to libproximity
+
+libproximity protects people against being located. A small mistake in it can reveal where someone lives.
+Contributions are welcome, and the rules below exist so that every change can be checked against the design
+before it lands.
+
+## Security vulnerabilities
+
+Do not report a vulnerability in an issue or a pull request. Follow [SECURITY.md](SECURITY.md).
+
+## Start with an issue
+
+Every contribution starts with an issue, also a small fix. Describe the problem or the proposal and wait
+until the maintainer agrees to a solution. A pull request without an issue on which the maintainer agreed
+is closed.
+
+[WHITEPAPER.md](WHITEPAPER.md) describes the design, and the code follows it. The maintainer decides on
+changes to the protocol, the message and storage formats, the cryptography, the public API and the
+whitepaper. If a change alters behaviour that the whitepaper describes, the issue settles the new text and
+the pull request changes the whitepaper together with the code.
+
+## Contributor License Agreement
+
+Before a pull request can be merged, its author accepts the [Contributor License Agreement](CLA.md) once.
+CLA Assistant asks for it in a comment on the first pull request, and you accept with your GitHub account.
+A new version of the agreement has to be accepted again.
+
+In short, the agreement says:
+
+- You keep the copyright in your contribution.
+- You give Julian Lechner a permanent license to it, including a license to your patents that the
+  contribution uses.
+- Julian Lechner may license your contribution under any license, also a commercial or proprietary one.
+  He always also offers it under the license the project had on the day you submitted it, today MPL-2.0.
+- You confirm that you have the right to grant this. If you are employed, your employer has approved it in
+  writing.
+
+The agreement keeps the project able to change its license or to offer other terms. The text in
+[CLA.md](CLA.md) is what counts, not this summary.
+
+## Work you did not write
+
+Do not submit code, text or data that someone else wrote unless the issue settled it first. Name the
+source, its author and its license in the issue. Code from another project keeps its license and its
+notices. A patched copy of a dependency goes under `vendor/` with a file that records where it comes from
+and what was changed, like `vendor/napi-derive-backend/PATCHED.md`.
+
+## Tools that generate code or text
+
+You may use them. You are the author of what you submit:
+
+- Read, understand and test every line before you submit it.
+- Name the tool in the description of the pull request. A `Co-Authored-By:` line in the commit is welcome.
+- Do not submit output that reproduces code or text of others, and only output that you may license under
+  the CLA.
+
+## Development
+
+The toolchain is pinned in `rust-toolchain.toml`. [README.md](README.md) lists the commands to build and
+test every package. Before you open a pull request, run the checks that CI runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
+```
+
+If you change the C ABI or a binding, also run the smoke tests of the affected languages from the README.
+
+- New logic comes with a test. A bug fix comes with a test that fails without the fix.
+- A changed message or storage format gets a new version byte and new labels. The tests with known answers
+  must fail until it does.
+- Do not edit `bindings/dotnet/LibProximity/NativeMethods.g.cs` by hand. Regenerate it with
+  `cargo build -p libproximity-ffi --features csharp`.
+- A new source file starts with the license notice:
+
+  ```rust
+  // Copyright (c) 2026 Julian Lechner
+  // This Source Code Form is subject to the terms of the Mozilla Public
+  // License, v. 2.0. If a copy of the MPL was not distributed with this
+  // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+  ```
+
+## Commits and pull requests
+
+Write commit messages in English as [Conventional Commits](https://www.conventionalcommits.org/):
+`type(scope): subject`, with the subject in the imperative and without a full stop. The body says what
+changed and why. Mark a breaking change with `!` before the colon or with a `BREAKING CHANGE:` footer.
+Breaking are a changed public API in any language, a changed C ABI, and a changed message or storage
+format. The release workflow reads these marks.
+
+Keep commits small, with one topic each, and make every commit build and pass the tests.
+
+The description of a pull request links the issue, says what changed and why, lists the checks you ran and
+names any tool that generated code or text. The maintainer reviews it and may ask for changes.
