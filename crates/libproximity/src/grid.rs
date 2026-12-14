@@ -22,16 +22,22 @@ const MARGIN_SAMPLES: usize = 128;
 /// Position in degrees, WGS 84.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatLng {
+    /// Latitude, from -80 up to 84 without 84: the range of UTM.
     pub lat: f64,
+    /// Longitude, from -180 to 180.
     pub lng: f64,
 }
 
 /// UTM coordinate: zone, hemisphere, easting and northing in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridPoint {
+    /// UTM zone, 1 to 60.
     pub zone: u8,
+    /// `true` on the northern hemisphere.
     pub north: bool,
+    /// Easting in metres.
     pub easting_m: f64,
+    /// Northing in metres.
     pub northing_m: f64,
 }
 
@@ -69,6 +75,7 @@ impl Grid {
         }
     }
 
+    /// Edge length of a cell in metres.
     pub fn precision_m(&self) -> u32 {
         self.precision_m
     }

@@ -8,6 +8,8 @@
 //! The crate only computes. It has no network or database access: the application calls it
 //! on the server or the device and stores data itself. See `WHITEPAPER.md` for the design.
 
+#![warn(missing_docs)]
+
 pub mod bands;
 mod error;
 pub mod grid;

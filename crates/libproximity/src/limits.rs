@@ -67,6 +67,7 @@ pub struct LimitPolicy {
 }
 
 impl LimitPolicy {
+    /// Checks the configuration. Every value must be set and greater than 0, otherwise `InvalidConfig`.
     pub fn new(config: LimitConfig) -> Result<LimitPolicy, Error> {
         let set = |v: Option<u32>| v.filter(|&v| v > 0).ok_or(Error::InvalidConfig);
         Ok(LimitPolicy {

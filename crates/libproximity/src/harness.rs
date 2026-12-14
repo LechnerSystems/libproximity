@@ -102,6 +102,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
+    /// Every scenario, in the order a run executes them.
     pub const ALL: [Scenario; 7] = [
         Scenario::ExactTrilateration,
         Scenario::OracleSearch,
@@ -116,6 +117,7 @@ impl Scenario {
 /// Result of one scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScenarioResult {
+    /// The scenario this result belongs to.
     pub scenario: Scenario,
     /// All answers stayed the same, wherever the test account was within its cell.
     pub passed: bool,
@@ -129,10 +131,12 @@ pub struct ScenarioResult {
 /// Result of a whole run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
+    /// One result per scenario.
     pub results: Vec<ScenarioResult>,
 }
 
 impl Report {
+    /// `true` if every scenario passed.
     pub fn passed(&self) -> bool {
         self.results.iter().all(|r| r.passed)
     }
