@@ -1,6 +1,6 @@
 //! Composite KEM per NIST SP 800-227, section 4.6.1: ECDH on P-384 as a KEM, combined with ML-KEM-1024.
 
-use super::{HEADER_LEN, KEM_LEN, MLKEM_LEN, POINT_LEN, SCALAR_LEN, drbg};
+use super::{HEADER_LEN, KEM_LEN, MLKEM_LEN, POINT_LEN, SCALAR_LEN, random};
 use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
 use getrandom::SysRng;
@@ -76,7 +76,7 @@ impl SecretBundle {
     fn generate() -> Result<(SecretBundle, [u8; KEM_LEN]), Error> {
         let secret = SecretBundle {
             scalar: random_scalar()?,
-            seed: drbg::bytes()?,
+            seed: random()?,
         };
         let public = secret.public_key()?;
         Ok((secret, public))
@@ -144,7 +144,7 @@ pub(crate) fn parse_point(bytes: &[u8]) -> Result<p384::PublicKey, Error> {
 pub(crate) fn random_scalar() -> Result<Zeroizing<[u8; SCALAR_LEN]>, Error> {
     // A candidate is rejected with probability below 2^-190. The bound only guards against a broken generator.
     for _ in 0..8 {
-        let candidate = drbg::bytes::<SCALAR_LEN>()?;
+        let candidate = random::<SCALAR_LEN>()?;
         if p384::SecretKey::from_slice(&candidate[..]).is_ok() {
             return Ok(candidate);
         }

@@ -2,7 +2,7 @@
 //! the pair, the direction and the grid enter the PRF, the server answers each message from B once,
 //! counters only increase, and the pair key is ratcheted.
 
-use super::{PairId, PairKey, drbg, hmac_sha256};
+use super::{PairId, PairKey, hmac_sha256, random};
 use crate::Error;
 use crate::grid::{EARTH_RADIUS_M, LatLng, validate};
 use crate::wire::{Reader, VERSION, message};
@@ -381,7 +381,7 @@ pub fn responder_msg(
 ) -> Result<ResponderMsg, Error> {
     chain.spend(grid)?;
     let (k1, k2) = chain.masks(grid);
-    let salt = *drbg::bytes()?;
+    let salt = *random()?;
     let run = Fields {
         salt: Some(salt),
         ..chain.header(grid)
@@ -897,7 +897,7 @@ mod tests {
         let k_srv = PairKey::from_bytes([0x22; 32]);
         // r depends on the pair and, within one pair, on the salt. The salts come from the generator,
         // as in responder_msg. Two different salts give the same r with a probability of about 2^-32.
-        let (salt, other_salt) = (*drbg::bytes().unwrap(), *drbg::bytes().unwrap());
+        let (salt, other_salt) = (*random().unwrap(), *random().unwrap());
         let r = |chain: &ChainKey, salt: &Salt| blinding(&k_srv, &chain.header(0), salt);
         assert_ne!(r(&dir0, &salt), r(&other, &salt));
         assert_ne!(r(&dir0, &salt), r(&dir0, &other_salt));

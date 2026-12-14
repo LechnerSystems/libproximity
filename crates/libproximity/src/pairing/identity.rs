@@ -3,7 +3,7 @@
 
 use super::kem::{PublicBundle, parse_point, random_scalar};
 use super::{
-    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN, drbg,
+    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN, random,
 };
 use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
@@ -132,7 +132,7 @@ impl IdentitySecret {
 pub fn generate() -> Result<(IdentityKey, IdentitySecret), Error> {
     let secret = IdentitySecret {
         scalar: random_scalar()?,
-        seed: drbg::bytes()?,
+        seed: random()?,
     };
     Ok((secret.public_key()?, secret))
 }

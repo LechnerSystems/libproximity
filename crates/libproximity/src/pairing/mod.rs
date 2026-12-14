@@ -3,11 +3,11 @@
 //! Suite `0x01`: ECDH and ECDSA on P-384, ML-KEM-1024, ML-DSA-87, SHA3-256, HMAC-SHA-256.
 
 pub mod ake;
-pub(crate) mod drbg;
 pub mod identity;
 pub mod kem;
 pub mod pet;
 
+use crate::Error;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -64,6 +64,13 @@ pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC key of any length");
     parts.iter().for_each(|part| mac.update(part));
     Zeroizing::new(mac.finalize().into_bytes().into())
+}
+
+/// Random bytes from the operating system's generator, in an array that is erased when dropped.
+pub(crate) fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
+    let mut out = Zeroizing::new([0u8; N]);
+    getrandom::fill(&mut out[..]).map_err(|_| Error::RandomFailure)?;
+    Ok(out)
 }
 
 /// Bytes of a hex string, for the expected values in the tests.
