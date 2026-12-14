@@ -309,6 +309,14 @@ pub fn identity_verify_bundle(
     )
 }
 
+/// SHA-384 of the identity key. Two people compare it over a channel the server does not control.
+#[napi]
+pub fn identity_fingerprint(env: &Env, id_public: &[u8]) -> Result<Buffer> {
+    Ok(js(env, bridge::identity_fingerprint(id_public))?
+        .to_vec()
+        .into())
+}
+
 #[napi]
 pub fn kem_keypair(env: &Env) -> Result<KeyPair> {
     Ok(js(env, bridge::kem_keypair())?.into())
