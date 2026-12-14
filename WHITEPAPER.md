@@ -19,7 +19,7 @@ The attacks only require that a service reveals distances or a proximity signal.
 
 ## Goals and threat model
 
-Goal: Nobody can locate a device more precisely than the cell the app deliberately reveals. The cell size is an app setting and can be set larger per region or device. The promise holds for a single query. What becomes visible over time is described in the section Cell changes over time.
+Goal: A single query of layers 1 and 2 locates a device no more precisely than the cell the app deliberately reveals. The cell size is an app setting and can be set larger per region or device. Three things lie outside this goal. A cell change shows that a device is at a cell boundary (section Cell changes over time). An authorized peer in layer 3 narrows the location down to about 0.43 km² at the smallest side length (section Query budget). Someone who watches the cells of a device for weeks sees where it stays at night and during the day.
 
 | Attacker | Capabilities | Protection by libproximity |
 | --- | --- | --- |
