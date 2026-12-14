@@ -180,7 +180,7 @@ impl Grid {
 }
 
 impl Cell {
-    /// MGRS reference of the square, for example `18SUU8301`. The only thing an app has to store.
+    /// MGRS reference of the square, for example `18SUJ2306`. The only thing an app has to store.
     pub fn reference(&self) -> String {
         // geoconvert 1.0.2 panics when it formats a northern coordinate with northing 0. Half a metre north
         // of the equator has the same band letter (N) and the same truncated digits.
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn reference_truncates_to_the_south_west_corner() {
-        // 18SUU8362601432 is a published 1 m reference in Washington, D.C. The whitepaper names 18SUU8301 for its 1 km square.
+        // The Washington Monument. The whitepaper names this 1 km square as its example.
         let p = ll(38.8895, -77.0352);
         assert_eq!(
             Grid::mgrs(1_000).unwrap().snap(p).unwrap().reference(),

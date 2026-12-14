@@ -53,7 +53,7 @@ Both positions are set to the centre of their cell before any distance is comput
 
 ### Grid
 
-Layer 1 uses the squares of the Military Grid Reference System (MGRS). The default is the 10 km squares. The application can switch to the 1 km squares. The standard has no other sizes between 1 km and 10 km. The standard for it is NGA.STND.0037, version 2.0.0, by the National Geospatial-Intelligence Agency. The grid is based on UTM coordinates in 60 zones, each 6 degrees of longitude wide, between 80 degrees south and 84 degrees north, with exceptions at southern Norway and Svalbard. The reference system is WGS 84. A square is named by the coordinate of its south-west corner, shortened to the required number of digits, for example `18SUU8301` for a 1000-metre square. The standard shortens by truncation, not by rounding. For the USA, FGDC-STD-011-2001 defines the same grid as the U.S. National Grid.
+Layer 1 uses the squares of the Military Grid Reference System (MGRS). The default is the 10 km squares. The application can switch to the 1 km squares. The standard has no other sizes between 1 km and 10 km. The standard for it is NGA.STND.0037, version 2.0.0, by the National Geospatial-Intelligence Agency. The grid is based on UTM coordinates in 60 zones, each 6 degrees of longitude wide, between 80 degrees south and 84 degrees north, with exceptions at southern Norway and Svalbard. The reference system is WGS 84. A square is named by the coordinate of its south-west corner, shortened to the required number of digits, for example `18SUJ2306` for a 1000-metre square. The standard shortens by truncation, not by rounding. For the USA, FGDC-STD-011-2001 defines the same grid as the U.S. National Grid.
 
 The crate `geoconvert` converts latitude and longitude to UTM coordinates at run time. It is a translation of a part of GeographicLib to Rust and uses a Krüger series of order 6, not the JHS formulas from IOGP 373-7-2, section 3.2.3.1. The UTM parameters are the ones in Table 4 of that document: scale factor 0.9996 and false easting 500,000 m at the central meridian, false northing 0 m at the equator in the northern hemisphere and 10,000,000 m in the southern hemisphere. For WGS 84 the crate uses a = 6,378,137 m and 1/f = 298.257223563. The document gives the same value rounded to 1/f = 298.2572236.
 
@@ -379,7 +379,7 @@ The interfaces have three levels: the Rust API, a stable C ABI for all bindings,
 Grid::mgrs(precision_m: u32) -> Result<Grid, Error>      // 1000 or 10000, Grid::default() uses 10000
 Grid::snap(&self, p: LatLng) -> Result<Cell, Error>      // merges clipped squares
 Grid::snap_sticky(&self, prev: &Cell, prev_slot: u64, p: LatLng, margin_m: u32, at_unix_s: u64, interval_s: u32) -> Result<(Cell, u64), Error>  // change only in a new time slot and beyond the margin
-Cell::reference(&self) -> String        // e.g. "18SUU8301", the only thing the app stores
+Cell::reference(&self) -> String        // e.g. "18SUJ2306", the only thing the app stores
 Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
 
 // bands: no default values
