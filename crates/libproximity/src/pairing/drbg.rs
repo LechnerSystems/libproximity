@@ -128,14 +128,8 @@ pub(crate) fn bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hex;
     use super::*;
-
-    fn hex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
 
     /// NIST CAVS 14.3, HMAC_DRBG SHA-256, no reseed, no personalization, no additional input, count 0.
     #[test]
