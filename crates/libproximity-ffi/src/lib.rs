@@ -575,7 +575,7 @@ pub unsafe extern "C" fn lp_pet_cell(
     })
 }
 
-/// Starts one chain per direction and draws a random salt for each. Overwrites the 32 bytes of `k_ab` with
+/// Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with
 /// zeros. `pair_id` has 16 bytes and comes from the key exchange.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
@@ -589,7 +589,7 @@ pub unsafe extern "C" fn lp_pet_chains(
         let pair_id = *array(pair_id)?;
         let key = pair_key(k_ab)?;
         slice::from_raw_parts_mut(k_ab, 32).zeroize();
-        let (dir0, dir1) = pet::chains(key, pair_id)?;
+        let (dir0, dir1) = pet::chains(key, pair_id);
         dir0_out.write(handle(lp_chain(Some(dir0))));
         dir1_out.write(handle(lp_chain(Some(dir1))));
         Ok(())

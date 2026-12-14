@@ -111,7 +111,7 @@ namespace LibProximity
         internal static extern int lp_pet_cell(byte grid, uint side_m, double lat, double lng, uint* cell_out);
 
         /// <summary>
-        ///  Starts one chain per direction and draws a random salt for each. Overwrites the 32 bytes of `k_ab` with
+        ///  Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with
         ///  zeros. `pair_id` has 16 bytes and comes from the key exchange.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

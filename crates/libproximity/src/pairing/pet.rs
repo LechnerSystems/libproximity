@@ -22,7 +22,7 @@ const MAX_STEPS: u64 = 1 << 20;
 const MAX_PENDING: usize = 32;
 /// Version, type, pair 16 B, direction, counter u64, grid, value 5 B.
 const MSG_LEN: usize = 33;
-/// The message from B also carries B's salt, before the value.
+/// The message from B also carries its salt, before the value.
 const SALTED_MSG_LEN: usize = MSG_LEN + 16;
 
 /// Random value a device draws for each of its chains. It enters r when the device responds, so two pairs
@@ -106,8 +106,6 @@ pub struct ChainKey {
     counter: u64,
     /// The counter already gave its message, or it is counter 0, which belongs to no run.
     spent: bool,
-    /// Drawn by this device, used in the runs in which it responds.
-    salt: Salt,
 }
 
 impl core::fmt::Debug for ChainKey {
@@ -122,29 +120,20 @@ impl core::fmt::Debug for ChainKey {
 
 /// Starts one chain per direction and consumes the pair key. The first chain (direction `0x00`) is for runs
 /// in which the side that started the key exchange responds, the second (`0x01`) for the other runs.
-///
-/// Each chain gets a fresh random salt. The two devices of a pair hold different salts for the same chain:
-/// only the salt of the responding device is used.
-pub fn chains(k_ab: PairKey, pair_id: PairId) -> Result<(ChainKey, ChainKey), Error> {
-    let salts = drbg::bytes::<32>()?;
-    let chain = |direction: u8| {
-        let mut salt = Salt::default();
-        salt.copy_from_slice(&salts[usize::from(direction) * 16..][..16]);
-        ChainKey {
-            key: hmac_sha256(k_ab.bytes(), &[CHAIN_LABEL, &pair_id, &[direction]]),
-            pair_id,
-            direction,
-            counter: 0,
-            spent: true,
-            salt,
-        }
+pub fn chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey) {
+    let chain = |direction: u8| ChainKey {
+        key: hmac_sha256(k_ab.bytes(), &[CHAIN_LABEL, &pair_id, &[direction]]),
+        pair_id,
+        direction,
+        counter: 0,
+        spent: true,
     };
-    Ok((chain(0), chain(1)))
+    (chain(0), chain(1))
 }
 
 impl ChainKey {
     /// Length of the exported form in bytes.
-    pub const LEN: usize = 2 + 16 + 1 + 8 + 1 + 16 + 32;
+    pub const LEN: usize = 2 + 16 + 1 + 8 + 1 + 32;
 
     /// Counter value this chain key belongs to. 0 before the first run.
     pub fn counter(&self) -> u64 {
@@ -176,8 +165,8 @@ impl ChainKey {
     }
 
     /// Explicit export, so a device can keep its chain across restarts: version, type `0x10`, pair 16 B,
-    /// direction, counter u64, one byte that is 1 once the counter gave its message, salt 16 B,
-    /// chain key 32 B. Store it like a key.
+    /// direction, counter u64, one byte that is 1 once the counter gave its message, chain key 32 B.
+    /// Store it like a key.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
         out.extend([VERSION, TYPE_CHAIN_KEY]);
@@ -185,7 +174,6 @@ impl ChainKey {
         out.push(self.direction);
         out.extend(self.counter.to_be_bytes());
         out.push(u8::from(self.spent));
-        out.extend(self.salt);
         out.extend(&self.key[..]);
         out
     }
@@ -199,7 +187,6 @@ impl ChainKey {
             direction,
             counter,
             spent: spent == 1,
-            salt: r.array()?,
             key: Zeroizing::new(r.array()?),
         };
         r.end()?;
@@ -344,7 +331,7 @@ macro_rules! pet_message {
 }
 
 pet_message!(
-    /// Step 1, B to the server: `m_B = r * (b + k1) + k2` and the salt of B's chain. Valid for one answer.
+    /// Step 1, B to the server: `m_B = r * (b + k1) + k2` and the salt of this message. Valid for one answer.
     ResponderMsg,
     SALTED_MSG_LEN,
     0x06
@@ -367,6 +354,10 @@ pet_message!(
 ///
 /// A counter gives one message. A second call at the same counter fails with `StaleCounter`: send the first
 /// message again instead. A device that keeps the chain across restarts stores its export before it sends.
+///
+/// Every message gets a fresh random salt, and the salt enters r. A copy of the chain, for example from a
+/// backup, can give a second message at the same counter. The two then have different r, and the server
+/// cannot compute how far B moved. From three messages at one counter it can test guesses for the cells.
 pub fn responder_msg(
     chain: &mut ChainKey,
     k_srv: &PairKey,
@@ -375,11 +366,12 @@ pub fn responder_msg(
 ) -> Result<ResponderMsg, Error> {
     chain.spend(grid)?;
     let (k1, k2) = chain.masks(grid);
+    let salt = *drbg::bytes()?;
     let run = Fields {
-        salt: Some(chain.salt),
+        salt: Some(salt),
         ..chain.header(grid)
     };
-    let r = blinding(k_srv, &run, &chain.salt);
+    let r = blinding(k_srv, &run, &salt);
     Ok(ResponderMsg::new(
         &run,
         add(mul(r, add(u64::from(own), k1)), k2),
@@ -613,7 +605,7 @@ mod tests {
 
     /// The chain of direction 0 at `counter`, as each of the two devices holds it.
     fn chain_at(counter: u64) -> ChainKey {
-        at(chains(keys().0, PAIR).unwrap().0, counter)
+        at(chains(keys().0, PAIR).0, counter)
     }
 
     /// The chain after a step to `counter`.
@@ -638,14 +630,14 @@ mod tests {
     }
 
     /// Two peers of B whose pairs carry the same `pair_id` must not meet the same r: from `r * (a - b)` and
-    /// `r * (c - b)` they could compute r and b. B draws a salt of its own per chain, and the salt enters r.
+    /// `r * (c - b)` they could compute r and b. B draws a salt of its own per message, and the salt enters r.
     #[test]
     fn two_pairs_with_one_pair_id_do_not_share_r() {
         let (_, k_srv) = keys();
         let b = 0x30ab_cdef;
         // `r * (peer - b)`, as a peer with a pair key of its own obtains it.
         let leak = |key: [u8; 32], peer: u32| {
-            let chain = || at(chains(PairKey::from_bytes(key), PAIR).unwrap().0, 1);
+            let chain = || at(chains(PairKey::from_bytes(key), PAIR).0, 1);
             let state = server_store(
                 &PetServerState::default(),
                 &responder_msg(&mut chain(), &k_srv, 0, b).unwrap(),
@@ -660,13 +652,28 @@ mod tests {
         assert_ne!(leak([2; 32], b + 2), mul(2, leak([1; 32], b + 1)));
     }
 
+    /// A chain loaded from a backup does not know that its counter already gave a message. With one r for
+    /// both messages the server would get `r * (b' - b)` and know how far B moved.
+    #[test]
+    fn a_copied_chain_does_not_show_the_move() {
+        let (_, k_srv) = keys();
+        let saved = chain_at(1).export();
+        let msg = |cell| {
+            let mut copy = ChainKey::from_bytes(&saved).unwrap();
+            responder_msg(&mut copy, &k_srv, 0, cell).unwrap().fields()
+        };
+        let (first, second) = (msg(100), msg(107));
+        let r = blinding(&k_srv, &first, &first.salt.unwrap());
+        assert_ne!(sub(second.value, first.value), mul(r, 7));
+    }
+
     /// Two messages at one counter would show the server the difference of the two cells: `m_A - m_A'` is
     /// `a - a'`, and `m_B - m_B'` is `r * (b - b')` with an r the server knows.
     #[test]
     fn a_counter_gives_one_message() {
         let (k_ab, k_srv) = keys();
         // Counter 0 belongs to no run.
-        let (mut chain, _) = chains(k_ab, PAIR).unwrap();
+        let (mut chain, _) = chains(k_ab, PAIR);
         assert_eq!(
             responder_msg(&mut chain, &k_srv, 0, 42).unwrap_err(),
             Error::StaleCounter
@@ -781,8 +788,8 @@ mod tests {
     #[test]
     fn three_grids_take_three_counters() {
         let (k_ab, k_srv) = keys();
-        let (a_chain, _) = chains(PairKey::from_bytes(*k_ab.export()), PAIR).unwrap();
-        let (mut b_chain, _) = chains(k_ab, PAIR).unwrap();
+        let (a_chain, _) = chains(PairKey::from_bytes(*k_ab.export()), PAIR);
+        let (mut b_chain, _) = chains(k_ab, PAIR);
         let cells = [10, 20, 30];
         let mut state = PetServerState::default();
         for grid in 0..3u8 {
@@ -814,7 +821,7 @@ mod tests {
     #[test]
     fn mismatched_runs_are_rejected() {
         let (k_ab, k_srv) = keys();
-        let other_direction = || at(chains(keys().0, PAIR).unwrap().1, 1);
+        let other_direction = || at(chains(keys().0, PAIR).1, 1);
         let state = server_store(
             &PetServerState::default(),
             &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
@@ -830,7 +837,7 @@ mod tests {
             eval(&mut other_direction(), 0).unwrap_err(),
             Error::Malformed
         );
-        let (foreign, _) = chains(k_ab, [4; 16]).unwrap();
+        let (foreign, _) = chains(k_ab, [4; 16]);
         assert_eq!(eval(&mut at(foreign, 1), 0).unwrap_err(), Error::Malformed);
         assert_eq!(
             server_store(
@@ -854,8 +861,8 @@ mod tests {
     /// whitepaper's deviations cannot be set up.
     #[test]
     fn masks_depend_on_pair_direction_and_grid() {
-        let (dir0, dir1) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
-        let (other, _) = chains(PairKey::from_bytes([0x11; 32]), [4; 16]).unwrap();
+        let (dir0, dir1) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
+        let (other, _) = chains(PairKey::from_bytes([0x11; 32]), [4; 16]);
         let (dir0, dir1, other) = (at(dir0, 1), at(dir1, 1), at(other, 1));
         assert_ne!(dir0.masks(0), dir1.masks(0));
         assert_ne!(dir0.masks(0), dir0.masks(1));
@@ -870,10 +877,10 @@ mod tests {
 
     #[test]
     fn chain_only_moves_forward() {
-        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
         assert_eq!((chain.counter(), chain.direction()), (0, 0));
         // Skipping counters equals stepping through them.
-        let (again, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let (again, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
         let mut stepped = at(at(at(again, 1), 2), 5);
         let mut skipped = at(chain, 5);
         assert_eq!(*stepped.key, *skipped.key);
@@ -881,9 +888,6 @@ mod tests {
         let mut restored = ChainKey::from_bytes(&skipped.export()).unwrap();
         assert_eq!(skipped.export().len(), ChainKey::LEN);
         assert_eq!((restored.counter(), *restored.key), (5, *skipped.key));
-        // Each chain has a salt of its own, and it survives the step and the export.
-        assert_eq!(restored.salt, skipped.salt);
-        assert_ne!(stepped.salt, skipped.salt);
         assert_eq!(restored.advance(5).unwrap_err(), Error::StaleCounter);
         assert_eq!(stepped.advance(4).unwrap_err(), Error::StaleCounter);
         assert_eq!(
@@ -905,7 +909,7 @@ mod tests {
 
     #[test]
     fn messages_have_the_documented_layout() {
-        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
         let mut chain = at(chain, 0x0102);
         let msg = initiator_msg(&mut chain, 2, 7).unwrap();
         let bytes = msg.as_bytes();
@@ -921,13 +925,12 @@ mod tests {
         );
         assert_eq!(InitiatorMsg::from_bytes(bytes).unwrap(), msg);
 
-        // The message from B carries the salt of B's chain before the value.
+        // The message from B carries its salt before the value.
         let mut chain = at(chain, 0x0103);
         let from_b = responder_msg(&mut chain, &PairKey::from_bytes([0x22; 32]), 2, 7).unwrap();
         assert_eq!(from_b.as_bytes().len(), 49);
         assert_eq!(&from_b.as_bytes()[..2], &[0x01, 0x06]);
-        assert_eq!(&from_b.as_bytes()[28..44], &chain.salt);
-        assert_eq!(&chain.export()[28..44], &chain.salt);
+        assert_eq!(from_b.as_bytes()[28..44], from_b.fields().salt.unwrap());
         assert_eq!(ResponderMsg::from_bytes(from_b.as_bytes()).unwrap(), from_b);
         let state = server_store(&PetServerState::default(), &from_b).unwrap();
         assert_eq!(state.to_bytes().len(), 29 + 30);
