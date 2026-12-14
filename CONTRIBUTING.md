@@ -4,6 +4,8 @@ libproximity protects people against being located. A small mistake in it can re
 Contributions are welcome, and the rules below exist so that every change can be checked against the design
 before it lands.
 
+Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Security vulnerabilities
 
 Do not report a vulnerability in an issue or a pull request. Follow [SECURITY.md](SECURITY.md).
@@ -66,13 +68,18 @@ cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm -
 cargo deny --locked check
 ```
 
-CI also checks that the code builds with the oldest supported Rust version, `rust-version` in `Cargo.toml`.
+CI also checks that the code builds with the oldest supported Rust version, `rust-version` in `Cargo.toml`,
+builds the API documentation without warnings, runs the C ABI tests under Miri and fuzzes the parsers for two
+minutes.
 
 If you change the C ABI or a binding, also run the smoke tests of the affected languages from the README.
+If you change the C ABI, also run `cargo +nightly miri test -p libproximity-ffi`. If you add a parser, add it
+to `fuzz/fuzz_targets/parse.rs`.
 
 - New logic comes with a test. A bug fix comes with a test that fails without the fix.
 - A changed message or storage format gets a new version byte and new labels. The tests with known answers
   must fail until it does.
+- Every public item of the core crate has a doc comment.
 - Do not edit `bindings/dotnet/LibProximity/NativeMethods.g.cs` by hand. Regenerate it with
   `cargo build -p libproximity-ffi --features csharp`.
 - A new source file starts with the license notice:
