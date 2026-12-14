@@ -7,8 +7,10 @@
 # the last release. Raise the version in Cargo.toml first.
 #
 # A commit can break the Rust API without such a mark. So cargo-semver-checks also compares the public API
-# of the crate with the one of the last release. It sees the Rust API only: the C ABI, the other languages
-# and the message formats still depend on the marks and on the tests with known answers.
+# of the crate with the one of the last release. It finds, for example, a changed number of parameters or a
+# new variant of an enum, but it does not compare the types of parameters and return values. It sees the
+# Rust API only: the C ABI, the other languages and the message formats still depend on the marks and on
+# the tests with known answers.
 #
 #   sh .github/check-breaking.sh <version>   needs the full history, all tags and cargo-semver-checks,
 #                                            and Cargo.toml must already carry <version>

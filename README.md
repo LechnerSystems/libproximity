@@ -121,9 +121,10 @@ language, a changed C ABI, and a changed message or storage format. A changed fo
 version byte and new labels, and the tests with known answers fail until it does. Mark the commit with `!`
 before the colon of its subject or with a `BREAKING CHANGE:` footer. The workflow stops if such a commit
 lies after the last release and major and minor are still the same (`.github/check-breaking.sh`). It also
-compares the public Rust API with the last release through `cargo-semver-checks`, which catches a breaking
-change of that API in a commit without a mark. The C ABI, the other languages and the formats are not
-covered by that comparison.
+compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
+breaking changes in a commit without a mark, for example a changed number of parameters or a new variant of
+an enum. It does not compare the types of parameters and return values, and it does not cover the C ABI,
+the other languages or the formats.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
 the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
