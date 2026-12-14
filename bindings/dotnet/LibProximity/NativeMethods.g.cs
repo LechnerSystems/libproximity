@@ -185,11 +185,19 @@ namespace LibProximity
         /// <summary>
         ///  Server: answers a message from A and uses up the message from B. Gives `Expired` if the message from B
         ///  arrived more than `max_age_s` seconds before `at_unix_s`, the server's clock. Save `state_out` before
-        ///  the answer goes out, and only if the stored state has not changed since it was read. `k_srv` is the
-        ///  server key of B, a secret of the kind `LP_SECRET_KEY`.
+        ///  the answer goes out, and only if the stored state still has the revision of `state`
+        ///  (`lp_pet_server_revision`). `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_eval", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_server_eval(lp_secret* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* msg_out, lp_buffer* state_out);
+
+        /// <summary>
+        ///  Server: number of changes of a state so far, 0 for an empty one. Each store and each answer returns a
+        ///  state with the next revision. Store a state only if the stored one still has the revision the call
+        ///  started from.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_revision", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_revision(byte* state, nuint state_len, ulong* revision_out);
 
         /// <summary>
         ///  A: reads the result. A result moves the chain to the next counter and erases the chain key of this run.

@@ -552,7 +552,7 @@ pub fn pet_server_store(
 
 /// Server: answers a message from A. A message from B that arrived more than `maxAgeS` seconds before
 /// `atUnixS` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
-/// state has not changed since it was read.
+/// state still has the revision of `state` (`petServerRevision`).
 #[wasm_bindgen(js_name = petServerEval)]
 pub fn pet_server_eval(
     server_key: &Secret,
@@ -569,6 +569,13 @@ pub fn pet_server_eval(
         whole(max_age_s)?,
     ))?;
     Ok(ServerAnswer { message, state })
+}
+
+/// Server: number of changes of a state so far, `0n` for an empty one. Store a new state only if the stored
+/// one still has the revision the call started from.
+#[wasm_bindgen(js_name = petServerRevision)]
+pub fn pet_server_revision(state: &[u8]) -> Result<u64> {
+    js(bridge::pet_server_revision(state))
 }
 
 /// Verifies the signature file of a release over its checksum file.

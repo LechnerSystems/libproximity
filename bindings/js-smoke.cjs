@@ -103,7 +103,9 @@ for (const [cell, expected] of [[here, true], [elsewhere, false]]) {
     state = answer.state;
     assert.equal(aChain.finish(0, answer.message), expected);
 }
-// A message from B that is too old gets no answer.
+// Two stores and two answers. A message from B that is too old gets no answer.
+assert.equal(lp.petServerRevision(state), 4n);
+assert.equal(lp.petServerRevision(new Uint8Array()), 0n);
 state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here), 1000n);
 const late = aChain.initiatorMsg(0, here);
 assert.equal(code(() => lp.petServerEval(serverKey, state, late, 1601n, 600)), 11);

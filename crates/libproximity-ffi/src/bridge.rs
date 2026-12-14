@@ -523,6 +523,14 @@ pub fn pet_server_eval(
     Ok((take(msg), take(out)))
 }
 
+/// Server: number of changes of a state so far. Store a new state only if the stored one still has the
+/// revision the call started from.
+pub fn pet_server_revision(state: &[u8]) -> Result<u64> {
+    let mut revision = 0;
+    check(unsafe { lp_pet_server_revision(state.as_ptr(), state.len(), &mut revision) })?;
+    Ok(revision)
+}
+
 pub fn release_verify(checksums: &[u8], signature: &[u8], release_key: &[u8]) -> Result<()> {
     check(unsafe {
         lp_release_verify(
@@ -751,7 +759,9 @@ mod tests {
             state = next;
             assert_eq!(a_chain.finish(0, &answer), Ok(expected));
         }
-        // A message from B that is too old gets no answer.
+        // Two stores and two answers, and a message from B that is too old gets no answer.
+        assert_eq!(pet_server_revision(&state), Ok(4));
+        assert_eq!(pet_server_revision(&[]), Ok(0));
         let from_b = b_chain.responder_msg(&k_srv, 0, here).unwrap();
         state = pet_server_store(&state, &from_b, 1000).unwrap();
         let from_a = a_chain.initiator_msg(0, here).unwrap();

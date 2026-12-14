@@ -443,7 +443,7 @@ public static unsafe class Pet
     /// <summary>
     /// Server: answers a message from A. A message from B that arrived more than <paramref name="maxAgeS"/> seconds
     /// before <paramref name="atUnixS"/> fails with <c>Expired</c>. Save the new state before the answer goes out,
-    /// and only if the stored state has not changed since it was read.
+    /// and only if the stored state still has the revision of <paramref name="state"/> (<see cref="ServerRevision"/>).
     /// </summary>
     public static ServerAnswer ServerEval(Secret serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage, ulong atUnixS, uint maxAgeS)
     {
@@ -455,6 +455,17 @@ public static unsafe class Pet
             Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, atUnixS, maxAgeS, &answer, &next));
         }
         return new ServerAnswer(Native.Take(answer), Native.Take(next));
+    }
+
+    /// <summary>Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored one still has the revision the call started from.</summary>
+    public static ulong ServerRevision(ReadOnlySpan<byte> state)
+    {
+        ulong revision;
+        fixed (byte* statePointer = state)
+        {
+            Native.Check(NativeMethods.lp_pet_server_revision(statePointer, (nuint)state.Length, &revision));
+        }
+        return revision;
     }
 }
 

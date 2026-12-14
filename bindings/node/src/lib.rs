@@ -632,7 +632,7 @@ pub fn pet_server_store(
 
 /// Server: answers a message from A. A message from B that arrived more than `maxAgeS` seconds before
 /// `atUnixS` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
-/// state has not changed since it was read.
+/// state still has the revision of `state` (`petServerRevision`).
 #[napi]
 pub fn pet_server_eval(
     env: &Env,
@@ -656,6 +656,13 @@ pub fn pet_server_eval(
         message: message.into(),
         state: state.into(),
     })
+}
+
+/// Server: number of changes of a state so far, `0n` for an empty one. Store a new state only if the stored
+/// one still has the revision the call started from.
+#[napi]
+pub fn pet_server_revision(env: &Env, state: &[u8]) -> Result<BigInt> {
+    Ok(js(env, bridge::pet_server_revision(state))?.into())
 }
 
 /// Verifies the signature file of a release over its checksum file.

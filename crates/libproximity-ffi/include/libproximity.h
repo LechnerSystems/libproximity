@@ -141,10 +141,12 @@ int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_bu
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len,
                             uint64_t at_unix_s, lp_buffer *state_out);
 /* Server. A message from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11).
-   Save state_out before the answer goes out, and only if the stored state has not changed since it was read. */
+   Save state_out before the answer goes out, and only if the stored state still has the revision of state. */
 int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
                            const uint8_t *a_msg, size_t a_len, uint64_t at_unix_s, uint32_t max_age_s,
                            lp_buffer *msg_out, lp_buffer *state_out);
+/* Server. Number of changes of a state so far, 0 for an empty one. */
+int32_t lp_pet_server_revision(const uint8_t *state, size_t state_len, uint64_t *revision_out);
 /* A result moves the chain to the next counter and erases the chain key of this run. On an error the chain
    stays as it was. */
 int32_t lp_pet_finish(lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);

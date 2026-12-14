@@ -113,6 +113,7 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
         state = answer.State;
         Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test, same cell {expected}");
     }
+    Expect(Pet.ServerRevision(state) == 4 && Pet.ServerRevision([]) == 0, "revision counts the changes");
     state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here), 1000);
     var late = aliceChain.InitiatorMsg(0, here);
     Expect(Code(() => Pet.ServerEval(serverKey, state, late, 1601, 600)) == ErrorCode.Expired, "an old message from B gets no answer");

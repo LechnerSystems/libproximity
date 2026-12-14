@@ -499,7 +499,7 @@ pub fn pet_server_store(
 
 /// Server: answers a message from A. A message from B that arrived more than `max_age_s` seconds before
 /// `at_unix_s` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
-/// state has not changed since it was read.
+/// state still has the revision of `state` (`pet_server_revision`).
 #[uniffi::export]
 pub fn pet_server_eval(
     server_key: Arc<Secret>,
@@ -516,6 +516,13 @@ pub fn pet_server_eval(
         max_age_s,
     )?;
     Ok(ServerAnswer { message, state })
+}
+
+/// Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored
+/// one still has the revision the call started from.
+#[uniffi::export]
+pub fn pet_server_revision(state: Vec<u8>) -> Result<u64> {
+    Ok(bridge::pet_server_revision(&state)?)
 }
 
 /// Verifies the signature file of a release over its checksum file.

@@ -838,8 +838,8 @@ pub unsafe extern "C" fn lp_pet_server_store(
 
 /// Server: answers a message from A and uses up the message from B. Gives `Expired` if the message from B
 /// arrived more than `max_age_s` seconds before `at_unix_s`, the server's clock. Save `state_out` before
-/// the answer goes out, and only if the stored state has not changed since it was read. `k_srv` is the
-/// server key of B, a secret of the kind `LP_SECRET_KEY`.
+/// the answer goes out, and only if the stored state still has the revision of `state`
+/// (`lp_pet_server_revision`). `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
     k_srv: *const lp_secret,
@@ -864,6 +864,22 @@ pub unsafe extern "C" fn lp_pet_server_eval(
         )?;
         msg_out.write(buffer(msg.as_bytes()));
         state_out.write(buffer(&next.to_bytes()));
+        Ok(())
+    })
+}
+
+/// Server: number of changes of a state so far, 0 for an empty one. Each store and each answer returns a
+/// state with the next revision. Store a state only if the stored one still has the revision the call
+/// started from.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_server_revision(
+    state: *const u8,
+    state_len: usize,
+    revision_out: *mut u64,
+) -> i32 {
+    run(|| unsafe {
+        required(&[revision_out.cast()])?;
+        revision_out.write(PetServerState::from_bytes(bytes(state, state_len)?)?.revision());
         Ok(())
     })
 }
