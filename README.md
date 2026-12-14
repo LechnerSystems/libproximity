@@ -25,7 +25,7 @@ Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 
 ```toml
 [dependencies]
-libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v0.1.263450827" } # tag of a release
+libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v<version>" } # replace with the tag of a release
 ```
 
 ```rust
