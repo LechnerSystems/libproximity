@@ -404,7 +404,8 @@ public sealed unsafe class Chain : IDisposable
         Native.Check(NativeMethods.lp_pet_chain_advance((lp_chain*)lease.Pointer, toCounter));
     }
 
-    /// <summary>B: masks the own cell. <paramref name="serverKey"/> has 32 bytes.</summary>
+    /// <summary>B: masks the own cell. <paramref name="serverKey"/> has 32 bytes. A counter gives one message:
+    /// a second call at the same counter throws <see cref="ErrorCode.StaleCounter"/>.</summary>
     public byte[] ResponderMsg(ReadOnlySpan<byte> serverKey, byte grid, uint cell)
     {
         Native.RequireLength(serverKey, 32);
@@ -417,7 +418,7 @@ public sealed unsafe class Chain : IDisposable
         return Native.Take(message);
     }
 
-    /// <summary>A: masks the own cell.</summary>
+    /// <summary>A: masks the own cell. A counter gives one message, as in <see cref="ResponderMsg"/>.</summary>
     public byte[] InitiatorMsg(byte grid, uint cell)
     {
         lp_buffer message;

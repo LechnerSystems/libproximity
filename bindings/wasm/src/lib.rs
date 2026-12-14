@@ -422,15 +422,16 @@ impl Chain {
         js(self.0.advance(to_ctr))
     }
 
-    /// B. `serverKey` has 32 bytes.
+    /// B. `serverKey` has 32 bytes. A counter gives one message: a second call at the same counter throws
+    /// `StaleCounter`.
     #[wasm_bindgen(js_name = responderMsg)]
-    pub fn responder_msg(&self, server_key: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
+    pub fn responder_msg(&mut self, server_key: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
         js(self.0.responder_msg(server_key, grid, cell))
     }
 
-    /// A.
+    /// A. A counter gives one message, as in `responderMsg`.
     #[wasm_bindgen(js_name = initiatorMsg)]
-    pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
+    pub fn initiator_msg(&mut self, grid: u8, cell: u32) -> Result<Vec<u8>> {
         js(self.0.initiator_msg(grid, cell))
     }
 

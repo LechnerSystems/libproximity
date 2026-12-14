@@ -129,6 +129,12 @@ unsafe fn chain_key<'a>(chain: *const lp_chain) -> Result<&'a ChainKey, Error> {
         .ok_or(Error::Malformed)
 }
 
+unsafe fn chain_key_mut<'a>(chain: *mut lp_chain) -> Result<&'a mut ChainKey, Error> {
+    unsafe { chain.as_mut() }
+        .and_then(|c| c.0.as_mut())
+        .ok_or(Error::Malformed)
+}
+
 fn handle<T>(value: T) -> *mut T {
     Box::into_raw(Box::new(value))
 }
@@ -562,7 +568,8 @@ pub unsafe extern "C" fn lp_pet_cell(
     })
 }
 
-/// Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with zeros. `pair_id` has 16 bytes.
+/// Starts one chain per direction and draws a random salt for each. Overwrites the 32 bytes of `k_ab` with
+/// zeros. `pair_id` has 16 bytes and comes from the key exchange.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut u8,
@@ -575,7 +582,7 @@ pub unsafe extern "C" fn lp_pet_chains(
         let pair_id = *array(pair_id)?;
         let key = pair_key(k_ab)?;
         slice::from_raw_parts_mut(k_ab, 32).zeroize();
-        let (dir0, dir1) = pet::chains(key, pair_id);
+        let (dir0, dir1) = pet::chains(key, pair_id)?;
         dir0_out.write(handle(lp_chain(Some(dir0))));
         dir1_out.write(handle(lp_chain(Some(dir1))));
         Ok(())
@@ -587,16 +594,7 @@ pub unsafe extern "C" fn lp_pet_chains(
 pub unsafe extern "C" fn lp_pet_chain_advance(chain: *mut lp_chain, to_ctr: u64) -> i32 {
     run(|| unsafe {
         let chain = chain.as_mut().ok_or(Error::Malformed)?;
-        let current = chain.0.take().ok_or(Error::Malformed)?;
-        let backup = current.export();
-        match current.advance(to_ctr) {
-            Ok(next) => chain.0 = Some(next),
-            Err(error) => {
-                chain.0 = ChainKey::from_bytes(&backup).ok();
-                return Err(error);
-            }
-        }
-        Ok(())
+        chain.0.as_mut().ok_or(Error::Malformed)?.advance(to_ctr)
     })
 }
 
@@ -636,10 +634,11 @@ pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
     }
 }
 
-/// B. `k_srv` has 32 bytes.
+/// B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter gives
+/// `StaleCounter` (8). Send the first message again instead.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_responder_msg(
-    chain: *const lp_chain,
+    chain: *mut lp_chain,
     k_srv: *const u8,
     grid: u8,
     cell: u32,
@@ -648,16 +647,16 @@ pub unsafe extern "C" fn lp_pet_responder_msg(
     run(|| unsafe {
         required(&[msg_out.cast()])?;
         msg_out.write(buffer(
-            pet::responder_msg(chain_key(chain)?, &pair_key(k_srv)?, grid, cell).as_bytes(),
+            pet::responder_msg(chain_key_mut(chain)?, &pair_key(k_srv)?, grid, cell)?.as_bytes(),
         ));
         Ok(())
     })
 }
 
-/// A.
+/// A. A counter gives one message, as in `lp_pet_responder_msg`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_initiator_msg(
-    chain: *const lp_chain,
+    chain: *mut lp_chain,
     grid: u8,
     cell: u32,
     msg_out: *mut lp_buffer,
@@ -665,7 +664,7 @@ pub unsafe extern "C" fn lp_pet_initiator_msg(
     run(|| unsafe {
         required(&[msg_out.cast()])?;
         msg_out.write(buffer(
-            pet::initiator_msg(chain_key(chain)?, grid, cell).as_bytes(),
+            pet::initiator_msg(chain_key_mut(chain)?, grid, cell)?.as_bytes(),
         ));
         Ok(())
     })

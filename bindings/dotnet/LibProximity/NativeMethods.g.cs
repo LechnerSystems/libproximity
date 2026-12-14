@@ -111,7 +111,8 @@ namespace LibProximity
         internal static extern int lp_pet_cell(byte grid, uint side_m, double lat, double lng, uint* cell_out);
 
         /// <summary>
-        ///  Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with zeros. `pair_id` has 16 bytes.
+        ///  Starts one chain per direction and draws a random salt for each. Overwrites the 32 bytes of `k_ab` with
+        ///  zeros. `pair_id` has 16 bytes and comes from the key exchange.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chains(byte* k_ab, byte* pair_id, lp_chain** dir0_out, lp_chain** dir1_out);
@@ -135,13 +136,14 @@ namespace LibProximity
         internal static extern void lp_pet_chain_free(lp_chain* chain);
 
         /// <summary>
-        ///  B. `k_srv` has 32 bytes.
+        ///  B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter gives
+        ///  `StaleCounter` (8). Send the first message again instead.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_responder_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_responder_msg(lp_chain* chain, byte* k_srv, byte grid, uint cell, lp_buffer* msg_out);
 
         /// <summary>
-        ///  A.
+        ///  A. A counter gives one message, as in `lp_pet_responder_msg`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_initiator_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_initiator_msg(lp_chain* chain, byte grid, uint cell, lp_buffer* msg_out);

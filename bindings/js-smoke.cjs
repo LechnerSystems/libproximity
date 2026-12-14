@@ -74,8 +74,12 @@ for (const [counter, cell, expected] of [[1n, here, true], [2n, elsewhere, false
     state = answer.state;
     assert.equal(aChain.finish(0, answer.message), expected);
 }
+assert.equal(code(() => aChain.initiatorMsg(0, here)), 8);
 assert.equal(code(() => aChain.advance(2n)), 8);
 const restored = lp.Chain.fromBytes(aChain.export());
+assert.equal(code(() => restored.initiatorMsg(0, here)), 8);
+restored.advance(3n);
+aChain.advance(3n);
 assert.deepEqual(Buffer.from(restored.initiatorMsg(0, here)), Buffer.from(aChain.initiatorMsg(0, here)));
 assert.equal(code(() => lp.releaseVerify(new Uint8Array(4), Uint8Array.of(1, 1, 0x0a), a.id)), 3);
 

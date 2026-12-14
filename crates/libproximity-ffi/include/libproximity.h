@@ -90,13 +90,14 @@ void    lp_ake_state_free(lp_ake_state *state);
 /* private equality test */
 
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab */
+int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab, draws a salt per chain */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);   /* on an error the chain stays as it was */
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);   /* store the bytes like a key */
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-int32_t lp_pet_responder_msg(const lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
-int32_t lp_pet_initiator_msg(const lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+/* A counter gives one message: a second call at the same counter gives StaleCounter (8). */
+int32_t lp_pet_responder_msg(lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
 int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *state, size_t state_len,
                            const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);

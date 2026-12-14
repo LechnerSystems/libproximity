@@ -362,7 +362,7 @@ pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
 /// Chain key of one direction.
 pub struct Chain(*mut lp_chain);
 
-// As for `AkeState`: changes need `&mut self`, reads do not change the chain.
+// As for `AkeState`: changes need `&mut self`, reads do not change the chain. A message changes it.
 unsafe impl Send for Chain {}
 unsafe impl Sync for Chain {}
 
@@ -372,7 +372,8 @@ impl Drop for Chain {
     }
 }
 
-/// Starts one chain per direction and overwrites `k_ab` with zeros. `pair_id` has 16 bytes.
+/// Starts one chain per direction and overwrites `k_ab` with zeros. `pair_id` has 16 bytes and comes from
+/// the key exchange.
 pub fn pet_chains(k_ab: &mut [u8], pair_id: &[u8]) -> Result<(Chain, Chain)> {
     fixed::<32>(k_ab)?;
     let (mut dir0, mut dir1) = (null_mut(), null_mut());
@@ -404,15 +405,15 @@ impl Chain {
         check(unsafe { lp_pet_chain_advance(self.0, to_ctr) })
     }
 
-    /// B. `k_srv` has 32 bytes.
-    pub fn responder_msg(&self, k_srv: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
+    /// B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter fails with 8.
+    pub fn responder_msg(&mut self, k_srv: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
         let mut out = empty();
         check(unsafe { lp_pet_responder_msg(self.0, fixed::<32>(k_srv)?, grid, cell, &mut out) })?;
         Ok(take(out))
     }
 
-    /// A.
-    pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
+    /// A. A counter gives one message, as in `responder_msg`.
+    pub fn initiator_msg(&mut self, grid: u8, cell: u32) -> Result<Vec<u8>> {
         let mut out = empty();
         check(unsafe { lp_pet_initiator_msg(self.0, grid, cell, &mut out) })?;
         Ok(take(out))
@@ -629,9 +630,15 @@ mod tests {
             state = next;
             assert_eq!(a_chain.finish(0, &answer), Ok(expected));
         }
+        // A counter gives one message.
+        assert_eq!(a_chain.initiator_msg(0, here), Err(8));
+        assert_eq!(b_chain.responder_msg(&k_srv, 0, here), Err(8));
         assert_eq!(a_chain.advance(2), Err(8));
         // The chain survives the failed step and an export.
-        let restored = Chain::import(&a_chain.export().unwrap()).unwrap();
+        let mut restored = Chain::import(&a_chain.export().unwrap()).unwrap();
+        assert_eq!(restored.initiator_msg(0, here), Err(8));
+        restored.advance(3).unwrap();
+        a_chain.advance(3).unwrap();
         assert_eq!(
             restored.initiator_msg(0, here),
             a_chain.initiator_msg(0, here)

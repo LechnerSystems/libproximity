@@ -402,12 +402,13 @@ impl Chain {
         Ok(lock(&self.0).advance(to_ctr)?)
     }
 
-    /// B. `server_key` has 32 bytes.
+    /// B. `server_key` has 32 bytes. A counter gives one message: a second call at the same counter fails
+    /// with `StaleCounter`.
     pub fn responder_msg(&self, server_key: Vec<u8>, grid: u8, cell: u32) -> Result<Vec<u8>> {
         Ok(lock(&self.0).responder_msg(&server_key, grid, cell)?)
     }
 
-    /// A.
+    /// A. A counter gives one message, as in `responder_msg`.
     pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
         Ok(lock(&self.0).initiator_msg(grid, cell)?)
     }

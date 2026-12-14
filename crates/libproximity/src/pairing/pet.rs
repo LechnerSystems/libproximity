@@ -2,7 +2,7 @@
 //! the pair, the direction and the grid enter the PRF, the server answers each message from B once,
 //! counters only increase, and the pair key is ratcheted.
 
-use super::{PairId, PairKey, hmac_sha256};
+use super::{PairId, PairKey, drbg, hmac_sha256};
 use crate::Error;
 use crate::grid::{EARTH_RADIUS_M, LatLng, validate};
 use crate::wire::{Reader, VERSION, message};
@@ -22,6 +22,12 @@ const MAX_STEPS: u64 = 1 << 20;
 const MAX_PENDING: usize = 32;
 /// Version, type, pair 16 B, direction, counter u64, grid, value 5 B.
 const MSG_LEN: usize = 33;
+/// The message from B also carries B's salt, before the value.
+const SALTED_MSG_LEN: usize = MSG_LEN + 16;
+
+/// Random value a device draws for each of its chains. It enters r when the device responds, so two pairs
+/// of one device never share an r, whatever their `pair_id` is. It is not secret: the server reads it.
+type Salt = [u8; 16];
 
 /// Number of the hexagonal cell of `p` in grid 0, 1 or 2 with side length `side_m` (at least 1000 m).
 ///
@@ -98,6 +104,10 @@ pub struct ChainKey {
     pair_id: PairId,
     direction: u8,
     counter: u64,
+    /// The counter already gave its message, or it is counter 0, which belongs to no run.
+    spent: bool,
+    /// Drawn by this device, used in the runs in which it responds.
+    salt: Salt,
 }
 
 impl core::fmt::Debug for ChainKey {
@@ -112,19 +122,29 @@ impl core::fmt::Debug for ChainKey {
 
 /// Starts one chain per direction and consumes the pair key. The first chain (direction `0x00`) is for runs
 /// in which the side that started the key exchange responds, the second (`0x01`) for the other runs.
-pub fn chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey) {
-    let chain = |direction: u8| ChainKey {
-        key: hmac_sha256(k_ab.bytes(), &[CHAIN_LABEL, &pair_id, &[direction]]),
-        pair_id,
-        direction,
-        counter: 0,
+///
+/// Each chain gets a fresh random salt. The two devices of a pair hold different salts for the same chain:
+/// only the salt of the responding device is used.
+pub fn chains(k_ab: PairKey, pair_id: PairId) -> Result<(ChainKey, ChainKey), Error> {
+    let salts = drbg::bytes::<32>()?;
+    let chain = |direction: u8| {
+        let mut salt = Salt::default();
+        salt.copy_from_slice(&salts[usize::from(direction) * 16..][..16]);
+        ChainKey {
+            key: hmac_sha256(k_ab.bytes(), &[CHAIN_LABEL, &pair_id, &[direction]]),
+            pair_id,
+            direction,
+            counter: 0,
+            spent: true,
+            salt,
+        }
     };
-    (chain(0), chain(1))
+    Ok((chain(0), chain(1)))
 }
 
 impl ChainKey {
     /// Length of the exported form in bytes.
-    pub const LEN: usize = 2 + 16 + 1 + 8 + 32;
+    pub const LEN: usize = 2 + 16 + 1 + 8 + 1 + 16 + 32;
 
     /// Counter value this chain key belongs to. 0 before the first run.
     pub fn counter(&self) -> u64 {
@@ -138,9 +158,9 @@ impl ChainKey {
 
     /// Advances the chain to a larger counter and erases the old chain key.
     ///
-    /// Fails with `StaleCounter` if `to_ctr` is not larger than the current counter. The chain is consumed
-    /// either way: compare with [`ChainKey::counter`] first if the counter comes from the network.
-    pub fn advance(mut self, to_ctr: u64) -> Result<ChainKey, Error> {
+    /// Fails with `StaleCounter` if `to_ctr` is not larger than the current counter, and with `Malformed` if
+    /// it is more than 2^20 steps ahead. On an error the chain stays as it was.
+    pub fn advance(&mut self, to_ctr: u64) -> Result<(), Error> {
         if to_ctr <= self.counter {
             return Err(Error::StaleCounter);
         }
@@ -151,17 +171,21 @@ impl ChainKey {
             self.key = hmac_sha256(&self.key[..], &[STEP_LABEL]);
         }
         self.counter = to_ctr;
-        Ok(self)
+        self.spent = false;
+        Ok(())
     }
 
     /// Explicit export, so a device can keep its chain across restarts: version, type `0x10`, pair 16 B,
-    /// direction, counter u64, chain key 32 B. Store it like a key.
+    /// direction, counter u64, one byte that is 1 once the counter gave its message, salt 16 B,
+    /// chain key 32 B. Store it like a key.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
         out.extend([VERSION, TYPE_CHAIN_KEY]);
         out.extend(self.pair_id);
         out.push(self.direction);
         out.extend(self.counter.to_be_bytes());
+        out.push(u8::from(self.spent));
+        out.extend(self.salt);
         out.extend(&self.key[..]);
         out
     }
@@ -169,17 +193,35 @@ impl ChainKey {
     /// Reads an exported chain key.
     pub fn from_bytes(bytes: &[u8]) -> Result<ChainKey, Error> {
         let mut r = Reader::header(bytes, None, TYPE_CHAIN_KEY)?;
+        let (pair_id, direction, counter, spent) = (r.array()?, r.u8()?, r.u64()?, r.u8()?);
         let chain = ChainKey {
-            pair_id: r.array()?,
-            direction: r.u8()?,
-            counter: r.u64()?,
+            pair_id,
+            direction,
+            counter,
+            spent: spent == 1,
+            salt: r.array()?,
             key: Zeroizing::new(r.array()?),
         };
         r.end()?;
-        if chain.direction > 1 {
+        if direction > 1 || spent > 1 {
             return Err(Error::Malformed);
         }
         Ok(chain)
+    }
+
+    /// Uses up the current counter for one message in `grid`.
+    ///
+    /// Two messages at one counter would show the server the difference of the two cells, so the second one
+    /// fails with `StaleCounter`.
+    fn spend(&mut self, grid: u8) -> Result<(), Error> {
+        if grid > 2 {
+            return Err(Error::InvalidConfig);
+        }
+        if self.spent {
+            return Err(Error::StaleCounter);
+        }
+        self.spent = true;
+        Ok(())
     }
 
     /// `(k1, k2)` of the current run.
@@ -190,6 +232,7 @@ impl ChainKey {
             self.direction,
             self.counter,
             grid,
+            &[],
         );
         (reduce(x1, 15), reduce(x2, 15))
     }
@@ -200,6 +243,7 @@ impl ChainKey {
             direction: self.direction,
             counter: self.counter,
             grid,
+            salt: None,
             value: 0,
         }
     }
@@ -212,20 +256,30 @@ struct Fields {
     direction: u8,
     counter: u64,
     grid: u8,
+    /// Only in the message from B.
+    salt: Option<Salt>,
     value: u64,
 }
 
 impl Fields {
-    fn parse(bytes: &[u8; MSG_LEN]) -> Result<Fields, Error> {
-        let mut r = Reader { rest: &bytes[2..] };
+    /// `bytes` is a whole message of one of the two lengths.
+    fn parse(bytes: &[u8]) -> Result<Fields, Error> {
+        let mut r = Reader {
+            rest: bytes.get(2..).ok_or(Error::Malformed)?,
+        };
         let mut fields = Fields {
             pair_id: r.array()?,
             direction: r.u8()?,
             counter: r.u64()?,
             grid: r.u8()?,
+            salt: None,
             value: 0,
         };
+        if bytes.len() == SALTED_MSG_LEN {
+            fields.salt = Some(r.array()?);
+        }
         let value: [u8; 5] = r.array()?;
+        r.end()?;
         fields.value = value.iter().fold(0, |acc, &b| acc << 8 | u64::from(b));
         // The receiver rejects values that are not smaller than p.
         if fields.value >= P || fields.direction > 1 || fields.grid > 2 {
@@ -235,11 +289,12 @@ impl Fields {
     }
 
     fn encode(&self, value: u64) -> [Vec<u8>; 1] {
-        let mut out = Vec::with_capacity(MSG_LEN - 2);
+        let mut out = Vec::with_capacity(SALTED_MSG_LEN - 2);
         out.extend(self.pair_id);
         out.push(self.direction);
         out.extend(self.counter.to_be_bytes());
         out.push(self.grid);
+        out.extend(self.salt.iter().flatten());
         out.extend(&value.to_be_bytes()[3..]);
         [out]
     }
@@ -251,8 +306,8 @@ impl Fields {
 }
 
 macro_rules! pet_message {
-    ($(#[$doc:meta])* $name:ident, $msg_type:expr) => {
-        message!($(#[$doc])* $name, MSG_LEN, None, $msg_type, |bytes| Fields::parse(bytes).map(drop));
+    ($(#[$doc:meta])* $name:ident, $len:expr, $msg_type:expr) => {
+        message!($(#[$doc])* $name, $len, None, $msg_type, |bytes| Fields::parse(bytes).map(drop));
 
         impl $name {
             /// Identifier of the pair.
@@ -277,7 +332,7 @@ macro_rules! pet_message {
 
             fn fields(&self) -> Fields {
                 // The message was checked when it was created or read.
-                Fields::parse(&self.0).unwrap_or(Fields { pair_id: [0; 16], direction: 0, counter: 0, grid: 0, value: 0 })
+                Fields::parse(&self.0[..]).unwrap_or(Fields { pair_id: [0; 16], direction: 0, counter: 0, grid: 0, salt: None, value: 0 })
             }
 
             fn new(fields: &Fields, value: u64) -> Self {
@@ -289,36 +344,58 @@ macro_rules! pet_message {
 }
 
 pet_message!(
-    /// Step 1, B to the server: `m_B = r * (b + k1) + k2`. Valid for one answer.
+    /// Step 1, B to the server: `m_B = r * (b + k1) + k2` and the salt of B's chain. Valid for one answer.
     ResponderMsg,
+    SALTED_MSG_LEN,
     0x06
 );
 pet_message!(
     /// Step 3, A to the server: `m_A = a + k1`.
     InitiatorMsg,
+    MSG_LEN,
     0x07
 );
 pet_message!(
     /// Step 4, the server to A: `m = r * m_A - m_B`.
     ServerMsg,
+    MSG_LEN,
     0x08
 );
 
 /// B: masks the own cell for the run at the chain's current counter. Advance the chain first.
 /// `k_srv` is the key B shares with the server.
-pub fn responder_msg(chain: &ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> ResponderMsg {
+///
+/// A counter gives one message. A second call at the same counter fails with `StaleCounter`: send the first
+/// message again instead. A device that keeps the chain across restarts stores its export before it sends.
+pub fn responder_msg(
+    chain: &mut ChainKey,
+    k_srv: &PairKey,
+    grid: u8,
+    own: u32,
+) -> Result<ResponderMsg, Error> {
+    chain.spend(grid)?;
     let (k1, k2) = chain.masks(grid);
-    let r = blinding(k_srv, &chain.header(grid));
-    ResponderMsg::new(
-        &chain.header(grid),
+    let run = Fields {
+        salt: Some(chain.salt),
+        ..chain.header(grid)
+    };
+    let r = blinding(k_srv, &run, &chain.salt);
+    Ok(ResponderMsg::new(
+        &run,
         add(mul(r, add(u64::from(own), k1)), k2),
-    )
+    ))
 }
 
 /// A: masks the own cell for the run at the chain's current counter. Advance the chain to B's counter first.
-pub fn initiator_msg(chain: &ChainKey, grid: u8, own: u32) -> InitiatorMsg {
+///
+/// A counter gives one message, as in [`responder_msg`]. [`finish`] still reads the answer for it.
+pub fn initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error> {
+    chain.spend(grid)?;
     let (k1, _) = chain.masks(grid);
-    InitiatorMsg::new(&chain.header(grid), add(u64::from(own), k1))
+    Ok(InitiatorMsg::new(
+        &chain.header(grid),
+        add(u64::from(own), k1),
+    ))
 }
 
 /// What the server keeps per pair and direction: the highest counter and the unanswered messages from B.
@@ -326,8 +403,8 @@ pub fn initiator_msg(chain: &ChainKey, grid: u8, own: u32) -> InitiatorMsg {
 pub struct PetServerState {
     run: Option<(PairId, u8)>,
     last_counter: u64,
-    /// Counter, grid and `m_B`.
-    pending: Vec<(u64, u8, u64)>,
+    /// Counter, grid, B's salt and `m_B`.
+    pending: Vec<(u64, u8, Salt, u64)>,
 }
 
 impl PetServerState {
@@ -340,12 +417,12 @@ impl PetServerState {
     pub fn pending(&self) -> Vec<(u64, u8)> {
         self.pending
             .iter()
-            .map(|&(counter, grid, _)| (counter, grid))
+            .map(|&(counter, grid, _, _)| (counter, grid))
             .collect()
     }
 
     /// Format v1: version, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, count u8,
-    /// each pending message as counter u64, grid and `m_B` 5 B.
+    /// each pending message as counter u64, grid, salt 16 B and `m_B` 5 B.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (pair_id, direction) = self.run.unwrap_or_default();
         let mut out = vec![VERSION, TYPE_SERVER_STATE, u8::from(self.run.is_some())];
@@ -353,9 +430,10 @@ impl PetServerState {
         out.push(direction);
         out.extend(self.last_counter.to_be_bytes());
         out.push(self.pending.len() as u8);
-        for &(counter, grid, m_b) in &self.pending {
+        for &(counter, grid, salt, m_b) in &self.pending {
             out.extend(counter.to_be_bytes());
             out.push(grid);
+            out.extend(salt);
             out.extend(&m_b.to_be_bytes()[3..]);
         }
         out
@@ -372,12 +450,12 @@ impl PetServerState {
         let last_counter = r.u64()?;
         let mut pending = Vec::new();
         for _ in 0..r.u8()? {
-            let (counter, grid) = (r.u64()?, r.u8()?);
+            let (counter, grid, salt) = (r.u64()?, r.u8()?, r.array()?);
             let m_b = r
                 .array::<5>()?
                 .iter()
                 .fold(0, |acc, &b| acc << 8 | u64::from(b));
-            pending.push((counter, grid, m_b));
+            pending.push((counter, grid, salt, m_b));
         }
         r.end()?;
         let valid = bound <= 1
@@ -385,7 +463,7 @@ impl PetServerState {
             && pending.len() <= MAX_PENDING
             && pending
                 .iter()
-                .all(|&(c, g, m)| c <= last_counter && g <= 2 && m < P);
+                .all(|&(c, g, _, m)| c <= last_counter && g <= 2 && m < P);
         if !valid {
             return Err(Error::Malformed);
         }
@@ -409,7 +487,8 @@ pub fn server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerSta
     let mut s = s.clone();
     s.run = Some((b.pair_id, b.direction));
     s.last_counter = b.counter;
-    s.pending.push((b.counter, b.grid, b.value));
+    s.pending
+        .push((b.counter, b.grid, b.salt.ok_or(Error::Malformed)?, b.value));
     let excess = s.pending.len().saturating_sub(MAX_PENDING);
     s.pending.drain(..excess);
     Ok(s)
@@ -431,15 +510,15 @@ pub fn server_eval(
     let at = s
         .pending
         .iter()
-        .position(|&(counter, _, _)| counter == a.counter)
+        .position(|&(counter, _, _, _)| counter == a.counter)
         .ok_or(Error::StaleCounter)?;
-    let (_, grid, m_b) = s.pending[at];
+    let (_, grid, salt, m_b) = s.pending[at];
     if grid != a.grid {
         return Err(Error::Malformed);
     }
     let mut s = s.clone();
     s.pending.remove(at);
-    let m = sub(mul(blinding(k_srv, &a), a.value), m_b);
+    let m = sub(mul(blinding(k_srv, &a, &salt), a.value), m_b);
     Ok((ServerMsg::new(&a, m), s))
 }
 
@@ -456,8 +535,16 @@ pub fn finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error> 
     Ok(bool::from(add(m.value, k2).ct_eq(&0)))
 }
 
-/// F: HMAC-SHA-256 over label, pair, direction, counter and grid, split into two 128-bit numbers.
-fn prf(key: &[u8], pair_id: &PairId, direction: u8, counter: u64, grid: u8) -> (u128, u128) {
+/// F: HMAC-SHA-256 over label, pair, direction, counter, grid and `salt`, split into two 128-bit numbers.
+/// `salt` is empty for k1 and k2 and has 16 bytes for r. The two uses have different keys.
+fn prf(
+    key: &[u8],
+    pair_id: &PairId,
+    direction: u8,
+    counter: u64,
+    grid: u8,
+    salt: &[u8],
+) -> (u128, u128) {
     let out = hmac_sha256(
         key,
         &[
@@ -466,20 +553,22 @@ fn prf(key: &[u8], pair_id: &PairId, direction: u8, counter: u64, grid: u8) -> (
             &[direction],
             &counter.to_be_bytes(),
             &[grid],
+            salt,
         ],
     );
     let half = |i: usize| u128::from_be_bytes(out[i..i + 16].try_into().unwrap_or_default());
     (half(0), half(16))
 }
 
-/// `r = (X1 mod (p - 1)) + 1`, never 0 (FIPS 186-5, appendix A.4.1).
-fn blinding(k_srv: &PairKey, run: &Fields) -> u64 {
+/// `r = (X1 mod (p - 1)) + 1`, never 0 (FIPS 186-5, appendix A.4.1). `salt` is the one B sent with `m_B`.
+fn blinding(k_srv: &PairKey, run: &Fields, salt: &Salt) -> u64 {
     let (x1, _) = prf(
         k_srv.bytes(),
         &run.pair_id,
         run.direction,
         run.counter,
         run.grid,
+        salt,
     );
     reduce(x1, 14) + 1
 }
@@ -522,23 +611,112 @@ mod tests {
         )
     }
 
+    /// The chain of direction 0 at `counter`, as each of the two devices holds it.
+    fn chain_at(counter: u64) -> ChainKey {
+        at(chains(keys().0, PAIR).unwrap().0, counter)
+    }
+
+    /// The chain after a step to `counter`.
+    fn at(mut chain: ChainKey, counter: u64) -> ChainKey {
+        chain.advance(counter).unwrap();
+        chain
+    }
+
     /// One run in direction 0: B responds, A asks. Returns what A learns.
     fn run(a_cell: u32, b_cell: u32, grid: u8, counter: u64) -> bool {
-        let (k_ab, k_srv) = keys();
-        let (a_chain, _) = chains(PairKey::from_bytes(*k_ab.export()), PAIR);
-        let (b_chain, _) = chains(k_ab, PAIR);
-
-        let b_chain = b_chain.advance(counter).unwrap();
+        let (_, k_srv) = keys();
         let state = server_store(
             &PetServerState::default(),
-            &responder_msg(&b_chain, &k_srv, grid, b_cell),
+            &responder_msg(&mut chain_at(counter), &k_srv, grid, b_cell).unwrap(),
         )
         .unwrap();
-        let a_chain = a_chain.advance(state.pending()[0].0).unwrap();
-        let (answer, state) =
-            server_eval(&k_srv, &state, &initiator_msg(&a_chain, grid, a_cell)).unwrap();
+        let mut a_chain = chain_at(state.pending()[0].0);
+        let ask = initiator_msg(&mut a_chain, grid, a_cell).unwrap();
+        let (answer, state) = server_eval(&k_srv, &state, &ask).unwrap();
         assert!(state.pending().is_empty());
         finish(&a_chain, grid, &answer).unwrap()
+    }
+
+    /// Two peers of B whose pairs carry the same `pair_id` must not meet the same r: from `r * (a - b)` and
+    /// `r * (c - b)` they could compute r and b. B draws a salt of its own per chain, and the salt enters r.
+    #[test]
+    fn two_pairs_with_one_pair_id_do_not_share_r() {
+        let (_, k_srv) = keys();
+        let b = 0x30ab_cdef;
+        // `r * (peer - b)`, as a peer with a pair key of its own obtains it.
+        let leak = |key: [u8; 32], peer: u32| {
+            let chain = || at(chains(PairKey::from_bytes(key), PAIR).unwrap().0, 1);
+            let state = server_store(
+                &PetServerState::default(),
+                &responder_msg(&mut chain(), &k_srv, 0, b).unwrap(),
+            )
+            .unwrap();
+            let mut own = chain();
+            let ask = initiator_msg(&mut own, 0, peer).unwrap();
+            let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+            add(answer.fields().value, own.masks(0).1)
+        };
+        // With one r for both pairs, the second value would be twice the first.
+        assert_ne!(leak([2; 32], b + 2), mul(2, leak([1; 32], b + 1)));
+    }
+
+    /// Two messages at one counter would show the server the difference of the two cells: `m_A - m_A'` is
+    /// `a - a'`, and `m_B - m_B'` is `r * (b - b')` with an r the server knows.
+    #[test]
+    fn a_counter_gives_one_message() {
+        let (k_ab, k_srv) = keys();
+        // Counter 0 belongs to no run.
+        let (mut chain, _) = chains(k_ab, PAIR).unwrap();
+        assert_eq!(
+            responder_msg(&mut chain, &k_srv, 0, 42).unwrap_err(),
+            Error::StaleCounter
+        );
+        assert_eq!(
+            initiator_msg(&mut chain, 0, 42).unwrap_err(),
+            Error::StaleCounter
+        );
+
+        let mut chain = at(chain, 1);
+        // A grid that does not exist does not use up the counter.
+        assert_eq!(
+            initiator_msg(&mut chain, 3, 42).unwrap_err(),
+            Error::InvalidConfig
+        );
+        let first = initiator_msg(&mut chain, 0, 42).unwrap();
+        for grid in 0..3 {
+            assert_eq!(
+                initiator_msg(&mut chain, grid, 43).unwrap_err(),
+                Error::StaleCounter
+            );
+            assert_eq!(
+                responder_msg(&mut chain, &k_srv, grid, 43).unwrap_err(),
+                Error::StaleCounter
+            );
+        }
+        // A stored chain remembers it.
+        let mut restored = ChainKey::from_bytes(&chain.export()).unwrap();
+        assert_eq!(
+            initiator_msg(&mut restored, 0, 43).unwrap_err(),
+            Error::StaleCounter
+        );
+        let mut exported = chain.export().to_vec();
+        assert_eq!(exported[27], 1);
+        exported[27] = 2;
+        assert_eq!(
+            ChainKey::from_bytes(&exported).unwrap_err(),
+            Error::Malformed
+        );
+
+        // A reads the answer for the message it sent, and the next counter gives a message again.
+        let state = server_store(
+            &PetServerState::default(),
+            &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
+        )
+        .unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &first).unwrap();
+        assert_eq!(finish(&restored, 0, &answer), Ok(true));
+        let mut chain = at(chain, 2);
+        assert!(responder_msg(&mut chain, &k_srv, 0, 43).is_ok());
     }
 
     #[test]
@@ -583,15 +761,10 @@ mod tests {
 
     #[test]
     fn each_message_from_b_is_answered_once() {
-        let (k_ab, k_srv) = keys();
-        let (chain, _) = chains(k_ab, PAIR);
-        let chain = chain.advance(1).unwrap();
-        let state = server_store(
-            &PetServerState::default(),
-            &responder_msg(&chain, &k_srv, 0, 42),
-        )
-        .unwrap();
-        let ask = initiator_msg(&chain, 0, 42);
+        let (_, k_srv) = keys();
+        let from_b = responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        let ask = initiator_msg(&mut chain_at(1), 0, 42).unwrap();
         let (_, state) = server_eval(&k_srv, &state, &ask).unwrap();
         assert_eq!(
             server_eval(&k_srv, &state, &ask).unwrap_err(),
@@ -599,7 +772,7 @@ mod tests {
         );
         // The old message cannot be stored again either, nor any counter that is not larger.
         assert_eq!(
-            server_store(&state, &responder_msg(&chain, &k_srv, 0, 42)).unwrap_err(),
+            server_store(&state, &from_b).unwrap_err(),
             Error::StaleCounter
         );
         assert_eq!(state.last_counter(), 1);
@@ -608,15 +781,15 @@ mod tests {
     #[test]
     fn three_grids_take_three_counters() {
         let (k_ab, k_srv) = keys();
-        let (a_chain, _) = chains(PairKey::from_bytes(*k_ab.export()), PAIR);
-        let (mut b_chain, _) = chains(k_ab, PAIR);
+        let (a_chain, _) = chains(PairKey::from_bytes(*k_ab.export()), PAIR).unwrap();
+        let (mut b_chain, _) = chains(k_ab, PAIR).unwrap();
         let cells = [10, 20, 30];
         let mut state = PetServerState::default();
         for grid in 0..3u8 {
-            b_chain = b_chain.advance(u64::from(grid) + 1).unwrap();
+            b_chain = at(b_chain, u64::from(grid) + 1);
             state = server_store(
                 &state,
-                &responder_msg(&b_chain, &k_srv, grid, cells[usize::from(grid)]),
+                &responder_msg(&mut b_chain, &k_srv, grid, cells[usize::from(grid)]).unwrap(),
             )
             .unwrap();
         }
@@ -629,9 +802,9 @@ mod tests {
         let mut a_chain = a_chain;
         // A is in the same cell only in the second grid.
         for (grid, own, expected) in [(0u8, 11, false), (1, 20, true), (2, 31, false)] {
-            a_chain = a_chain.advance(u64::from(grid) + 1).unwrap();
-            let (answer, next) =
-                server_eval(&k_srv, &state, &initiator_msg(&a_chain, grid, own)).unwrap();
+            a_chain = at(a_chain, u64::from(grid) + 1);
+            let ask = initiator_msg(&mut a_chain, grid, own).unwrap();
+            let (answer, next) = server_eval(&k_srv, &state, &ask).unwrap();
             state = next;
             assert_eq!(finish(&a_chain, grid, &answer), Ok(expected));
         }
@@ -641,46 +814,39 @@ mod tests {
     #[test]
     fn mismatched_runs_are_rejected() {
         let (k_ab, k_srv) = keys();
-        let (dir0, dir1) = chains(k_ab, PAIR);
-        let (dir0, dir1) = (dir0.advance(1).unwrap(), dir1.advance(1).unwrap());
+        let other_direction = || at(chains(keys().0, PAIR).unwrap().1, 1);
         let state = server_store(
             &PetServerState::default(),
-            &responder_msg(&dir0, &k_srv, 0, 42),
+            &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
         )
         .unwrap();
+        let eval = |chain: &mut ChainKey, grid| {
+            server_eval(&k_srv, &state, &initiator_msg(chain, grid, 42).unwrap()).map(|m| m.0)
+        };
 
         // Other grid, other direction, other pair, other counter.
+        assert_eq!(eval(&mut chain_at(1), 1).unwrap_err(), Error::Malformed);
         assert_eq!(
-            server_eval(&k_srv, &state, &initiator_msg(&dir0, 1, 42)).unwrap_err(),
+            eval(&mut other_direction(), 0).unwrap_err(),
             Error::Malformed
         );
+        let (foreign, _) = chains(k_ab, [4; 16]).unwrap();
+        assert_eq!(eval(&mut at(foreign, 1), 0).unwrap_err(), Error::Malformed);
         assert_eq!(
-            server_eval(&k_srv, &state, &initiator_msg(&dir1, 0, 42)).unwrap_err(),
+            server_store(
+                &state,
+                &responder_msg(&mut other_direction(), &k_srv, 0, 42).unwrap()
+            )
+            .unwrap_err(),
             Error::Malformed
         );
-        let (foreign, _) = chains(PairKey::from_bytes([0x11; 32]), [4; 16]);
-        let foreign = foreign.advance(1).unwrap();
-        assert_eq!(
-            server_eval(&k_srv, &state, &initiator_msg(&foreign, 0, 42)).unwrap_err(),
-            Error::Malformed
-        );
-        assert_eq!(
-            server_store(&state, &responder_msg(&dir1, &k_srv, 0, 42)).unwrap_err(),
-            Error::Malformed
-        );
-        let later = dir0.advance(2).unwrap();
-        assert_eq!(
-            server_eval(&k_srv, &state, &initiator_msg(&later, 0, 42)).unwrap_err(),
-            Error::StaleCounter
-        );
+        assert_eq!(eval(&mut chain_at(2), 0).unwrap_err(), Error::StaleCounter);
 
         // A checks the answer against its own run.
-        let (k_ab, _) = keys();
-        let (chain, _) = chains(k_ab, PAIR);
-        let chain = chain.advance(1).unwrap();
-        let (answer, _) = server_eval(&k_srv, &state, &initiator_msg(&chain, 0, 42)).unwrap();
+        let mut chain = chain_at(1);
+        let answer = eval(&mut chain, 0).unwrap();
         assert_eq!(finish(&chain, 1, &answer).unwrap_err(), Error::Malformed);
-        let chain = chain.advance(2).unwrap();
+        let chain = at(chain, 2);
         assert_eq!(finish(&chain, 0, &answer).unwrap_err(), Error::StaleCounter);
     }
 
@@ -688,44 +854,36 @@ mod tests {
     /// whitepaper's deviations cannot be set up.
     #[test]
     fn masks_depend_on_pair_direction_and_grid() {
-        let (dir0, dir1) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
-        let (other, _) = chains(PairKey::from_bytes([0x11; 32]), [4; 16]);
-        let (dir0, dir1, other) = (
-            dir0.advance(1).unwrap(),
-            dir1.advance(1).unwrap(),
-            other.advance(1).unwrap(),
-        );
-        let value = |chain: &ChainKey, grid: u8| initiator_msg(chain, grid, 7).fields().value;
-        assert_ne!(value(&dir0, 0), value(&dir1, 0));
-        assert_ne!(value(&dir0, 0), value(&dir0, 1));
-        assert_ne!(value(&dir0, 0), value(&other, 0));
+        let (dir0, dir1) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let (other, _) = chains(PairKey::from_bytes([0x11; 32]), [4; 16]).unwrap();
+        let (dir0, dir1, other) = (at(dir0, 1), at(dir1, 1), at(other, 1));
+        assert_ne!(dir0.masks(0), dir1.masks(0));
+        assert_ne!(dir0.masks(0), dir0.masks(1));
+        assert_ne!(dir0.masks(0), other.masks(0));
         let k_srv = PairKey::from_bytes([0x22; 32]);
-        assert_ne!(
-            blinding(&k_srv, &dir0.header(0)),
-            blinding(&k_srv, &other.header(0))
-        );
-        assert_ne!(blinding(&k_srv, &dir0.header(0)), 0);
+        // r depends on the pair and, within one pair, on the salt.
+        let r = |chain: &ChainKey, salt: &Salt| blinding(&k_srv, &chain.header(0), salt);
+        assert_ne!(r(&dir0, &[1; 16]), r(&other, &[1; 16]));
+        assert_ne!(r(&dir0, &[1; 16]), r(&dir0, &[2; 16]));
+        assert_ne!(r(&dir0, &[1; 16]), 0);
     }
 
     #[test]
     fn chain_only_moves_forward() {
-        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
+        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
         assert_eq!((chain.counter(), chain.direction()), (0, 0));
         // Skipping counters equals stepping through them.
-        let (again, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
-        let stepped = again
-            .advance(1)
-            .unwrap()
-            .advance(2)
-            .unwrap()
-            .advance(5)
-            .unwrap();
-        let skipped = chain.advance(5).unwrap();
+        let (again, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let mut stepped = at(at(at(again, 1), 2), 5);
+        let mut skipped = at(chain, 5);
         assert_eq!(*stepped.key, *skipped.key);
 
-        let restored = ChainKey::from_bytes(&skipped.export()).unwrap();
+        let mut restored = ChainKey::from_bytes(&skipped.export()).unwrap();
         assert_eq!(skipped.export().len(), ChainKey::LEN);
         assert_eq!((restored.counter(), *restored.key), (5, *skipped.key));
+        // Each chain has a salt of its own, and it survives the step and the export.
+        assert_eq!(restored.salt, skipped.salt);
+        assert_ne!(stepped.salt, skipped.salt);
         assert_eq!(restored.advance(5).unwrap_err(), Error::StaleCounter);
         assert_eq!(stepped.advance(4).unwrap_err(), Error::StaleCounter);
         assert_eq!(
@@ -735,10 +893,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_step_keeps_the_chain() {
+        let mut chain = chain_at(5);
+        let before = chain.export();
+        assert_eq!(chain.advance(5), Err(Error::StaleCounter));
+        assert_eq!(chain.advance(5 + MAX_STEPS + 1), Err(Error::Malformed));
+        assert_eq!(chain.export(), before);
+        chain.advance(6).unwrap();
+        assert_eq!(chain.counter(), 6);
+    }
+
+    #[test]
     fn messages_have_the_documented_layout() {
-        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR);
-        let chain = chain.advance(0x0102).unwrap();
-        let msg = initiator_msg(&chain, 2, 7);
+        let (chain, _) = chains(PairKey::from_bytes([0x11; 32]), PAIR).unwrap();
+        let mut chain = at(chain, 0x0102);
+        let msg = initiator_msg(&mut chain, 2, 7).unwrap();
         let bytes = msg.as_bytes();
         assert_eq!(bytes.len(), 33);
         assert_eq!(&bytes[..2], &[0x01, 0x07]);
@@ -751,6 +920,17 @@ mod tests {
             (PAIR, 0, 0x0102, 2)
         );
         assert_eq!(InitiatorMsg::from_bytes(bytes).unwrap(), msg);
+
+        // The message from B carries the salt of B's chain before the value.
+        let mut chain = at(chain, 0x0103);
+        let from_b = responder_msg(&mut chain, &PairKey::from_bytes([0x22; 32]), 2, 7).unwrap();
+        assert_eq!(from_b.as_bytes().len(), 49);
+        assert_eq!(&from_b.as_bytes()[..2], &[0x01, 0x06]);
+        assert_eq!(&from_b.as_bytes()[28..44], &chain.salt);
+        assert_eq!(&chain.export()[28..44], &chain.salt);
+        assert_eq!(ResponderMsg::from_bytes(from_b.as_bytes()).unwrap(), from_b);
+        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        assert_eq!(state.to_bytes().len(), 29 + 30);
 
         // A value that is not smaller than p is rejected, as is an unknown version.
         let mut too_large = bytes.to_vec();

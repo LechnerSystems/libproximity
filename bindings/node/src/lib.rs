@@ -430,10 +430,11 @@ impl Chain {
         js(env, self.0.advance(unsigned(env, &to_ctr)?))
     }
 
-    /// B. `serverKey` has 32 bytes.
+    /// B. `serverKey` has 32 bytes. A counter gives one message: a second call at the same counter throws
+    /// `StaleCounter`.
     #[napi]
     pub fn responder_msg(
-        &self,
+        &mut self,
         env: &Env,
         server_key: &[u8],
         grid: u8,
@@ -442,9 +443,9 @@ impl Chain {
         Ok(js(env, self.0.responder_msg(server_key, grid, cell))?.into())
     }
 
-    /// A.
+    /// A. A counter gives one message, as in `responderMsg`.
     #[napi]
-    pub fn initiator_msg(&self, env: &Env, grid: u8, cell: u32) -> Result<Buffer> {
+    pub fn initiator_msg(&mut self, env: &Env, grid: u8, cell: u32) -> Result<Buffer> {
         Ok(js(env, self.0.initiator_msg(grid, cell))?.into())
     }
 

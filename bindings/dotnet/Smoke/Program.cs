@@ -85,8 +85,12 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
         state = answer.State;
         Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test {counter}");
     }
+    Expect(Code(() => aliceChain.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "one message per counter");
     Expect(Code(() => aliceChain.Advance(2)) == ErrorCode.StaleCounter, "stale counter");
     using var restored = Chain.FromBytes(aliceChain.Export());
+    Expect(Code(() => restored.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "restored chain keeps the used counter");
+    restored.Advance(3);
+    aliceChain.Advance(3);
     Expect(restored.InitiatorMsg(0, here).AsSpan().SequenceEqual(aliceChain.InitiatorMsg(0, here)), "restored chain");
 }
 Expect(Code(() => Release.Verify(new byte[4], [1, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");
