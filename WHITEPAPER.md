@@ -153,7 +153,7 @@ In the end, A learns only whether both are in the same cell. B receives no messa
 
 Prerequisites:
 
-- **Keys:** A and B share the pair key `k_AB` (section Post-quantum security). It starts one key chain per direction, see Ratcheting the pair key. `c_n` is the chain key for counter value n. Each client also shares a key with the server. For B this is `k_B`. It is created by the same authenticated exchange that two parties run with each other. Only B and the server know `k_B`.
+- **Keys:** A and B share the pair key `k_AB` (section Post-quantum security). The key exchange also returns the `pair_id`, the identifier of the pair. `k_AB` starts one key chain per direction, see Ratcheting the pair key. `c_n` is the chain key for counter value n. Each client also shares a key with the server. For B this is `k_B`. It is created by the same authenticated exchange that two parties run with each other. Only B and the server know `k_B`.
 - **Number space:** Locations are 32-bit numbers, and p is the prime 2^32 + 15, that is 4,294,967,311. Both come from the paper. Each side rejects received values that are not smaller than p.
 - **PRF:** F is HMAC-SHA-256 per FIPS 198-1. The input consists of the string `libproximity/v1/pet`, the `pair_id` (16 bytes), the direction (1 byte), the counter as a 64-bit number, and the number of the grid (1 byte). For r, the salt of B (16 bytes) follows at the end. NIST SP 800-108 lists HMAC as a PRF. The paper itself uses AES as the PRF and only the counter as input.
 - **Direction:** The byte is `0x00` when the responding side is the one that started the key exchange, otherwise `0x01`. Each direction has its own key chain and its own counter.
@@ -249,14 +249,16 @@ The exchange follows the example for mutually authenticated key exchange in NIST
 2. A generates an ephemeral KEM key `ek`. A encapsulates to B's static key and obtains `K_B` and `c_B`. A sends `ek` and `c_B`.
 3. B encapsulates to `ek` and obtains `K` and `c`. B encapsulates to A's static key and obtains `K_A` and `c_A`. B decapsulates `c_B`. B sends `c` and `c_A`.
 4. A decapsulates `c` and `c_A`.
-5. Both derive 64 bytes from the three secrets, again with the one-step derivation from SP 800-56C and SHA3-256.
+5. Both compute the hash `transcript` of the exchange and derive 64 bytes from the three secrets, again with the one-step derivation from SP 800-56C and SHA3-256.
 6. B sends `HMAC-SHA-256(KC_Key, MAC_Data)` with the label `KC_1_D`. A answers with the label `KC_2_E`.
 
 ```latex
-\mathit{KC\_Key} \,\|\, k_{AB} = \operatorname{KDF}\big(Z = K \,\|\, K_A \,\|\, K_B,\;\; \mathit{FixedInfo} = \text{ake\_sep} \,\|\, \text{pair\_id},\;\; L = 512\big)
+\mathit{KC\_Key} \,\|\, k_{AB} = \operatorname{KDF}\big(Z = K \,\|\, K_A \,\|\, K_B,\;\; \mathit{FixedInfo} = \text{ake\_sep} \,\|\, \text{transcript},\;\; L = 512\big)
 ```
 
 `ake_sep` is the string `libproximity/v1/AKE/P384-MLKEM1024/SHA3-256`. It deliberately differs from `domain_sep`, so the two derivations never have the same input.
+
+`transcript` is `SHA3-256(pair_sep ‖ IdentityKey_A ‖ IdentityKey_B ‖ InitMsg ‖ RespMsg')` and has 32 bytes. `pair_sep` is the string `libproximity/v1/pair`, and `RespMsg'` is the `RespMsg` without its HMAC field. All inputs have fixed lengths. The pair key therefore depends on both identity keys and on both messages. The `pair_id` is the identifier of the pair. It consists of the first 16 bytes of `transcript`. A contributes a fresh ephemeral key and a fresh ciphertext, B two fresh ciphertexts, so neither side sets the value alone. The exchange returns the `pair_id` together with the pair key. This derivation is the project's own definition.
 
 The first 32 bytes are the confirmation key `KC_Key`, the second 32 bytes the pair key `k_AB`. SP 800-227 specifies this order in section 4.4.2. `KC_Key` serves only the confirmation and is deleted afterwards, as the standard requires.
 
@@ -396,11 +398,11 @@ SecretBundle::export(&self) -> Zeroizing<Vec<u8>>, SecretBundle::from_bytes(byte
 // pairing::ake: authenticated exchange per SP 800-227, section 5.2.5
 // applies between two parties and between client and server
 ake::start(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
-           pair_id: PairId, now_unix_s: u64) -> Result<(InitState, InitMsg), Error>      // A
+           now_unix_s: u64) -> Result<(InitState, InitMsg), Error>                       // A
 ake::respond(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
-             msg: &InitMsg, pair_id: PairId, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>  // B
-ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, ConfirmMsg), Error>        // A
-ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<PairKey, Error>                  // B
+             msg: &InitMsg, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>      // B
+ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, ConfirmMsg), Error>   // A, the pair_id comes from the exchange
+ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error>           // B
 PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 
 // pairing::pet: equality test after Narayanan et al., protocol 2, with the deviations from layer 3
@@ -422,7 +424,7 @@ release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKe
 
 The server stores `PetServerState` per pair and direction. The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
 
-`start` and `respond` first verify both signatures of the other side and then the keys per FIPS 203 and SP 800-56A. Every step can fail. B receives the pair key only when A's confirmation is correct.
+`start` and `respond` first verify both signatures of the other side and then the keys per FIPS 203 and SP 800-56A. Every step can fail. B receives the pair key and the `pair_id` only when A's confirmation is correct.
 
 Secret types (`PairKey`, `SecretBundle`) erase their memory when they go out of scope and cannot be printed or serialized, except through an explicit export function.
 
@@ -453,15 +455,16 @@ int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                      const uint8_t *own_id, size_t own_id_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                     const uint8_t pair_id[16], uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
+                     uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
 int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
                        const uint8_t *own_id, size_t own_id_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
-                       const uint8_t *init_msg, size_t init_len, const uint8_t pair_id[16], uint64_t now_unix_s,
+                       const uint8_t *init_msg, size_t init_len, uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
 int32_t lp_ake_finish(lp_ake_state *state, const uint8_t *resp_msg, size_t resp_len,
-                      uint8_t key_out[32], lp_buffer *confirm_msg_out);
-int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len, uint8_t key_out[32]);
+                      uint8_t key_out[32], uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
+int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len,
+                       uint8_t key_out[32], uint8_t pair_id_out[16]);
 void    lp_ake_state_free(lp_ake_state *state);
 
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
