@@ -138,8 +138,8 @@ sequenceDiagram
     participant A as Party A (asks), knows the chain key c_n
     participant S as Server, knows kB, not c_n
     participant B as Party B, knows c_n and kB
-    Note over A,B: k1, k2 = F(c_n, …) · r = F(kB, …) · input: pair, direction, counter, grid · all values modulo p
-    B->>S: 1. mB = r·(b + k1) + k2, direction, counter, grid
+    Note over A,B: k1, k2 = F(c_n, …) · r = F(kB, …) · input: pair, direction, counter, grid, for r also the salt of B · all values modulo p
+    B->>S: 1. mB = r·(b + k1) + k2, direction, counter, grid, salt
     S->>A: 2. current counter of B
     A->>S: 3. mA = a + k1
     S->>A: 4. m = r·mA - mB, then the server deletes mB
@@ -155,17 +155,18 @@ Prerequisites:
 
 - **Keys:** A and B share the pair key `k_AB` (section Post-quantum security). It starts one key chain per direction, see Ratcheting the pair key. `c_n` is the chain key for counter value n. Each client also shares a key with the server. For B this is `k_B`. It is created by the same authenticated exchange that two parties run with each other. Only B and the server know `k_B`.
 - **Number space:** Locations are 32-bit numbers, and p is the prime 2^32 + 15, that is 4,294,967,311. Both come from the paper. Each side rejects received values that are not smaller than p.
-- **PRF:** F is HMAC-SHA-256 per FIPS 198-1. The input consists of the string `libproximity/v1/pet`, the `pair_id` (16 bytes), the direction (1 byte), the counter as a 64-bit number, and the number of the grid (1 byte). NIST SP 800-108 lists HMAC as a PRF. The paper itself uses AES as the PRF and only the counter as input.
+- **PRF:** F is HMAC-SHA-256 per FIPS 198-1. The input consists of the string `libproximity/v1/pet`, the `pair_id` (16 bytes), the direction (1 byte), the counter as a 64-bit number, and the number of the grid (1 byte). For r, the salt of B (16 bytes) follows at the end. NIST SP 800-108 lists HMAC as a PRF. The paper itself uses AES as the PRF and only the counter as input.
 - **Direction:** The byte is `0x00` when the responding side is the one that started the key exchange, otherwise `0x01`. Each direction has its own key chain and its own counter.
-- **Counter:** Each run consumes its own counter value. The three grids therefore need three runs with three counter values. The server remembers the highest counter per pair and direction and rejects every value that is not larger.
+- **Salt:** A device draws 16 random bytes for each of its chains when it creates them, and keeps them with the chain. B sends its salt with every `m_B`. The server keeps it with the `m_B` and uses it for r. The salt is not secret, and A does not need it.
+- **Counter:** Each run consumes its own counter value. The three grids therefore need three runs with three counter values. A device creates one message per counter value, and the library refuses a second one. The server remembers the highest counter per pair and direction and rejects every value that is not larger.
 - **Numbers from F:** The 32 bytes of F are split into two 128-bit numbers X1 and X2. `k1 = X1 mod p` and `k2 = X2 mod p`. For r, `r = (X1 mod (p - 1)) + 1`. This is how FIPS 186-5, Appendix A.4.1 prescribes it for values from 1 to n - 1. The 128 bits exceed the length of p by more than 64 bits, as the appendix requires. So r is never 0.
 
 Flow, numbered as in the figure:
 
-1. B increments the counter to n and advances the chain to `c_n`. B computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and sends `m_B = r·(b + k1) + k2` with direction, counter and grid number to the server. The server rejects the message if the counter is not larger than the last one.
+1. B increments the counter to n and advances the chain to `c_n`. B computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and sends `m_B = r·(b + k1) + k2` with direction, counter, grid number and its salt to the server. The server rejects the message if the counter is not larger than the last one.
 2. A fetches the current counter from the server and aborts if A has already used it.
 3. A advances its chain to `c_n`, computes k1 and k2, and sends `m_A = a + k1`.
-4. The server computes r, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer.
+4. The server computes r with the salt that came with `m_B`, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer.
 5. A checks whether `m + k2 = 0` holds. If so, both are in the same cell, otherwise not.
 
 The paper shows the following properties for this protocol:
@@ -183,10 +184,11 @@ The protocol needs no public-key cryptography. It needs only the PRF and arithme
 
 The paper proves security for a single pair in which no two parties collude. It derives r from the counter alone, keeps one counter per pair, and lets only A check whether a counter is fresh. In a system with many pairs that is not enough:
 
-- **Same r in two pairs:** Two peers of B with the same counter value obtain `r·(a - b)` and `r·(c - b)` with the same r. From these follow r and b. That is why the `pair_id` enters the PRF.
+- **Same r in two pairs:** Two peers of B with the same counter value obtain `r·(a - b)` and `r·(c - b)` with the same r. From these follow r and b. That is why r depends on more than the counter. The `pair_id` enters the PRF. If the application chose the `pair_id`, two colluding peers could ask for the same one, so the key exchange derives it from both identity keys and both messages of the exchange (section Authenticated key exchange). A `pair_id` of 128 bits would still leave a gap: a device starts two exchanges, and the two responders search for answers that give the same `pair_id` in both. That takes about 2^64 attempts. That is why a salt also enters r. B draws it itself for every chain, and no peer can influence it. Two pairs of B therefore get different r, even if they carry the same `pair_id`. Two chains of one device have the same salt only by chance, with a probability of 2^-128 for each two chains.
 - **Two answers to one `m_B`:** A peer that sends two different `m_A` against the same `m_B` solves the same equations. That is why the server deletes `m_B` after one answer.
 - **Both directions with the same counter:** The server would see `a + k1` and `b + k1` and therefore `a - b`. That is why the direction and a separate chain enter the PRF.
-- **Old counter after a restore:** A device that starts from a backup with an old counter would use k1 and k2 again. That is why the server rejects counters that do not increase. The device must then run a new key exchange.
+- **Two messages with one counter:** A device that masks two cells with the same k1 and k2 shows the server how far it moved. `m_A - m_A'` is `a - a'`. From two `m_B` the server, which knows r, obtains `b - b'`. The server has seen both messages by then, so its counter check comes too late for this. That is why a chain gives one message per counter value. The chain key records that its counter is used, also in its exported form, and a second call fails with `StaleCounter`. After a network error the device sends the stored message again. The application stores the exported chain before it sends the message.
+- **Old counter after a restore:** The library cannot see that a chain was copied. A device that starts from a backup with an old counter would use k1 and k2 again, and so would a second device with a copy of the chain. That is why the server rejects counters that do not increase. Such a device must not continue the old chain and runs a new key exchange.
 
 These rules are the project's own definitions. The proof in the paper does not cover them.
 
@@ -286,7 +288,7 @@ HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`
 FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. For this, libproximity runs its own HMAC\_DRBG with SHA-256 per NIST SP 800-90A, section 10.1.2. SP 800-57 Part 1 assigns SHA-256 a security strength of 256 bits for random number generators.
 
 - **Start:** 256 bits of entropy and a nonce with 128 bits of entropy, as SP 800-90A requires for this security strength. Both come from the operating system.
-- **Refresh:** Before every output, the library requests prediction resistance (SP 800-90A, section 9.3.3). The generator then fetches a fresh 256 bits from the operating system and performs a reseed before it returns values. This applies to key generation, encapsulation and ML-DSA signatures.
+- **Refresh:** Before every output, the library requests prediction resistance (SP 800-90A, section 9.3.3). The generator then fetches a fresh 256 bits from the operating system and performs a reseed before it returns values. This applies to key generation, encapsulation, ML-DSA signatures and the salts of the equality test.
 - **Copies of the state:** After a fork or a restored VM snapshot, the internal state exists twice. The reseed before every output makes both copies return different values, as long as the operating system delivers different entropy. In addition, the library detects a fork by the process ID and sets up the generator anew. This detection is the project's own definition. ECDSA signs deterministically and needs no random value.
 - **State:** The internal state never leaves the library and is deleted on exit.
 
@@ -309,7 +311,7 @@ The signature binds the static KEM key to an identity key, also against an attac
 
 ### Existing channel as an alternative
 
-If the application already has an end-to-end encrypted channel, a device can send `k_AB` over it as 32 random bytes. The key is then as well protected as that channel. For the Signal protocol with PQXDH, the specification (revision 3) says this means: protection against "harvest now, decrypt later", but no quantum-safe authentication and no protection against active attackers with a quantum computer.
+If the application already has an end-to-end encrypted channel, a device can send `k_AB` over it as 32 random bytes. The key is then as well protected as that channel. No exchange derives the `pair_id` in this case. The sending device draws 16 random bytes for it and sends them along. A `pair_id` that the sender picks on purpose does not weaken the equality test, because r also depends on the salt of the responding device (see Same r in two pairs). For the Signal protocol with PQXDH, the specification (revision 3) says this means: protection against "harvest now, decrypt later", but no quantum-safe authentication and no protection against active attackers with a quantum computer.
 
 ### Release signature
 
@@ -403,11 +405,11 @@ PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 
 // pairing::pet: equality test after Narayanan et al., protocol 2, with the deviations from layer 3
 pet::cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error>     // grid 0 to 2, side length from 1000 m
-pet::chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey)   // consumes k_AB, one chain per direction
-ChainKey::advance(self, to_ctr: u64) -> Result<ChainKey, Error>       // deletes the old chain key
+pet::chains(k_ab: PairKey, pair_id: PairId) -> Result<(ChainKey, ChainKey), Error>   // consumes k_AB, one chain per direction, draws a salt per chain
+ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes the old chain key, on an error the chain stays as it was
 ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
-pet::responder_msg(chain: &ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> ResponderMsg             // B
-pet::initiator_msg(chain: &ChainKey, grid: u8, own: u32) -> InitiatorMsg                              // A
+pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> Result<ResponderMsg, Error>   // B, one message per counter
+pet::initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error>                    // A, one message per counter
 pet::server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error>            // server, rejects old counters
 pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg)
     -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B
@@ -468,8 +470,8 @@ int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-int32_t lp_pet_responder_msg(const lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
-int32_t lp_pet_initiator_msg(const lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+int32_t lp_pet_responder_msg(lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);   /* one message per counter */
+int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);                            /* one message per counter */
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
 int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *state, size_t state_len,
                            const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
@@ -496,16 +498,16 @@ All numbers are big-endian. Messages with keys or signatures start with version,
 | `InitMsg` | Version `0x01` · suite · type `0x04` · ephemeral KEM key 1665 B · ciphertext `c_B` 1665 B | 3333 B |
 | `RespMsg` | Version `0x01` · suite · type `0x05` · ciphertext `c` 1665 B · ciphertext `c_A` 1665 B · HMAC-SHA-256 32 B | 3365 B |
 | `ConfirmMsg` | Version `0x01` · suite · type `0x09` · HMAC-SHA-256 32 B | 35 B |
-| `ResponderMsg` | Version `0x01` · type `0x06` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m_B` 5 B | 33 B |
+| `ResponderMsg` | Version `0x01` · type `0x06` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · salt 16 B · value `m_B` 5 B | 49 B |
 | `InitiatorMsg` | Version `0x01` · type `0x07` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m_A` 5 B | 33 B |
 | `ServerMsg` | Version `0x01` · type `0x08` · `pair_id` 16 B · direction 1 B · counter u64 · grid 1 B · value `m` 5 B | 33 B |
 | `ReleaseSignature` | Version `0x01` · suite · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
 | `LimitState` | Version `0x01` · type `0x0B` · end of lockout i64 · last position: flag 1 B, then cell and time i64 if the flag is 1 · count u16, then per own cell: cell, time i64 · count u16, then per query: target 16 B, cell, time i64 | variable |
 | `SybilState` | Version `0x01` · type `0x0C` · count u16, then per account: account 16 B, time i64 | 4 B + 24 B per account |
-| `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, value `m_B` 5 B | 29 B + 14 B per open `m_B` |
+| `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, salt 16 B, value `m_B` 5 B | 29 B + 30 B per open `m_B` |
 | `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
 | `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
-| `ChainKey` | Version `0x01` · type `0x10` · `pair_id` 16 B · direction 1 B · counter u64 · chain key 32 B | 59 B |
+| `ChainKey` | Version `0x01` · type `0x10` · `pair_id` 16 B · direction 1 B · counter u64 · flag 1 B, 1 once the counter has given its message · salt 16 B · chain key 32 B | 76 B |
 
 The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In the stored states a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64.
 
@@ -524,7 +526,7 @@ A new format version gets a new version byte and a new `domain_sep`.
 | `InvalidKey` | 5 | ML-KEM key fails the check per FIPS 203 section 7.2, curve point fails the check per SP 800-56A |
 | `RandomFailure` | 6 | The operating system delivers no entropy for the random number generator |
 | `ConfirmationFailed` | 7 | The key confirmation does not match |
-| `StaleCounter` | 8 | Counter not larger than the last one, `m_B` already evaluated, or the messages from A and B carry different counters |
+| `StaleCounter` | 8 | Counter not larger than the last one, `m_B` already evaluated, the messages from A and B carry different counters, or a second message from a chain at the same counter |
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
 | `UnsupportedSuite` | 10 | Unknown suite byte |
 | `Expired` | 11 | The signed key is not yet valid or no longer valid |
@@ -569,6 +571,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions. An independent review run recomputed them and found errors, which have been fixed. That does not replace an external audit.
 - The deviations from the paper in layer 3 and the ratchet of the pair key are the project's own definitions. A second review found the gaps they close. The proof in the paper does not cover them, and a proof of their own is missing.
 - No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
+- A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
 - The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
