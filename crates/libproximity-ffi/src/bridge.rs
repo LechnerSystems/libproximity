@@ -14,7 +14,7 @@ pub use crate::lp_limit_config as LimitConfig;
 
 /// Name of an error code as in the error model.
 pub fn error_name(code: i32) -> &'static str {
-    const NAMES: [&str; 11] = [
+    const NAMES: [&str; 12] = [
         "InvalidCoordinate",
         "InvalidConfig",
         "Malformed",
@@ -26,6 +26,7 @@ pub fn error_name(code: i32) -> &'static str {
         "SignatureInvalid",
         "UnsupportedSuite",
         "Expired",
+        "Internal",
     ];
     usize::try_from(code - 1)
         .ok()

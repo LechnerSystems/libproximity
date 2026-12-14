@@ -26,6 +26,8 @@ pub enum Error {
     UnsupportedSuite = 10,
     /// The signed key is not yet valid or no longer valid.
     Expired = 11,
+    /// A defect inside the library. The C ABI reports a panic with it.
+    Internal = 12,
 }
 
 impl Error {
@@ -49,6 +51,7 @@ impl fmt::Display for Error {
             Error::SignatureInvalid => "invalid signature",
             Error::UnsupportedSuite => "unsupported suite",
             Error::Expired => "key not valid at this time",
+            Error::Internal => "internal error",
         };
         f.write_str(text)
     }

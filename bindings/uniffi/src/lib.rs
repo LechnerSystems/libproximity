@@ -11,7 +11,7 @@ use proximity::bridge;
 
 uniffi::setup_scaffolding!();
 
-/// The error model of libproximity. The order follows the error codes 1 to 11.
+/// The error model of libproximity. The order follows the error codes 1 to 12.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error)]
 pub enum ProximityError {
     InvalidCoordinate,
@@ -25,6 +25,7 @@ pub enum ProximityError {
     SignatureInvalid,
     UnsupportedSuite,
     Expired,
+    Internal,
 }
 
 impl std::fmt::Display for ProximityError {
@@ -38,7 +39,7 @@ impl std::error::Error for ProximityError {}
 impl From<i32> for ProximityError {
     fn from(code: i32) -> Self {
         use ProximityError::*;
-        const ALL: [ProximityError; 11] = [
+        const ALL: [ProximityError; 12] = [
             InvalidCoordinate,
             InvalidConfig,
             Malformed,
@@ -50,6 +51,7 @@ impl From<i32> for ProximityError {
             SignatureInvalid,
             UnsupportedSuite,
             Expired,
+            Internal,
         ];
         // The C ABI returns no other codes. `Malformed` is the answer to anything unreadable.
         ALL.get((code - 1) as usize).copied().unwrap_or(Malformed)
@@ -454,6 +456,7 @@ mod tests {
     fn error_codes_map_in_order() {
         assert_eq!(ProximityError::from(1), ProximityError::InvalidCoordinate);
         assert_eq!(ProximityError::from(11), ProximityError::Expired);
+        assert_eq!(ProximityError::from(12), ProximityError::Internal);
         assert_eq!(
             grid_snap(91.0, 0.0, 10_000),
             Err(ProximityError::InvalidCoordinate)

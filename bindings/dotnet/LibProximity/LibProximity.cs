@@ -19,6 +19,7 @@ public enum ErrorCode
     SignatureInvalid = 9,
     UnsupportedSuite = 10,
     Expired = 11,
+    Internal = 12,
 }
 
 /// <summary>A call into libproximity failed.</summary>

@@ -5,6 +5,7 @@
  *   1 InvalidCoordinate   2 InvalidConfig        3 Malformed      4 UnsupportedVersion
  *   5 InvalidKey          6 RandomFailure        7 ConfirmationFailed
  *   8 StaleCounter        9 SignatureInvalid    10 UnsupportedSuite    11 Expired
+ *  12 Internal
  * A null pointer, a text that is not UTF-8 and a handle that was already used give Malformed (3).
  * On an error no output is written.
  *
