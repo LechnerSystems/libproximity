@@ -9,6 +9,10 @@
  * A null pointer, a text that is not UTF-8 and a handle that was already used give Malformed (3).
  * On an error no output is written.
  *
+ * Secret keys stay inside the library. A function that creates one returns an lp_secret handle, and a
+ * function that needs one takes the handle. A handle of the wrong kind gives InvalidKey (5). The bytes
+ * of a secret leave the library only through lp_secret_export.
+ *
  * A panic inside the library gives Internal (12) where the target can unwind. Free the handles that
  * such a call used: their content may be half updated.
  *
@@ -33,6 +37,14 @@ extern "C" {
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 typedef struct lp_ake_state lp_ake_state;   /* opaque, contains secret values */
 typedef struct lp_chain lp_chain;           /* opaque, chain key of one direction */
+typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of the kinds below, erased when freed */
+
+#define LP_SECRET_IDENTITY 1   /* the secret of an identity key */
+#define LP_SECRET_KEM      2   /* the secret of a KEM key pair */
+#define LP_SECRET_KEY      3   /* a pair key or a server key, 32 bytes */
+
+#define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
+#define LP_PURPOSE_SERVER  2   /* a client and the server agree on the server key of the equality test */
 
 /* grid and bands */
 
@@ -65,51 +77,72 @@ int32_t lp_limits_check_query(const lp_limit_config *config, const uint8_t *stat
 int32_t lp_limits_check_sybil(const lp_limit_config *config, const uint8_t *state, size_t state_len,
                               const uint8_t account[16], int64_t at_unix_s, bool *signal_out, lp_buffer *state_out);
 
+/* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
+   other value gives InvalidConfig (2). A pair key or server key from another channel is loaded as 32 bytes
+   with LP_SECRET_KEY. */
+
+int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
+int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
+void    lp_secret_free(lp_secret *secret);
+
 /* identity and KEM keys */
 
-int32_t lp_identity_generate(lp_buffer *public_out, lp_buffer *secret_out);
-int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len, const uint8_t *bundle, size_t bundle_len,
+int32_t lp_identity_generate(lp_buffer *public_out, lp_secret **secret_out);
+int32_t lp_identity_sign_bundle(const lp_secret *id_secret, const uint8_t *bundle, size_t bundle_len,
                                 uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
 /* SHA-384 of the identity key. Two people compare it over a channel the server does not control. */
 int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
 
-int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
+int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
 
-/* authenticated key exchange. lp_ake_finish and lp_ake_confirm use up the state, which must still be freed.
-   They return the pair key and the identifier of the pair, which lp_pet_chains takes. */
+/* authenticated key exchange. purpose is one of the LP_PURPOSE_ values, any other value gives InvalidConfig (2).
+   Both sides must name the same purpose, or the exchange fails with ConfirmationFailed (7).
 
-int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+   lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY and the
+   identifier of the pair. lp_pet_chains takes both. A state of the other role and a message of the wrong
+   length or type give Malformed (3) and leave the state as it was. Any other message uses up the state, which
+   must still be freed: after ConfirmationFailed (7) the exchange starts again. */
+
+int32_t lp_ake_start(uint8_t purpose, const lp_secret *own_secret, const uint8_t *own_signed, size_t own_signed_len,
                      const uint8_t *own_id, size_t own_id_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                      uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
-int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+int32_t lp_ake_respond(uint8_t purpose, const lp_secret *own_secret, const uint8_t *own_signed, size_t own_signed_len,
                        const uint8_t *own_id, size_t own_id_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                        const uint8_t *init_msg, size_t init_len, uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
 int32_t lp_ake_finish(lp_ake_state *state, const uint8_t *resp_msg, size_t resp_len,
-                      uint8_t key_out[32], uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
+                      lp_secret **key_out, uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
 int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len,
-                       uint8_t key_out[32], uint8_t pair_id_out[16]);
+                       lp_secret **key_out, uint8_t pair_id_out[16]);
 void    lp_ake_state_free(lp_ake_state *state);
 
 /* private equality test */
 
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab */
-int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);   /* on an error the chain stays as it was */
+/* Takes the pair key out of k_ab: the handle is used up and must still be freed. */
+int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);
+/* A step to the current counter does nothing as long as that counter has not given its message.
+   On an error the chain stays as it was. */
+int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);   /* store the bytes like a key */
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-/* A counter gives one message: a second call at the same counter gives StaleCounter (8). */
-int32_t lp_pet_responder_msg(lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+/* B. k_srv is the server key, a secret of the kind LP_SECRET_KEY. The call moves the chain to the next counter
+   and erases the chain key of this run, so the message cannot be created again: keep it until it is sent. */
+int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+/* A. A counter gives one message: a second call at the same counter gives StaleCounter (8). The chain stays
+   at this counter until lp_pet_finish has read the answer. */
 int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
-int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *state, size_t state_len,
+int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
                            const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
-int32_t lp_pet_finish(const lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);
+/* A result moves the chain to the next counter and erases the chain key of this run. On an error the chain
+   stays as it was. */
+int32_t lp_pet_finish(lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);
 
 /* release */
 

@@ -8,6 +8,8 @@ use crate::*;
 
 /// Error code for arguments that cannot be passed on: wrong length or a NUL byte in a text.
 const MALFORMED: i32 = 3;
+/// Error code for a number that is not a whole number in the range of its parameter.
+const INVALID_CONFIG: i32 = 2;
 
 pub type Result<T> = core::result::Result<T, i32>;
 pub use crate::lp_limit_config as LimitConfig;
@@ -61,6 +63,17 @@ fn take_text(buf: lp_buffer) -> String {
 
 fn text(s: &str) -> Result<CString> {
     CString::new(s).map_err(|_| MALFORMED)
+}
+
+/// A JavaScript number as an unsigned integer of the parameter's type. JavaScript would wrap a value
+/// beyond the range and cut off a fraction without a word, so both fail here, as do a negative value and
+/// NaN.
+pub fn whole<T: TryFrom<u32>>(value: f64) -> Result<T> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        T::try_from(value as u32).map_err(|_| INVALID_CONFIG)
+    } else {
+        Err(INVALID_CONFIG)
+    }
 }
 
 fn fixed<const N: usize>(data: &[u8]) -> Result<*const u8> {
@@ -187,15 +200,53 @@ pub fn limits_check_sybil(
     Ok((signal, take(out)))
 }
 
+/// A secret key that stays inside the library: an identity secret, the secret of a KEM key pair, or a pair
+/// key or server key. Erased when dropped.
+pub struct Secret(*mut lp_secret);
+
+// Reads go through `&self` and do not change the secret. `pet_chains` empties it and needs `&mut`.
+unsafe impl Send for Secret {}
+unsafe impl Sync for Secret {}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        unsafe { lp_secret_free(self.0) }
+    }
+}
+
+pub use crate::{
+    LP_PURPOSE_PEER as PURPOSE_PEER, LP_PURPOSE_SERVER as PURPOSE_SERVER,
+    LP_SECRET_IDENTITY as SECRET_IDENTITY, LP_SECRET_KEM as SECRET_KEM,
+    LP_SECRET_KEY as SECRET_KEY,
+};
+
+impl Secret {
+    /// Loads an exported secret and overwrites `bytes` with zeros. `kind` is one of the `SECRET_` values.
+    pub fn import(kind: u8, bytes: &mut [u8]) -> Result<Secret> {
+        let mut secret = null_mut();
+        let code = unsafe { lp_secret_import(kind, bytes.as_ptr(), bytes.len(), &mut secret) };
+        bytes.zeroize();
+        check(code)?;
+        Ok(Secret(secret))
+    }
+
+    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        let mut out = empty();
+        check(unsafe { lp_secret_export(self.0, &mut out) })?;
+        Ok(take(out))
+    }
+}
+
 /// Returns the public identity key and the secret.
-pub fn identity_generate() -> Result<(Vec<u8>, Vec<u8>)> {
-    let (mut public, mut secret) = (empty(), empty());
+pub fn identity_generate() -> Result<(Vec<u8>, Secret)> {
+    let (mut public, mut secret) = (empty(), null_mut());
     check(unsafe { lp_identity_generate(&mut public, &mut secret) })?;
-    Ok((take(public), take(secret)))
+    Ok((take(public), Secret(secret)))
 }
 
 pub fn identity_sign_bundle(
-    id_secret: &[u8],
+    id_secret: &Secret,
     bundle: &[u8],
     not_before_unix_s: u64,
     not_after_unix_s: u64,
@@ -203,8 +254,7 @@ pub fn identity_sign_bundle(
     let mut out = empty();
     check(unsafe {
         lp_identity_sign_bundle(
-            id_secret.as_ptr(),
-            id_secret.len(),
+            id_secret.0,
             bundle.as_ptr(),
             bundle.len(),
             not_before_unix_s,
@@ -241,10 +291,10 @@ pub fn identity_fingerprint(id_public: &[u8]) -> Result<[u8; 48]> {
 }
 
 /// Returns the public bundle and the secret.
-pub fn kem_keypair() -> Result<(Vec<u8>, Vec<u8>)> {
-    let (mut public, mut secret) = (empty(), empty());
+pub fn kem_keypair() -> Result<(Vec<u8>, Secret)> {
+    let (mut public, mut secret) = (empty(), null_mut());
     check(unsafe { lp_kem_keypair(&mut public, &mut secret) })?;
-    Ok((take(public), take(secret)))
+    Ok((take(public), Secret(secret)))
 }
 
 /// State of a running key exchange.
@@ -259,9 +309,11 @@ impl Drop for AkeState {
     }
 }
 
-/// The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.
+/// The purpose of the exchange (`PURPOSE_PEER` or `PURPOSE_SERVER`), the own KEM secret, signed bundle and
+/// identity key, then the identity key and signed bundle of the peer.
 pub struct AkeParties<'a> {
-    pub own_secret: &'a [u8],
+    pub purpose: u8,
+    pub own_secret: &'a Secret,
     pub own_signed: &'a [u8],
     pub own_id: &'a [u8],
     pub peer_id: &'a [u8],
@@ -273,8 +325,8 @@ pub fn ake_start(p: &AkeParties, now_unix_s: u64) -> Result<(AkeState, Vec<u8>)>
     let (mut state, mut msg) = (null_mut(), empty());
     check(unsafe {
         lp_ake_start(
-            p.own_secret.as_ptr(),
-            p.own_secret.len(),
+            p.purpose,
+            p.own_secret.0,
             p.own_signed.as_ptr(),
             p.own_signed.len(),
             p.own_id.as_ptr(),
@@ -300,8 +352,8 @@ pub fn ake_respond(
     let (mut state, mut msg) = (null_mut(), empty());
     check(unsafe {
         lp_ake_respond(
-            p.own_secret.as_ptr(),
-            p.own_secret.len(),
+            p.purpose,
+            p.own_secret.0,
             p.own_signed.as_ptr(),
             p.own_signed.len(),
             p.own_id.as_ptr(),
@@ -321,36 +373,36 @@ pub fn ake_respond(
 }
 
 impl AkeState {
-    /// A, step 4: returns the pair key, the identifier of the pair and the confirmation message.
-    /// The state is used up.
-    pub fn finish(&mut self, resp_msg: &[u8]) -> Result<([u8; 32], [u8; 16], Vec<u8>)> {
-        let (mut key, mut pair_id, mut confirm) = ([0; 32], [0; 16], empty());
+    /// A, step 4: returns the agreed key, the identifier of the pair and the confirmation message.
+    /// A message that fits the state uses the state up, also when its confirmation is wrong.
+    pub fn finish(&mut self, resp_msg: &[u8]) -> Result<(Secret, [u8; 16], Vec<u8>)> {
+        let (mut key, mut pair_id, mut confirm) = (null_mut(), [0; 16], empty());
         check(unsafe {
             lp_ake_finish(
                 self.0,
                 resp_msg.as_ptr(),
                 resp_msg.len(),
-                key.as_mut_ptr(),
+                &mut key,
                 pair_id.as_mut_ptr(),
                 &mut confirm,
             )
         })?;
-        Ok((key, pair_id, take(confirm)))
+        Ok((Secret(key), pair_id, take(confirm)))
     }
 
-    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
-    pub fn confirm(&mut self, confirm_msg: &[u8]) -> Result<([u8; 32], [u8; 16])> {
-        let (mut key, mut pair_id) = ([0; 32], [0; 16]);
+    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
+    pub fn confirm(&mut self, confirm_msg: &[u8]) -> Result<(Secret, [u8; 16])> {
+        let (mut key, mut pair_id) = (null_mut(), [0; 16]);
         check(unsafe {
             lp_ake_confirm(
                 self.0,
                 confirm_msg.as_ptr(),
                 confirm_msg.len(),
-                key.as_mut_ptr(),
+                &mut key,
                 pair_id.as_mut_ptr(),
             )
         })?;
-        Ok((key, pair_id))
+        Ok((Secret(key), pair_id))
     }
 }
 
@@ -363,7 +415,7 @@ pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
 /// Chain key of one direction.
 pub struct Chain(*mut lp_chain);
 
-// As for `AkeState`: changes need `&mut self`, reads do not change the chain. A message changes it.
+// As for `AkeState`: changes need `&mut self`, reads do not change the chain. A message or a result changes it.
 unsafe impl Send for Chain {}
 unsafe impl Sync for Chain {}
 
@@ -373,19 +425,11 @@ impl Drop for Chain {
     }
 }
 
-/// Starts one chain per direction and overwrites `k_ab` with zeros. `pair_id` has 16 bytes and comes from
-/// the key exchange.
-pub fn pet_chains(k_ab: &mut [u8], pair_id: &[u8]) -> Result<(Chain, Chain)> {
-    fixed::<32>(k_ab)?;
+/// Starts one chain per direction and takes the pair key out of `k_ab`, which is used up. `pair_id` has
+/// 16 bytes and comes from the key exchange.
+pub fn pet_chains(k_ab: &mut Secret, pair_id: &[u8]) -> Result<(Chain, Chain)> {
     let (mut dir0, mut dir1) = (null_mut(), null_mut());
-    check(unsafe {
-        lp_pet_chains(
-            k_ab.as_mut_ptr(),
-            fixed::<16>(pair_id)?,
-            &mut dir0,
-            &mut dir1,
-        )
-    })?;
+    check(unsafe { lp_pet_chains(k_ab.0, fixed::<16>(pair_id)?, &mut dir0, &mut dir1) })?;
     Ok((Chain(dir0), Chain(dir1)))
 }
 
@@ -406,22 +450,23 @@ impl Chain {
         check(unsafe { lp_pet_chain_advance(self.0, to_ctr) })
     }
 
-    /// B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter fails with 8.
-    pub fn responder_msg(&mut self, k_srv: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
+    /// B. `k_srv` is the server key. The call moves the chain to the next counter, so the message cannot be
+    /// created again.
+    pub fn responder_msg(&mut self, k_srv: &Secret, grid: u8, cell: u32) -> Result<Vec<u8>> {
         let mut out = empty();
-        check(unsafe { lp_pet_responder_msg(self.0, fixed::<32>(k_srv)?, grid, cell, &mut out) })?;
+        check(unsafe { lp_pet_responder_msg(self.0, k_srv.0, grid, cell, &mut out) })?;
         Ok(take(out))
     }
 
-    /// A. A counter gives one message, as in `responder_msg`.
+    /// A. A counter gives one message: a second call at the same counter fails with 8.
     pub fn initiator_msg(&mut self, grid: u8, cell: u32) -> Result<Vec<u8>> {
         let mut out = empty();
         check(unsafe { lp_pet_initiator_msg(self.0, grid, cell, &mut out) })?;
         Ok(take(out))
     }
 
-    /// A: true when both sides are in the same cell of this grid.
-    pub fn finish(&self, grid: u8, server_msg: &[u8]) -> Result<bool> {
+    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next counter.
+    pub fn finish(&mut self, grid: u8, server_msg: &[u8]) -> Result<bool> {
         let mut equal = false;
         check(unsafe {
             lp_pet_finish(
@@ -451,12 +496,12 @@ pub fn pet_server_store(state: &[u8], b_msg: &[u8]) -> Result<Vec<u8>> {
     Ok(take(out))
 }
 
-/// Server: returns the answer for A and the new state. `k_srv` has 32 bytes.
-pub fn pet_server_eval(k_srv: &[u8], state: &[u8], a_msg: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+/// Server: returns the answer for A and the new state. `k_srv` is the server key of B.
+pub fn pet_server_eval(k_srv: &Secret, state: &[u8], a_msg: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let (mut msg, mut out) = (empty(), empty());
     check(unsafe {
         lp_pet_server_eval(
-            fixed::<32>(k_srv)?,
+            k_srv.0,
             state.as_ptr(),
             state.len(),
             a_msg.as_ptr(),
@@ -494,6 +539,24 @@ mod tests {
         max_accounts_per_origin: 2,
         sybil_window_s: 86_400,
     };
+
+    #[test]
+    fn a_number_outside_the_range_is_refused() {
+        assert_eq!(whole::<u32>(10_000.0), Ok(10_000));
+        assert_eq!(whole::<u32>(4_294_967_295.0), Ok(u32::MAX));
+        assert_eq!(whole::<u8>(2.0), Ok(2));
+        for bad in [
+            -1.0,
+            1000.9,
+            4_294_967_296.0,
+            4_294_977_296.0,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert_eq!(whole::<u32>(bad), Err(2), "{bad}");
+        }
+        assert_eq!(whole::<u8>(256.0), Err(2));
+    }
 
     /// A defect in the library must not end the process that loaded it.
     #[test]
@@ -597,25 +660,61 @@ mod tests {
         assert_ne!(identity_fingerprint(&a_id), identity_fingerprint(&b_id));
         assert_eq!(identity_fingerprint(&a_id[1..]), Err(3));
 
-        let a = AkeParties {
-            own_secret: &a_secret,
-            own_signed: &a_signed,
-            own_id: &a_id,
-            peer_id: &b_id,
-            peer_signed: &b_signed,
+        // A secret of the wrong kind is refused, and a secret survives an export.
+        let (_, id_secret) = identity_generate().unwrap();
+        let (bundle, _) = kem_keypair().unwrap();
+        assert_eq!(
+            identity_sign_bundle(&a_secret, &bundle, now - 10, now + 10),
+            Err(5)
+        );
+        let mut exported = id_secret.export().unwrap();
+        let restored = Secret::import(SECRET_IDENTITY, &mut exported).unwrap();
+        assert!(exported.iter().all(|&b| b == 0));
+        assert!(identity_sign_bundle(&restored, &bundle, now - 10, now + 10).is_ok());
+        assert_eq!(Secret::import(4, &mut [0; 32]).err(), Some(2));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(3));
+
+        let parties = |purpose| {
+            (
+                AkeParties {
+                    purpose,
+                    own_secret: &a_secret,
+                    own_signed: &a_signed,
+                    own_id: &a_id,
+                    peer_id: &b_id,
+                    peer_signed: &b_signed,
+                },
+                AkeParties {
+                    purpose,
+                    own_secret: &b_secret,
+                    own_signed: &b_signed,
+                    own_id: &b_id,
+                    peer_id: &a_id,
+                    peer_signed: &a_signed,
+                },
+            )
         };
-        let b = AkeParties {
-            own_secret: &b_secret,
-            own_signed: &b_signed,
-            own_id: &b_id,
-            peer_id: &a_id,
-            peer_signed: &a_signed,
-        };
+        let (a, b) = parties(PURPOSE_PEER);
+        assert_eq!(ake_start(&parties(3).0, now).err(), Some(2));
+        // The two sides must name the same purpose.
+        let (mut a_state, init) = ake_start(&a, now).unwrap();
+        let (_, resp) = ake_respond(&parties(PURPOSE_SERVER).1, &init, now).unwrap();
+        assert_eq!(a_state.finish(&resp).err(), Some(7));
+
         let (mut a_state, init) = ake_start(&a, now).unwrap();
         let (mut b_state, resp) = ake_respond(&b, &init, now).unwrap();
+        // A call for the other role or a message that cannot be read leaves the state as it was.
+        assert!(a_state.confirm(&resp).is_err());
+        assert_eq!(a_state.finish(&resp[..resp.len() - 1]).err(), Some(3));
+        assert_eq!(b_state.finish(&resp).err(), Some(3));
         let (mut a_key, pair_id, confirm) = a_state.finish(&resp).unwrap();
+        assert_eq!(
+            b_state.confirm(&confirm[..confirm.len() - 1]).err(),
+            Some(3)
+        );
         let (mut b_key, b_pair_id) = b_state.confirm(&confirm).unwrap();
-        assert_eq!((a_key, pair_id), (b_key, b_pair_id));
+        assert_eq!(pair_id, b_pair_id);
+        assert_eq!(a_key.export(), b_key.export());
         assert_ne!(pair_id, [0; 16]);
         // A used state gives no second key.
         assert_eq!(a_state.finish(&resp).err(), Some(3));
@@ -623,14 +722,18 @@ mod tests {
         // A asks, B responds. Both use the chain of direction 0.
         let (mut a_chain, _) = pet_chains(&mut a_key, &pair_id).unwrap();
         let (mut b_chain, _) = pet_chains(&mut b_key, &pair_id).unwrap();
-        assert_eq!(a_key, [0; 32]);
-        let k_srv = [5u8; 32];
+        // The pair key is gone from its handle.
+        assert_eq!(a_key.export().err(), Some(3));
+        assert_eq!(pet_chains(&mut a_key, &pair_id).err(), Some(3));
+        let k_srv = Secret::import(SECRET_KEY, &mut [5u8; 32]).unwrap();
+        assert_eq!(b_chain.responder_msg(&a_secret, 0, 1).err(), Some(5));
         let here = pet_cell(0, 1000, 48.2082, 16.3738).unwrap();
         let elsewhere = pet_cell(0, 1000, 48.3, 16.5).unwrap();
         let mut state = Vec::new();
-        for (counter, a_cell, expected) in [(1, here, true), (2, elsewhere, false)] {
-            b_chain.advance(counter).unwrap();
-            a_chain.advance(counter).unwrap();
+        b_chain.advance(1).unwrap();
+        a_chain.advance(1).unwrap();
+        // Each run leaves both chains at the next counter, so no further step is needed.
+        for (a_cell, expected) in [(here, true), (elsewhere, false)] {
             state =
                 pet_server_store(&state, &b_chain.responder_msg(&k_srv, 0, here).unwrap()).unwrap();
             let (answer, next) =
@@ -639,15 +742,16 @@ mod tests {
             state = next;
             assert_eq!(a_chain.finish(0, &answer), Ok(expected));
         }
-        // A counter gives one message.
+        // A counter gives one message to A, and the chain does not go back.
+        a_chain.initiator_msg(0, here).unwrap();
         assert_eq!(a_chain.initiator_msg(0, here), Err(8));
-        assert_eq!(b_chain.responder_msg(&k_srv, 0, here), Err(8));
+        assert_eq!(a_chain.advance(3), Err(8));
         assert_eq!(a_chain.advance(2), Err(8));
         // The chain survives the failed step and an export.
         let mut restored = Chain::import(&a_chain.export().unwrap()).unwrap();
         assert_eq!(restored.initiator_msg(0, here), Err(8));
-        restored.advance(3).unwrap();
-        a_chain.advance(3).unwrap();
+        restored.advance(4).unwrap();
+        a_chain.advance(4).unwrap();
         assert_eq!(
             restored.initiator_msg(0, here),
             a_chain.initiator_msg(0, here)

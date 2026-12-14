@@ -1,10 +1,16 @@
 //! Node.js binding. Every function goes through the C ABI of `libproximity-ffi`.
 //!
-//! Keys, messages and stored states are `Buffer`s in the message format v1. Cells are MGRS references.
-//! 64-bit numbers are `bigint`. A failure throws an `Error` whose `code` is the number from the error model.
+//! Public keys, messages and stored states are `Buffer`s in the message format v1. Cells are MGRS
+//! references. Secret keys are `Secret` objects: their bytes stay in the memory of the library unless the
+//! application exports them.
+//!
+//! 64-bit numbers are `bigint`. A number that is not a whole number in the range of its parameter throws
+//! `InvalidConfig`. A failure throws an `Error` whose `code` is the number from the error model.
 
 // The parameter lists are the ones of the C ABI.
 #![allow(clippy::too_many_arguments)]
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -29,6 +35,12 @@ fn js<T>(env: &Env, result: bridge::Result<T>) -> Result<T> {
 
 const MALFORMED: i32 = 3;
 
+/// A number as an unsigned integer of the parameter's type. Node.js would wrap a value beyond the range and
+/// cut off a fraction without a word.
+fn whole<T: TryFrom<u32>>(env: &Env, value: f64) -> Result<T> {
+    js(env, bridge::whole(value))
+}
+
 fn unsigned(env: &Env, value: &BigInt) -> Result<u64> {
     match value.get_u64() {
         (_, v, true) => Ok(v),
@@ -52,26 +64,26 @@ pub struct StickyCell {
 /// Thresholds of the limits. There are no default values: every field must be larger than 0.
 #[napi(object)]
 pub struct LimitConfig {
-    pub max_speed_m_s: u32,
-    pub lockout_s: u32,
-    pub max_cells_per_hour: u32,
-    pub max_query_cells_per_target: u32,
-    pub query_window_s: u32,
-    pub max_accounts_per_origin: u32,
-    pub sybil_window_s: u32,
+    pub max_speed_m_s: f64,
+    pub lockout_s: f64,
+    pub max_cells_per_hour: f64,
+    pub max_query_cells_per_target: f64,
+    pub query_window_s: f64,
+    pub max_accounts_per_origin: f64,
+    pub sybil_window_s: f64,
 }
 
 impl LimitConfig {
-    fn raw(&self) -> bridge::LimitConfig {
-        bridge::LimitConfig {
-            max_speed_m_s: self.max_speed_m_s,
-            lockout_s: self.lockout_s,
-            max_cells_per_hour: self.max_cells_per_hour,
-            max_query_cells_per_target: self.max_query_cells_per_target,
-            query_window_s: self.query_window_s,
-            max_accounts_per_origin: self.max_accounts_per_origin,
-            sybil_window_s: self.sybil_window_s,
-        }
+    fn raw(&self, env: &Env) -> Result<bridge::LimitConfig> {
+        Ok(bridge::LimitConfig {
+            max_speed_m_s: whole(env, self.max_speed_m_s)?,
+            lockout_s: whole(env, self.lockout_s)?,
+            max_cells_per_hour: whole(env, self.max_cells_per_hour)?,
+            max_query_cells_per_target: whole(env, self.max_query_cells_per_target)?,
+            query_window_s: whole(env, self.query_window_s)?,
+            max_accounts_per_origin: whole(env, self.max_accounts_per_origin)?,
+            sybil_window_s: whole(env, self.sybil_window_s)?,
+        })
     }
 }
 
@@ -109,25 +121,96 @@ pub struct SybilResult {
     pub state: Buffer,
 }
 
-#[napi(object)]
-pub struct KeyPair {
-    pub public_key: Buffer,
-    pub secret_key: Buffer,
+/// Kind of a secret for `Secret.fromBytes`.
+#[napi]
+pub enum SecretKind {
+    /// The secret of an identity key.
+    Identity = 1,
+    /// The secret of a KEM key pair.
+    Kem = 2,
+    /// A pair key or a server key, 32 bytes.
+    Key = 3,
 }
 
-impl From<(Vec<u8>, Vec<u8>)> for KeyPair {
-    fn from((public_key, secret_key): (Vec<u8>, Vec<u8>)) -> Self {
+/// What a key exchange is for. Both sides must name the same purpose.
+#[napi]
+pub enum Purpose {
+    /// Two parties agree on a pair key.
+    Peer = 1,
+    /// A client and the server agree on the server key of the equality test.
+    Server = 2,
+}
+
+/// A secret key in the memory of the library. Objects that came from one call share one key, which is
+/// erased when the last of them is collected.
+#[napi]
+#[derive(Clone)]
+pub struct Secret(Arc<Mutex<bridge::Secret>>);
+
+impl From<bridge::Secret> for Secret {
+    fn from(secret: bridge::Secret) -> Self {
+        Secret(Arc::new(Mutex::new(secret)))
+    }
+}
+
+impl Secret {
+    /// A panic in another call must not block the secret for good.
+    fn get(&self) -> MutexGuard<'_, bridge::Secret> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[napi]
+impl Secret {
+    /// Loads an exported secret and overwrites `bytes` with zeros. `kind` is a value of `SecretKind`.
+    #[napi(factory)]
+    pub fn from_bytes(env: &Env, kind: f64, mut bytes: BufferSlice) -> Result<Secret> {
+        let kind = bridge::whole(kind);
+        // Erased also when the kind is refused.
+        let secret = bridge::Secret::import(kind.unwrap_or(0), bytes.as_mut());
+        js(env, kind)?;
+        Ok(js(env, secret)?.into())
+    }
+
+    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    #[napi]
+    pub fn export(&self, env: &Env) -> Result<Buffer> {
+        Ok(js(env, self.get().export())?.into())
+    }
+}
+
+/// A public key and its secret.
+#[napi]
+pub struct KeyPair {
+    public_key: Vec<u8>,
+    secret_key: Secret,
+}
+
+impl From<(Vec<u8>, bridge::Secret)> for KeyPair {
+    fn from((public_key, secret_key): (Vec<u8>, bridge::Secret)) -> Self {
         KeyPair {
-            public_key: public_key.into(),
+            public_key,
             secret_key: secret_key.into(),
         }
     }
 }
 
-/// The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.
+#[napi]
+impl KeyPair {
+    #[napi(getter)]
+    pub fn public_key(&self) -> Buffer {
+        self.public_key.clone().into()
+    }
+
+    #[napi(getter)]
+    pub fn secret_key(&self) -> Secret {
+        self.secret_key.clone()
+    }
+}
+
+/// The own signed bundle and identity key, then the identity key and signed bundle of the peer.
 #[napi(object)]
 pub struct AkeParties {
-    pub own_secret: Buffer,
     pub own_signed: Buffer,
     pub own_id: Buffer,
     pub peer_id: Buffer,
@@ -135,30 +218,71 @@ pub struct AkeParties {
 }
 
 impl AkeParties {
-    fn raw(&self) -> bridge::AkeParties<'_> {
-        bridge::AkeParties {
-            own_secret: &self.own_secret,
+    fn raw<'a>(
+        &'a self,
+        env: &Env,
+        purpose: f64,
+        own_secret: &'a bridge::Secret,
+    ) -> Result<bridge::AkeParties<'a>> {
+        Ok(bridge::AkeParties {
+            purpose: whole(env, purpose)?,
+            own_secret,
             own_signed: &self.own_signed,
             own_id: &self.own_id,
             peer_id: &self.peer_id,
             peer_signed: &self.peer_signed,
-        }
+        })
     }
 }
 
-#[napi(object)]
+/// What A has after the exchange.
+#[napi]
 pub struct AkeResult {
-    pub pair_key: Buffer,
-    /// Identifier of the pair, 16 bytes. `petChains` takes it.
-    pub pair_id: Buffer,
-    pub confirm_message: Buffer,
+    pair_key: Secret,
+    pair_id: Vec<u8>,
+    confirm_message: Vec<u8>,
 }
 
-#[napi(object)]
-pub struct Pair {
-    pub pair_key: Buffer,
+#[napi]
+impl AkeResult {
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    #[napi(getter)]
+    pub fn pair_key(&self) -> Secret {
+        self.pair_key.clone()
+    }
+
     /// Identifier of the pair, 16 bytes. `petChains` takes it.
-    pub pair_id: Buffer,
+    #[napi(getter)]
+    pub fn pair_id(&self) -> Buffer {
+        self.pair_id.clone().into()
+    }
+
+    #[napi(getter)]
+    pub fn confirm_message(&self) -> Buffer {
+        self.confirm_message.clone().into()
+    }
+}
+
+/// What B has after the exchange.
+#[napi]
+pub struct Pair {
+    pair_key: Secret,
+    pair_id: Vec<u8>,
+}
+
+#[napi]
+impl Pair {
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    #[napi(getter)]
+    pub fn pair_key(&self) -> Secret {
+        self.pair_key.clone()
+    }
+
+    /// Identifier of the pair, 16 bytes. `petChains` takes it.
+    #[napi(getter)]
+    pub fn pair_id(&self) -> Buffer {
+        self.pair_id.clone().into()
+    }
 }
 
 #[napi(object)]
@@ -169,38 +293,36 @@ pub struct ServerAnswer {
 
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
 #[napi]
-pub fn grid_snap(env: &Env, lat: f64, lng: f64, precision_m: Option<u32>) -> Result<String> {
-    js(
-        env,
-        bridge::grid_snap(precision_m.unwrap_or(10_000), lat, lng),
-    )
+pub fn grid_snap(env: &Env, lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {
+    let precision_m = whole(env, precision_m.unwrap_or(10_000.0))?;
+    js(env, bridge::grid_snap(precision_m, lat, lng))
 }
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
 #[napi]
 pub fn grid_snap_sticky(
     env: &Env,
-    precision_m: u32,
+    precision_m: f64,
     prev_cell_ref: String,
     lat: f64,
     lng: f64,
-    margin_m: u32,
+    margin_m: f64,
     prev_slot: BigInt,
     at_unix_s: BigInt,
-    interval_s: u32,
+    interval_s: f64,
 ) -> Result<StickyCell> {
     let (prev_slot, at_unix_s) = (unsigned(env, &prev_slot)?, unsigned(env, &at_unix_s)?);
     let (cell_ref, slot) = js(
         env,
         bridge::grid_snap_sticky(
-            precision_m,
+            whole(env, precision_m)?,
             &prev_cell_ref,
             lat,
             lng,
-            margin_m,
+            whole(env, margin_m)?,
             prev_slot,
             at_unix_s,
-            interval_s,
+            whole(env, interval_s)?,
         ),
     )?;
     Ok(StickyCell {
@@ -213,10 +335,14 @@ pub fn grid_snap_sticky(
 #[napi]
 pub fn bands_between(
     env: &Env,
-    limits_m: Vec<u32>,
+    limits_m: Vec<f64>,
     cell_ref_a: String,
     cell_ref_b: String,
 ) -> Result<u8> {
+    let limits_m = limits_m
+        .into_iter()
+        .map(|limit| whole(env, limit))
+        .collect::<Result<Vec<u32>>>()?;
     js(
         env,
         bridge::bands_between(&limits_m, &cell_ref_a, &cell_ref_b),
@@ -234,7 +360,12 @@ pub fn limits_check_move(
 ) -> Result<LimitResult> {
     Ok(js(
         env,
-        bridge::limits_check_move(&config.raw(), state, &to_cell_ref, signed(env, &at_unix_s)?),
+        bridge::limits_check_move(
+            &config.raw(env)?,
+            state,
+            &to_cell_ref,
+            signed(env, &at_unix_s)?,
+        ),
     )?
     .into())
 }
@@ -252,7 +383,7 @@ pub fn limits_check_query(
     Ok(js(
         env,
         bridge::limits_check_query(
-            &config.raw(),
+            &config.raw(env)?,
             state,
             target,
             &from_cell_ref,
@@ -273,7 +404,7 @@ pub fn limits_check_sybil(
 ) -> Result<SybilResult> {
     let (signal, state) = js(
         env,
-        bridge::limits_check_sybil(&config.raw(), state, account, signed(env, &at_unix_s)?),
+        bridge::limits_check_sybil(&config.raw(env)?, state, account, signed(env, &at_unix_s)?),
     )?;
     Ok(SybilResult {
         signal,
@@ -289,7 +420,7 @@ pub fn identity_generate(env: &Env) -> Result<KeyPair> {
 #[napi]
 pub fn identity_sign_bundle(
     env: &Env,
-    id_secret: &[u8],
+    id_secret: &Secret,
     bundle: &[u8],
     not_before_unix_s: BigInt,
     not_after_unix_s: BigInt,
@@ -300,7 +431,7 @@ pub fn identity_sign_bundle(
     );
     Ok(js(
         env,
-        bridge::identity_sign_bundle(id_secret, bundle, not_before, not_after),
+        bridge::identity_sign_bundle(&id_secret.get(), bundle, not_before, not_after),
     )?
     .into())
 }
@@ -340,27 +471,42 @@ pub struct AkeState {
 
 #[napi]
 impl AkeState {
-    /// A, step 2. Send `message` to B.
+    /// A, step 2. Send `message` to B. `purpose` is a value of `Purpose`, `ownSecret` the own KEM secret.
     #[napi(factory)]
-    pub fn start(env: &Env, parties: AkeParties, now_unix_s: BigInt) -> Result<AkeState> {
+    pub fn start(
+        env: &Env,
+        purpose: f64,
+        own_secret: &Secret,
+        parties: AkeParties,
+        now_unix_s: BigInt,
+    ) -> Result<AkeState> {
         let (state, message) = js(
             env,
-            bridge::ake_start(&parties.raw(), unsigned(env, &now_unix_s)?),
+            bridge::ake_start(
+                &parties.raw(env, purpose, &own_secret.get())?,
+                unsigned(env, &now_unix_s)?,
+            ),
         )?;
         Ok(AkeState { state, message })
     }
 
-    /// B, step 3. Send `message` to A.
+    /// B, step 3. Send `message` to A. `purpose` and `ownSecret` as in `start`.
     #[napi(factory)]
     pub fn respond(
         env: &Env,
+        purpose: f64,
+        own_secret: &Secret,
         parties: AkeParties,
         init_message: &[u8],
         now_unix_s: BigInt,
     ) -> Result<AkeState> {
         let (state, message) = js(
             env,
-            bridge::ake_respond(&parties.raw(), init_message, unsigned(env, &now_unix_s)?),
+            bridge::ake_respond(
+                &parties.raw(env, purpose, &own_secret.get())?,
+                init_message,
+                unsigned(env, &now_unix_s)?,
+            ),
         )?;
         Ok(AkeState { state, message })
     }
@@ -371,42 +517,45 @@ impl AkeState {
         self.message.clone().into()
     }
 
-    /// A, step 4. The state is used up.
+    /// A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.
     #[napi]
     pub fn finish(&mut self, env: &Env, resp_message: &[u8]) -> Result<AkeResult> {
         let (pair_key, pair_id, confirm_message) = js(env, self.state.finish(resp_message))?;
         Ok(AkeResult {
-            pair_key: pair_key.to_vec().into(),
-            pair_id: pair_id.to_vec().into(),
-            confirm_message: confirm_message.into(),
+            pair_key: pair_key.into(),
+            pair_id: pair_id.to_vec(),
+            confirm_message,
         })
     }
 
-    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
+    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     #[napi]
     pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<Pair> {
         let (pair_key, pair_id) = js(env, self.state.confirm(confirm_message))?;
         Ok(Pair {
-            pair_key: pair_key.to_vec().into(),
-            pair_id: pair_id.to_vec().into(),
+            pair_key: pair_key.into(),
+            pair_id: pair_id.to_vec(),
         })
     }
 }
 
 #[napi]
-pub fn pet_cell(env: &Env, grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
-    js(env, bridge::pet_cell(grid, side_m, lat, lng))
+pub fn pet_cell(env: &Env, grid: f64, side_m: f64, lat: f64, lng: f64) -> Result<u32> {
+    js(
+        env,
+        bridge::pet_cell(whole(env, grid)?, whole(env, side_m)?, lat, lng),
+    )
 }
 
 /// Chain key of one direction.
 #[napi]
 pub struct Chain(bridge::Chain);
 
-/// Starts the chains of direction 0 and 1 from the pair key (32 bytes), which is overwritten with zeros.
+/// Starts the chains of direction 0 and 1 and takes the pair key out of `pairKey`, which is used up.
 /// `pairId` has 16 bytes and comes from the key exchange.
 #[napi]
-pub fn pet_chains(env: &Env, mut pair_key: BufferSlice, pair_id: &[u8]) -> Result<Vec<Chain>> {
-    let (dir0, dir1) = js(env, bridge::pet_chains(pair_key.as_mut(), pair_id))?;
+pub fn pet_chains(env: &Env, pair_key: &Secret, pair_id: &[u8]) -> Result<Vec<Chain>> {
+    let (dir0, dir1) = js(env, bridge::pet_chains(&mut pair_key.get(), pair_id))?;
     Ok(vec![Chain(dir0), Chain(dir1)])
 }
 
@@ -424,35 +573,40 @@ impl Chain {
         Ok(js(env, self.0.export())?.into())
     }
 
-    /// Advances the chain to a larger counter and erases the old chain key.
+    /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
+    /// does nothing as long as that counter has not given its message.
     #[napi]
     pub fn advance(&mut self, env: &Env, to_ctr: BigInt) -> Result<()> {
         js(env, self.0.advance(unsigned(env, &to_ctr)?))
     }
 
-    /// B. `serverKey` has 32 bytes. A counter gives one message: a second call at the same counter throws
-    /// `StaleCounter`.
+    /// B. The call moves the chain to the next counter and erases the chain key of this run, so the message
+    /// cannot be created again: keep it until it is sent.
     #[napi]
     pub fn responder_msg(
         &mut self,
         env: &Env,
-        server_key: &[u8],
-        grid: u8,
-        cell: u32,
+        server_key: &Secret,
+        grid: f64,
+        cell: f64,
     ) -> Result<Buffer> {
-        Ok(js(env, self.0.responder_msg(server_key, grid, cell))?.into())
+        let (grid, cell) = (whole(env, grid)?, whole(env, cell)?);
+        Ok(js(env, self.0.responder_msg(&server_key.get(), grid, cell))?.into())
     }
 
-    /// A. A counter gives one message, as in `responderMsg`.
+    /// A. A counter gives one message: a second call at the same counter throws `StaleCounter`. The chain
+    /// stays at this counter until `finish` has read the answer.
     #[napi]
-    pub fn initiator_msg(&mut self, env: &Env, grid: u8, cell: u32) -> Result<Buffer> {
+    pub fn initiator_msg(&mut self, env: &Env, grid: f64, cell: f64) -> Result<Buffer> {
+        let (grid, cell) = (whole(env, grid)?, whole(env, cell)?);
         Ok(js(env, self.0.initiator_msg(grid, cell))?.into())
     }
 
-    /// A: true when both sides are in the same cell of this grid.
+    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
+    /// counter and erases the chain key of this run.
     #[napi]
-    pub fn finish(&self, env: &Env, grid: u8, server_message: &[u8]) -> Result<bool> {
-        js(env, self.0.finish(grid, server_message))
+    pub fn finish(&mut self, env: &Env, grid: f64, server_message: &[u8]) -> Result<bool> {
+        js(env, self.0.finish(whole(env, grid)?, server_message))
     }
 }
 
@@ -466,13 +620,13 @@ pub fn pet_server_store(env: &Env, state: &[u8], responder_message: &[u8]) -> Re
 #[napi]
 pub fn pet_server_eval(
     env: &Env,
-    server_key: &[u8],
+    server_key: &Secret,
     state: &[u8],
     initiator_message: &[u8],
 ) -> Result<ServerAnswer> {
     let (message, state) = js(
         env,
-        bridge::pet_server_eval(server_key, state, initiator_message),
+        bridge::pet_server_eval(&server_key.get(), state, initiator_message),
     )?;
     Ok(ServerAnswer {
         message: message.into(),

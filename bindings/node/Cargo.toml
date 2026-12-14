@@ -13,7 +13,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 libproximity-ffi = { path = "../../crates/libproximity-ffi" }
-napi = { version = "3.17.0", features = ["napi6"] }
+# napi8: Node.js checks the type tag of a class instance before the binding casts its pointer.
+napi = { version = "3.17.0", features = ["napi8"] }
 napi-derive = "3.8.0"
 
 [build-dependencies]

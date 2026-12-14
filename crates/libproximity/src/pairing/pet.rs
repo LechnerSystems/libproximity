@@ -145,23 +145,36 @@ impl ChainKey {
         self.direction
     }
 
-    /// Advances the chain to a larger counter and erases the old chain key.
+    /// Advances the chain to a larger counter and erases the old chain keys.
     ///
-    /// Fails with `StaleCounter` if `to_ctr` is not larger than the current counter, and with `Malformed` if
-    /// it is more than 2^20 steps ahead. On an error the chain stays as it was.
+    /// A run leaves the chain at the next counter, so a step to the current counter does nothing as long as
+    /// that counter has not given its message.
+    ///
+    /// Fails with `StaleCounter` if `to_ctr` is smaller than the current counter, or equal to it once it gave
+    /// its message. Fails with `Malformed` if `to_ctr` is more than 2^20 steps ahead or the largest value of
+    /// a counter, which is not used. On an error the chain stays as it was.
     pub fn advance(&mut self, to_ctr: u64) -> Result<(), Error> {
+        if to_ctr == self.counter && !self.spent {
+            return Ok(());
+        }
         if to_ctr <= self.counter {
             return Err(Error::StaleCounter);
         }
-        if to_ctr - self.counter > MAX_STEPS {
+        if to_ctr - self.counter > MAX_STEPS || to_ctr == u64::MAX {
             return Err(Error::Malformed);
         }
-        for _ in self.counter..to_ctr {
-            self.key = hmac_sha256(&self.key[..], &[STEP_LABEL]);
+        while self.counter < to_ctr {
+            self.step();
         }
-        self.counter = to_ctr;
-        self.spent = false;
         Ok(())
+    }
+
+    /// One step: the next chain key replaces the current one, which is erased.
+    fn step(&mut self) {
+        self.key = hmac_sha256(&self.key[..], &[STEP_LABEL]);
+        // The largest counter value is never reached, see `advance` and `from_bytes`.
+        self.counter += 1;
+        self.spent = false;
     }
 
     /// Explicit export, so a device can keep its chain across restarts: version, type `0x10`, pair 16 B,
@@ -190,7 +203,8 @@ impl ChainKey {
             key: Zeroizing::new(r.array()?),
         };
         r.end()?;
-        if direction > 1 || spent > 1 {
+        // The largest counter value is not used, so a step after a run always exists.
+        if direction > 1 || spent > 1 || counter == u64::MAX {
             return Err(Error::Malformed);
         }
         Ok(chain)
@@ -352,8 +366,9 @@ pet_message!(
 /// B: masks the own cell for the run at the chain's current counter. Advance the chain first.
 /// `k_srv` is the key B shares with the server.
 ///
-/// A counter gives one message. A second call at the same counter fails with `StaleCounter`: send the first
-/// message again instead. A device that keeps the chain across restarts stores its export before it sends.
+/// A counter gives one message. The call then moves the chain to the next counter and erases the chain key
+/// of this run, so the message cannot be created again: keep it until it is sent. A device that keeps the
+/// chain across restarts stores its export before it sends.
 ///
 /// Every message gets a fresh random salt, and the salt enters r. A copy of the chain, for example from a
 /// backup, can give a second message at the same counter. The two then have different r, and the server
@@ -372,15 +387,15 @@ pub fn responder_msg(
         ..chain.header(grid)
     };
     let r = blinding(k_srv, &run, &salt);
-    Ok(ResponderMsg::new(
-        &run,
-        add(mul(r, add(u64::from(own), k1)), k2),
-    ))
+    let msg = ResponderMsg::new(&run, add(mul(r, add(u64::from(own), k1)), k2));
+    chain.step();
+    Ok(msg)
 }
 
 /// A: masks the own cell for the run at the chain's current counter. Advance the chain to B's counter first.
 ///
-/// A counter gives one message, as in [`responder_msg`]. [`finish`] still reads the answer for it.
+/// A counter gives one message: a second call at the same counter fails with `StaleCounter`. The chain
+/// stays at this counter until [`finish`] has read the answer.
 pub fn initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error> {
     chain.spend(grid)?;
     let (k1, _) = chain.masks(grid);
@@ -515,7 +530,10 @@ pub fn server_eval(
 }
 
 /// A, step 5: `true` if both parties are in the same cell of this grid.
-pub fn finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error> {
+///
+/// A result moves the chain to the next counter and erases the chain key of this run. On an error the chain
+/// stays as it was. If no answer arrives, the chain key stays until the next [`ChainKey::advance`].
+pub fn finish(chain: &mut ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error> {
     let m = m.fields();
     if !m.same_run(&chain.header(grid)) {
         return Err(Error::Malformed);
@@ -524,7 +542,9 @@ pub fn finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error> 
         return Err(Error::StaleCounter);
     }
     let (_, k2) = chain.masks(grid);
-    Ok(bool::from(add(m.value, k2).ct_eq(&0)))
+    let same = bool::from(add(m.value, k2).ct_eq(&0));
+    chain.step();
+    Ok(same)
 }
 
 /// F: HMAC-SHA-256 over label, pair, direction, counter, grid and `salt`, split into two 128-bit numbers.
@@ -627,7 +647,7 @@ mod tests {
         let ask = initiator_msg(&mut a_chain, grid, a_cell).unwrap();
         let (answer, state) = server_eval(&k_srv, &state, &ask).unwrap();
         assert!(state.pending().is_empty());
-        finish(&a_chain, grid, &answer).unwrap()
+        finish(&mut a_chain, grid, &answer).unwrap()
     }
 
     /// Two peers of B whose pairs carry the same `pair_id` must not meet the same r: from `r * (a - b)` and
@@ -722,7 +742,7 @@ mod tests {
         )
         .unwrap();
         let (answer, _) = server_eval(&k_srv, &state, &first).unwrap();
-        assert_eq!(finish(&restored, 0, &answer), Ok(true));
+        assert_eq!(finish(&mut restored, 0, &answer), Ok(true));
         let mut chain = at(chain, 2);
         assert!(responder_msg(&mut chain, &k_srv, 0, 43).is_ok());
     }
@@ -814,7 +834,7 @@ mod tests {
             let ask = initiator_msg(&mut a_chain, grid, own).unwrap();
             let (answer, next) = server_eval(&k_srv, &state, &ask).unwrap();
             state = next;
-            assert_eq!(finish(&a_chain, grid, &answer), Ok(expected));
+            assert_eq!(finish(&mut a_chain, grid, &answer), Ok(expected));
         }
         assert!(state.pending().is_empty());
     }
@@ -853,9 +873,15 @@ mod tests {
         // A checks the answer against its own run.
         let mut chain = chain_at(1);
         let answer = eval(&mut chain, 0).unwrap();
-        assert_eq!(finish(&chain, 1, &answer).unwrap_err(), Error::Malformed);
-        let chain = at(chain, 2);
-        assert_eq!(finish(&chain, 0, &answer).unwrap_err(), Error::StaleCounter);
+        assert_eq!(
+            finish(&mut chain, 1, &answer).unwrap_err(),
+            Error::Malformed
+        );
+        let mut chain = at(chain, 2);
+        assert_eq!(
+            finish(&mut chain, 0, &answer).unwrap_err(),
+            Error::StaleCounter
+        );
     }
 
     /// The same counter gives different masks per pair, direction and grid, so the equations of the
@@ -869,11 +895,13 @@ mod tests {
         assert_ne!(dir0.masks(0), dir0.masks(1));
         assert_ne!(dir0.masks(0), other.masks(0));
         let k_srv = PairKey::from_bytes([0x22; 32]);
-        // r depends on the pair and, within one pair, on the salt.
+        // r depends on the pair and, within one pair, on the salt. The salts come from the generator,
+        // as in responder_msg. Two different salts give the same r with a probability of about 2^-32.
+        let (salt, other_salt) = (*drbg::bytes().unwrap(), *drbg::bytes().unwrap());
         let r = |chain: &ChainKey, salt: &Salt| blinding(&k_srv, &chain.header(0), salt);
-        assert_ne!(r(&dir0, &[1; 16]), r(&other, &[1; 16]));
-        assert_ne!(r(&dir0, &[1; 16]), r(&dir0, &[2; 16]));
-        assert_ne!(r(&dir0, &[1; 16]), 0);
+        assert_ne!(r(&dir0, &salt), r(&other, &salt));
+        assert_ne!(r(&dir0, &salt), r(&dir0, &other_salt));
+        assert_ne!(r(&dir0, &salt), 0);
     }
 
     #[test]
@@ -889,7 +917,7 @@ mod tests {
         let mut restored = ChainKey::from_bytes(&skipped.export()).unwrap();
         assert_eq!(skipped.export().len(), ChainKey::LEN);
         assert_eq!((restored.counter(), *restored.key), (5, *skipped.key));
-        assert_eq!(restored.advance(5).unwrap_err(), Error::StaleCounter);
+        assert_eq!(restored.advance(4).unwrap_err(), Error::StaleCounter);
         assert_eq!(stepped.advance(4).unwrap_err(), Error::StaleCounter);
         assert_eq!(
             skipped.advance(5 + MAX_STEPS + 1).unwrap_err(),
@@ -901,11 +929,60 @@ mod tests {
     fn a_failed_step_keeps_the_chain() {
         let mut chain = chain_at(5);
         let before = chain.export();
-        assert_eq!(chain.advance(5), Err(Error::StaleCounter));
+        assert_eq!(chain.advance(4), Err(Error::StaleCounter));
         assert_eq!(chain.advance(5 + MAX_STEPS + 1), Err(Error::Malformed));
         assert_eq!(chain.export(), before);
         chain.advance(6).unwrap();
         assert_eq!(chain.counter(), 6);
+    }
+
+    /// Someone who gets hold of a device after a run must not find the chain key of that run on it. With that
+    /// key and the recorded `m_A`, the cell of A is `m_A - k1`.
+    #[test]
+    fn a_finished_run_leaves_no_chain_key() {
+        let (_, k_srv) = keys();
+        let next = chain_at(2).export();
+        let mut b_chain = chain_at(1);
+        let from_b = responder_msg(&mut b_chain, &k_srv, 0, 42).unwrap();
+        assert_eq!(from_b.counter(), 1);
+        assert_eq!(b_chain.export(), next);
+
+        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        let mut a_chain = chain_at(1);
+        let ask = initiator_msg(&mut a_chain, 0, 42).unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+        // An answer that does not fit keeps the chain, so the right answer can still be read.
+        let before = a_chain.export();
+        assert_eq!(
+            finish(&mut a_chain, 1, &answer).unwrap_err(),
+            Error::Malformed
+        );
+        assert_eq!(a_chain.export(), before);
+        assert_eq!(finish(&mut a_chain, 0, &answer), Ok(true));
+        assert_eq!(a_chain.export(), next);
+    }
+
+    /// After a run the chain already stands at the next counter. A step to it must not fail.
+    #[test]
+    fn a_step_to_the_current_counter_changes_nothing() {
+        let mut chain = chain_at(5);
+        let before = chain.export();
+        assert_eq!(chain.advance(5), Ok(()));
+        assert_eq!(chain.export(), before);
+        // Not once the counter gave its message.
+        initiator_msg(&mut chain, 0, 42).unwrap();
+        assert_eq!(chain.advance(5), Err(Error::StaleCounter));
+        // Counter 0 belongs to no run.
+        let (mut fresh, _) = chains(keys().0, PAIR);
+        assert_eq!(fresh.advance(0), Err(Error::StaleCounter));
+
+        // The largest counter is not used: no step could follow its run.
+        let mut last = chain.export().to_vec();
+        last[19..27].copy_from_slice(&(u64::MAX - 1).to_be_bytes());
+        let mut chain = ChainKey::from_bytes(&last).unwrap();
+        assert_eq!(chain.advance(u64::MAX), Err(Error::Malformed));
+        last[19..27].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(ChainKey::from_bytes(&last).unwrap_err(), Error::Malformed);
     }
 
     /// Known answers for format version 1, computed outside the library from the formulas in the whitepaper.
@@ -936,7 +1013,13 @@ mod tests {
              0105050505050505050505050505050505009151b0ce",
         ))
         .unwrap();
-        assert_eq!(blinding(&k_srv, &from_b.fields(), &[5; 16]), 2_321_036_703);
+        // The server takes the salt from the message, so the test does too.
+        let b_fields = from_b.fields();
+        assert_eq!(b_fields.salt, Some([5; 16]));
+        assert_eq!(
+            blinding(&k_srv, &b_fields, &b_fields.salt.unwrap()),
+            2_321_036_703
+        );
         let state = server_store(&PetServerState::default(), &from_b).unwrap();
         assert_eq!(
             state.to_bytes(),
@@ -953,7 +1036,7 @@ mod tests {
             answer.as_bytes(),
             hex("01080303030303030303030303030303030300000000000000000201007618a7e3")
         );
-        assert!(finish(&chain, 1, &answer).unwrap());
+        assert!(finish(&mut chain, 1, &answer).unwrap());
     }
 
     #[test]

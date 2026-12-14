@@ -60,11 +60,31 @@ namespace LibProximity
         [DllImport(__DllName, EntryPoint = "lp_limits_check_sybil", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_limits_check_sybil(lp_limit_config* config, byte* state, nuint state_len, byte* account, long at_unix_s, bool* signal_out, lp_buffer* state_out);
 
+        /// <summary>
+        ///  Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
+        ///  value gives `InvalidConfig` (2). A pair key or server key from another channel is loaded as 32 bytes
+        ///  with `LP_SECRET_KEY`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_secret_import", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_secret_import(byte kind, byte* secret, nuint secret_len, lp_secret** secret_out);
+
+        /// <summary>
+        ///  Exports a secret so the application can keep it across restarts. Store the bytes like a key.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_secret_export", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_secret_export(lp_secret* secret, lp_buffer* secret_out);
+
+        /// <summary>
+        ///  Erases and frees a secret.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_secret_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void lp_secret_free(lp_secret* secret);
+
         [DllImport(__DllName, EntryPoint = "lp_identity_generate", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_identity_generate(lp_buffer* public_out, lp_buffer* secret_out);
+        internal static extern int lp_identity_generate(lp_buffer* public_out, lp_secret** secret_out);
 
         [DllImport(__DllName, EntryPoint = "lp_identity_sign_bundle", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_identity_sign_bundle(byte* id_secret, nuint id_len, byte* bundle, nuint bundle_len, ulong not_before_unix_s, ulong not_after_unix_s, lp_buffer* signed_out);
+        internal static extern int lp_identity_sign_bundle(lp_secret* id_secret, byte* bundle, nuint bundle_len, ulong not_before_unix_s, ulong not_after_unix_s, lp_buffer* signed_out);
 
         [DllImport(__DllName, EntryPoint = "lp_identity_verify_bundle", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_identity_verify_bundle(byte* id_public, nuint id_len, byte* signed_bundle, nuint signed_len, ulong now_unix_s);
@@ -76,33 +96,37 @@ namespace LibProximity
         internal static extern int lp_identity_fingerprint(byte* id_public, nuint id_len, byte* fingerprint_out);
 
         [DllImport(__DllName, EntryPoint = "lp_kem_keypair", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_buffer* secret_out);
+        internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_secret** secret_out);
 
         /// <summary>
-        ///  A, step 2.
+        ///  A, step 2. `purpose` is one of the `LP_PURPOSE_` values, any other value gives `InvalidConfig` (2). Both
+        ///  sides must name the same purpose, or the exchange fails with `ConfirmationFailed` (7).
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_start", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_start(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
+        internal static extern int lp_ake_start(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
 
         /// <summary>
-        ///  B, step 3.
+        ///  B, step 3. `purpose` as in `lp_ake_start`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_respond", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_respond(byte* own_secret, nuint own_secret_len, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
+        internal static extern int lp_ake_respond(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
 
         /// <summary>
-        ///  A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
-        ///  `pair_id_out` the 16 bytes of the identifier of the pair.
+        ///  A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, `pair_id_out` the
+        ///  16 bytes of the identifier of the pair.
+        ///
+        ///  A state of the other role and a message of the wrong length or type give `Malformed` (3) and leave the
+        ///  state as it was. Any other message uses up the state, which must still be freed: after
+        ///  `ConfirmationFailed` (7) the exchange starts again.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_finish", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_finish(lp_ake_state* state, byte* resp_msg, nuint resp_len, byte* key_out, byte* pair_id_out, lp_buffer* confirm_msg_out);
+        internal static extern int lp_ake_finish(lp_ake_state* state, byte* resp_msg, nuint resp_len, lp_secret** key_out, byte* pair_id_out, lp_buffer* confirm_msg_out);
 
         /// <summary>
-        ///  B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
-        ///  `pair_id_out` the 16 bytes of the identifier of the pair.
+        ///  B, step 5. `key_out`, `pair_id_out` and the use of the state as in `lp_ake_finish`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_confirm", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_confirm(lp_ake_state* state, byte* confirm_msg, nuint confirm_len, byte* key_out, byte* pair_id_out);
+        internal static extern int lp_ake_confirm(lp_ake_state* state, byte* confirm_msg, nuint confirm_len, lp_secret** key_out, byte* pair_id_out);
 
         [DllImport(__DllName, EntryPoint = "lp_ake_state_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void lp_ake_state_free(lp_ake_state* state);
@@ -111,14 +135,15 @@ namespace LibProximity
         internal static extern int lp_pet_cell(byte grid, uint side_m, double lat, double lng, uint* cell_out);
 
         /// <summary>
-        ///  Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with
-        ///  zeros. `pair_id` has 16 bytes and comes from the key exchange.
+        ///  Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
+        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_chains(byte* k_ab, byte* pair_id, lp_chain** dir0_out, lp_chain** dir1_out);
+        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_chain** dir0_out, lp_chain** dir1_out);
 
         /// <summary>
-        ///  Advances the chain to a larger counter and erases the old chain key. On an error the chain stays as it was.
+        ///  Advances the chain to a larger counter and erases the old chain keys. A step to the current counter does
+        ///  nothing as long as that counter has not given its message. On an error the chain stays as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chain_advance", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chain_advance(lp_chain* chain, ulong to_ctr);
@@ -136,14 +161,16 @@ namespace LibProximity
         internal static extern void lp_pet_chain_free(lp_chain* chain);
 
         /// <summary>
-        ///  B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter gives
-        ///  `StaleCounter` (8). Send the first message again instead.
+        ///  B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. The call moves the chain to the
+        ///  next counter and erases the chain key of this run, so the message cannot be created again: keep it
+        ///  until it is sent.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_responder_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_responder_msg(lp_chain* chain, byte* k_srv, byte grid, uint cell, lp_buffer* msg_out);
+        internal static extern int lp_pet_responder_msg(lp_chain* chain, lp_secret* k_srv, byte grid, uint cell, lp_buffer* msg_out);
 
         /// <summary>
-        ///  A. A counter gives one message, as in `lp_pet_responder_msg`.
+        ///  A. A counter gives one message: a second call at the same counter gives `StaleCounter` (8). The chain
+        ///  stays at this counter until `lp_pet_finish` has read the answer.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_initiator_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_initiator_msg(lp_chain* chain, byte grid, uint cell, lp_buffer* msg_out);
@@ -156,13 +183,14 @@ namespace LibProximity
 
         /// <summary>
         ///  Server: answers a message from A and uses up the message from B. Save `state_out` in the same
-        ///  indivisible step. `k_srv` has 32 bytes.
+        ///  indivisible step. `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_eval", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_eval(byte* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, lp_buffer* msg_out, lp_buffer* state_out);
+        internal static extern int lp_pet_server_eval(lp_secret* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, lp_buffer* msg_out, lp_buffer* state_out);
 
         /// <summary>
-        ///  A: reads the result.
+        ///  A: reads the result. A result moves the chain to the next counter and erases the chain key of this run.
+        ///  On an error the chain stays as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_finish", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_finish(lp_chain* chain, byte grid, byte* server_msg, nuint len, bool* equal_out);
@@ -205,6 +233,14 @@ namespace LibProximity
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct lp_chain
+    {
+    }
+
+    /// <summary>
+    ///  A secret key of one of the three kinds below. Opaque, erased when freed.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe partial struct lp_secret
     {
     }
 

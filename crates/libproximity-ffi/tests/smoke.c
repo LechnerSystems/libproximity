@@ -14,13 +14,20 @@ int main(void) {
     if (lp_bands_between(limits, 4, (const char *)a.ptr, (const char *)b.ptr, &band) != 0 || band != 4) return 3;
     if (lp_grid_snap(10000, 91.0, 0.0, &a) != 1) return 4;
 
-    lp_buffer pub = {0}, sec = {0};
+    lp_buffer pub = {0}, exported = {0};
+    lp_secret *sec = NULL, *again = NULL;
     if (lp_kem_keypair(&pub, &sec) != 0 || pub.len != 1668) return 5;
+    /* A secret leaves the library only through an export, and the export can be loaded again. */
+    if (lp_secret_export(sec, &exported) != 0) return 6;
+    if (lp_secret_import(LP_SECRET_KEM, exported.ptr, exported.len, &again) != 0) return 7;
+    if (lp_secret_import(LP_SECRET_IDENTITY, exported.ptr, exported.len, &again) == 0) return 8;
 
     lp_buffer_free(a);
     lp_buffer_free(b);
     lp_buffer_free(pub);
-    lp_buffer_free(sec);
+    lp_buffer_free(exported);
+    lp_secret_free(sec);
+    lp_secret_free(again);
     puts("ok");
     return 0;
 }

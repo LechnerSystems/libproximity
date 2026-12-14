@@ -1,5 +1,6 @@
 //! Mutually authenticated key exchange per NIST SP 800-227, section 5.2.5, with key confirmation
-//! per section 4.4. The same exchange runs between two parties and between a client and the server.
+//! per section 4.4. The same exchange runs between two parties and between a client and the server. The
+//! [`Purpose`] in the transcript hash keeps the two apart.
 
 use super::identity::{IdentityKey, SignedBundle, verify_bundle};
 use super::kem::{self, SecretBundle};
@@ -46,8 +47,33 @@ message!(
     |_| Ok(())
 );
 
+/// What an exchange is for. The value enters the transcript hash, so a key agreed for one purpose never
+/// equals a key agreed for the other, and an exchange between two sides that name different purposes fails
+/// at the confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Purpose {
+    /// Two parties agree on the pair key `k_AB`.
+    Peer = 1,
+    /// A client and the server agree on the server key of the equality test.
+    Server = 2,
+}
+
+impl TryFrom<u8> for Purpose {
+    type Error = Error;
+
+    fn try_from(code: u8) -> Result<Purpose, Error> {
+        match code {
+            1 => Ok(Purpose::Peer),
+            2 => Ok(Purpose::Server),
+            _ => Err(Error::InvalidConfig),
+        }
+    }
+}
+
 /// State of A between [`start`] and [`finish`]. Contains secret values, erased when dropped.
 pub struct InitState {
+    purpose: Purpose,
     own: SecretBundle,
     ephemeral: SecretBundle,
     k_b: Zeroizing<[u8; 32]>,
@@ -65,6 +91,7 @@ pub struct RespState {
 
 /// A, step 2: verifies B's signed key, generates the ephemeral key and encapsulates to B's static key.
 pub fn start(
+    purpose: Purpose,
     own: &SecretBundle,
     own_signed: &SignedBundle,
     own_id: &IdentityKey,
@@ -79,6 +106,7 @@ pub fn start(
     let (c_b, k_b) = kem::encapsulate(peer_key.kem_key())?;
     let init_msg = InitMsg::build(&[&ek, &c_b]);
     let state = InitState {
+        purpose,
         own: own.clone(),
         ephemeral,
         k_b,
@@ -91,7 +119,10 @@ pub fn start(
 
 /// B, step 3: verifies A's signed key, encapsulates to the ephemeral key and to A's static key,
 /// decapsulates `c_B` and sends the first key confirmation.
+// Eight values, each of a type of its own.
+#[allow(clippy::too_many_arguments)]
 pub fn respond(
+    purpose: Purpose,
     own: &SecretBundle,
     own_signed: &SignedBundle,
     own_id: &IdentityKey,
@@ -110,7 +141,7 @@ pub fn respond(
 
     let body = RespMsg::build(&[&c, &c_a, &[0u8; 32]]);
     let body = &body.0[..RESP_BODY_LEN];
-    let transcript = transcript(peer_id, own_id, msg.as_bytes(), body);
+    let transcript = transcript(purpose, peer_id, own_id, msg.as_bytes(), body);
     let (kc_key, k_ab) = derive(&k, &k_a, &k_b, &transcript);
     let tag = hmac_sha256(
         &kc_key[..],
@@ -153,7 +184,7 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     let k = kem::decapsulate(&state.ephemeral, c)?;
     let k_a = kem::decapsulate(&state.own, c_a)?;
     let init = state.init_msg.as_bytes();
-    let transcript = transcript(&state.own_id, &state.peer_id, init, body);
+    let transcript = transcript(state.purpose, &state.own_id, &state.peer_id, init, body);
     let (kc_key, k_ab) = derive(&k, &k_a, &state.k_b, &transcript);
 
     let expected = hmac_sha256(
@@ -195,11 +226,13 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
     Ok((PairKey::from_bytes(*state.k_ab), state.pair_id))
 }
 
-/// Hash of the exchange: SHA3-256 over a label, the identity keys of A and B, the `InitMsg` and the
-/// `RespMsg` without its HMAC field. All inputs have fixed lengths. It enters the key derivation.
+/// Hash of the exchange: SHA3-256 over a label, the purpose as one byte, the identity keys of A and B, the
+/// `InitMsg` and the `RespMsg` without its HMAC field. All inputs have fixed lengths. It enters the key
+/// derivation.
 ///
 /// Both messages carry fresh random values of their sender, so neither side alone decides the result.
 fn transcript(
+    purpose: Purpose,
     a_id: &IdentityKey,
     b_id: &IdentityKey,
     init_msg: &[u8],
@@ -208,6 +241,7 @@ fn transcript(
     let mut hash = Sha3_256::new();
     for part in [
         PAIR_SEP,
+        &[purpose as u8],
         a_id.as_bytes(),
         b_id.as_bytes(),
         init_msg,
@@ -288,9 +322,27 @@ mod tests {
     const NOW: u64 = 1_500;
 
     fn exchange(a: &Party, b: &Party) -> (InitState, InitMsg, RespState, RespMsg) {
-        let (init_state, init) = start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, NOW).unwrap();
-        let (resp_state, resp) =
-            respond(&b.secret, &b.signed, &b.id, &a.id, &a.signed, &init, NOW).unwrap();
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.id,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (resp_state, resp) = respond(
+            Purpose::Peer,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.id,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
         (init_state, init, resp_state, resp)
     }
 
@@ -322,14 +374,24 @@ mod tests {
         let (a, b) = (party(), party());
         // B answers the same first message twice: its ciphertexts differ, and so does the pair.
         let (_, init, first, _) = exchange(&a, &b);
-        let (second, _) =
-            respond(&b.secret, &b.signed, &b.id, &a.id, &a.signed, &init, NOW).unwrap();
+        let (second, _) = respond(
+            Purpose::Peer,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.id,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
         assert_ne!(first.pair_id, second.pair_id);
 
         // It covers both identity keys with their roles and both messages.
         let (init, resp) = ([1u8; InitMsg::LEN], [2u8; RESP_BODY_LEN]);
-        let of =
-            |a_id, b_id, init: &[u8], resp: &[u8]| pair_id(&transcript(a_id, b_id, init, resp));
+        let of = |a_id, b_id, init: &[u8], resp: &[u8]| {
+            pair_id(&transcript(Purpose::Peer, a_id, b_id, init, resp))
+        };
         let id = of(&a.id, &b.id, &init, &resp);
         assert_eq!(id, of(&a.id, &b.id, &init, &resp));
         assert_ne!(id, of(&b.id, &a.id, &init, &resp));
@@ -338,17 +400,53 @@ mod tests {
         assert_ne!(id, of(&a.id, &b.id, &init, &[3u8; RESP_BODY_LEN]));
 
         // The hash of format version 1, spelled out as in the whitepaper.
-        let parts: [&[u8]; 5] = [
+        let parts: [&[u8]; 6] = [
             b"libproximity/v1/pair",
+            &[1],
             a.id.as_bytes(),
             b.id.as_bytes(),
             &init,
             &resp,
         ];
         assert_eq!(
-            transcript(&a.id, &b.id, &init, &resp),
+            transcript(Purpose::Peer, &a.id, &b.id, &init, &resp),
             <[u8; 32]>::from(Sha3_256::digest(parts.concat()))
         );
+    }
+
+    /// The exchange with the server uses the same messages as the one between two parties. Without the
+    /// purpose in the hash, a message of one exchange could be used in the other.
+    #[test]
+    fn an_exchange_for_another_purpose_fails() {
+        let (a, b) = (party(), party());
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.id,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (_, resp) = respond(
+            Purpose::Server,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.id,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            finish(init_state, &resp).unwrap_err(),
+            Error::ConfirmationFailed
+        );
+        assert_eq!(Purpose::try_from(2), Ok(Purpose::Server));
+        assert_eq!(Purpose::try_from(0), Err(Error::InvalidConfig));
+        assert_eq!(Purpose::try_from(3), Err(Error::InvalidConfig));
     }
 
     /// Known answer for format version 1, computed outside the library from the formula in the whitepaper.
@@ -408,12 +506,28 @@ mod tests {
     #[test]
     fn tampered_init_message_is_detected() {
         let (a, b) = (party(), party());
-        let (init_state, init) = start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, NOW).unwrap();
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.id,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
         let mut bytes = init.as_bytes().to_vec();
         bytes[InitMsg::LEN - 1] ^= 1; // ML-KEM part of c_B
         let tampered = InitMsg::from_bytes(&bytes).unwrap();
         let (_, resp) = respond(
-            &b.secret, &b.signed, &b.id, &a.id, &a.signed, &tampered, NOW,
+            Purpose::Peer,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.id,
+            &a.signed,
+            &tampered,
+            NOW,
         )
         .unwrap();
         assert_eq!(
@@ -426,7 +540,17 @@ mod tests {
         bytes[HEADER_LEN + 96] ^= 1;
         let invalid = InitMsg::from_bytes(&bytes).unwrap();
         assert_eq!(
-            respond(&b.secret, &b.signed, &b.id, &a.id, &a.signed, &invalid, NOW).err(),
+            respond(
+                Purpose::Peer,
+                &b.secret,
+                &b.signed,
+                &b.id,
+                &a.id,
+                &a.signed,
+                &invalid,
+                NOW
+            )
+            .err(),
             Some(Error::InvalidKey)
         );
     }
@@ -435,8 +559,18 @@ mod tests {
     fn different_identities_do_not_agree() {
         let (a, b, mallory) = (party(), party(), party());
         // B believes it talks to Mallory, A believes it talks to B. The keys of both differ.
-        let (init_state, init) = start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, NOW).unwrap();
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.id,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
         let (_, resp) = respond(
+            Purpose::Peer,
             &b.secret,
             &b.signed,
             &b.id,
@@ -460,7 +594,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            start(&a.secret, &a.signed, &a.id, &b.id, &stolen, NOW).err(),
+            start(
+                Purpose::Peer,
+                &a.secret,
+                &a.signed,
+                &a.id,
+                &b.id,
+                &stolen,
+                NOW
+            )
+            .err(),
             Some(Error::SignatureInvalid)
         );
     }
@@ -469,12 +612,30 @@ mod tests {
     fn expired_or_foreign_keys_are_rejected() {
         let (a, b) = (party(), party());
         assert_eq!(
-            start(&a.secret, &a.signed, &a.id, &b.id, &b.signed, 2_001).err(),
+            start(
+                Purpose::Peer,
+                &a.secret,
+                &a.signed,
+                &a.id,
+                &b.id,
+                &b.signed,
+                2_001
+            )
+            .err(),
             Some(Error::Expired)
         );
         // The own secret must belong to the own signed key.
         assert_eq!(
-            start(&b.secret, &a.signed, &a.id, &b.id, &b.signed, NOW).err(),
+            start(
+                Purpose::Peer,
+                &b.secret,
+                &a.signed,
+                &a.id,
+                &b.id,
+                &b.signed,
+                NOW
+            )
+            .err(),
             Some(Error::InvalidKey)
         );
     }

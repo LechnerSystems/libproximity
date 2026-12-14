@@ -3,6 +3,10 @@
 //! Every function returns 0 on success or the code of the error model. A null pointer, a text that is not
 //! UTF-8 and a handle that was already used give `Malformed` (3). On an error no output is written.
 //!
+//! Secret keys stay inside the library. A function that creates one returns an `lp_secret` handle, and a
+//! function that needs one takes the handle. A handle of the wrong kind gives `InvalidKey` (5). The bytes
+//! of a secret leave the library only through [`lp_secret_export`].
+//!
 //! A panic inside the library gives `Internal` (12) where the target can unwind. Free the handles that
 //! such a call used: their content may be half updated.
 //!
@@ -24,7 +28,9 @@ use core::ffi::{CStr, c_char};
 use core::{ptr, slice};
 
 use libproximity::pairing::PairKey;
-use libproximity::pairing::ake::{self, ConfirmMsg, InitMsg, InitState, RespMsg, RespState};
+use libproximity::pairing::ake::{
+    self, ConfirmMsg, InitMsg, InitState, Purpose, RespMsg, RespState,
+};
 use libproximity::pairing::identity::{self, IdentityKey, IdentitySecret, SignedBundle};
 use libproximity::pairing::kem::{self, PublicBundle, SecretBundle};
 use libproximity::pairing::pet::{
@@ -53,6 +59,28 @@ enum Side {
 
 /// Chain key of one direction. Opaque.
 pub struct lp_chain(Option<ChainKey>);
+
+/// A secret key of one of the three kinds below. Opaque, erased when freed.
+pub struct lp_secret(Secret);
+
+enum Secret {
+    Identity(IdentitySecret),
+    Kem(SecretBundle),
+    /// Empty once `lp_pet_chains` took the key.
+    Key(Option<PairKey>),
+}
+
+/// Kind of a secret: the secret of an identity key.
+pub const LP_SECRET_IDENTITY: u8 = 1;
+/// Kind of a secret: the secret of a KEM key pair.
+pub const LP_SECRET_KEM: u8 = 2;
+/// Kind of a secret: a pair key or a server key, 32 bytes.
+pub const LP_SECRET_KEY: u8 = 3;
+
+/// Purpose of a key exchange: two parties agree on a pair key.
+pub const LP_PURPOSE_PEER: u8 = 1;
+/// Purpose of a key exchange: a client and the server agree on the server key of the equality test.
+pub const LP_PURPOSE_SERVER: u8 = 2;
 
 /// Thresholds of the limits. There are no default values: a field with the value 0 counts as missing.
 #[repr(C)]
@@ -130,8 +158,37 @@ unsafe fn policy(config: *const lp_limit_config) -> Result<LimitPolicy, Error> {
     })
 }
 
-unsafe fn pair_key(key: *const u8) -> Result<PairKey, Error> {
-    Ok(PairKey::from_bytes(*unsafe { array(key) }?))
+/// The content of a secret handle. A null pointer is `Malformed`.
+unsafe fn secret<'a>(secret: *const lp_secret) -> Result<&'a Secret, Error> {
+    unsafe { secret.as_ref() }
+        .map(|s| &s.0)
+        .ok_or(Error::Malformed)
+}
+
+unsafe fn identity_secret<'a>(handle: *const lp_secret) -> Result<&'a IdentitySecret, Error> {
+    match unsafe { secret(handle) }? {
+        Secret::Identity(key) => Ok(key),
+        _ => Err(Error::InvalidKey),
+    }
+}
+
+unsafe fn kem_secret<'a>(handle: *const lp_secret) -> Result<&'a SecretBundle, Error> {
+    match unsafe { secret(handle) }? {
+        Secret::Kem(key) => Ok(key),
+        _ => Err(Error::InvalidKey),
+    }
+}
+
+/// A pair key or server key. A handle whose key `lp_pet_chains` took is `Malformed`.
+unsafe fn key<'a>(handle: *const lp_secret) -> Result<&'a PairKey, Error> {
+    match unsafe { secret(handle) }? {
+        Secret::Key(key) => key.as_ref().ok_or(Error::Malformed),
+        _ => Err(Error::InvalidKey),
+    }
+}
+
+fn key_handle(key: PairKey) -> *mut lp_secret {
+    handle(lp_secret(Secret::Key(Some(key))))
 }
 
 unsafe fn chain_key<'a>(chain: *const lp_chain) -> Result<&'a ChainKey, Error> {
@@ -292,26 +349,79 @@ pub unsafe extern "C" fn lp_limits_check_sybil(
     })
 }
 
+// secrets
+
+/// Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
+/// value gives `InvalidConfig` (2). A pair key or server key from another channel is loaded as 32 bytes
+/// with `LP_SECRET_KEY`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_secret_import(
+    kind: u8,
+    secret: *const u8,
+    secret_len: usize,
+    secret_out: *mut *mut lp_secret,
+) -> i32 {
+    run(|| unsafe {
+        required(&[secret_out.cast()])?;
+        let data = bytes(secret, secret_len)?;
+        let secret = match kind {
+            LP_SECRET_IDENTITY => Secret::Identity(IdentitySecret::from_bytes(data)?),
+            LP_SECRET_KEM => Secret::Kem(SecretBundle::from_bytes(data)?),
+            LP_SECRET_KEY => {
+                let key = <[u8; 32]>::try_from(data).map_err(|_| Error::Malformed)?;
+                Secret::Key(Some(PairKey::from_bytes(key)))
+            }
+            _ => return Err(Error::InvalidConfig),
+        };
+        secret_out.write(handle(lp_secret(secret)));
+        Ok(())
+    })
+}
+
+/// Exports a secret so the application can keep it across restarts. Store the bytes like a key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_secret_export(
+    secret: *const lp_secret,
+    secret_out: *mut lp_buffer,
+) -> i32 {
+    run(|| unsafe {
+        required(&[secret_out.cast()])?;
+        secret_out.write(match self::secret(secret)? {
+            Secret::Identity(key) => buffer(&key.export()),
+            Secret::Kem(key) => buffer(&key.export()),
+            Secret::Key(key) => buffer(&key.as_ref().ok_or(Error::Malformed)?.export()[..]),
+        });
+        Ok(())
+    })
+}
+
+/// Erases and frees a secret.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_secret_free(secret: *mut lp_secret) {
+    if !secret.is_null() {
+        drop(unsafe { Box::from_raw(secret) });
+    }
+}
+
 // identity and KEM keys
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_identity_generate(
     public_out: *mut lp_buffer,
-    secret_out: *mut lp_buffer,
+    secret_out: *mut *mut lp_secret,
 ) -> i32 {
     run(|| unsafe {
         required(&[public_out.cast(), secret_out.cast()])?;
         let (key, secret) = identity::generate()?;
         public_out.write(buffer(key.as_bytes()));
-        secret_out.write(buffer(&secret.export()));
+        secret_out.write(handle(lp_secret(Secret::Identity(secret))));
         Ok(())
     })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_identity_sign_bundle(
-    id_secret: *const u8,
-    id_len: usize,
+    id_secret: *const lp_secret,
     bundle: *const u8,
     bundle_len: usize,
     not_before_unix_s: u64,
@@ -320,11 +430,10 @@ pub unsafe extern "C" fn lp_identity_sign_bundle(
 ) -> i32 {
     run(|| unsafe {
         required(&[signed_out.cast()])?;
-        let secret = IdentitySecret::from_bytes(bytes(id_secret, id_len)?)?;
+        let secret = identity_secret(id_secret)?;
         let bundle = PublicBundle::from_bytes(bytes(bundle, bundle_len)?)?;
         signed_out.write(buffer(
-            identity::sign_bundle(&secret, &bundle, not_before_unix_s, not_after_unix_s)?
-                .as_bytes(),
+            identity::sign_bundle(secret, &bundle, not_before_unix_s, not_after_unix_s)?.as_bytes(),
         ));
         Ok(())
     })
@@ -367,30 +476,31 @@ pub unsafe extern "C" fn lp_identity_fingerprint(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_kem_keypair(
     public_out: *mut lp_buffer,
-    secret_out: *mut lp_buffer,
+    secret_out: *mut *mut lp_secret,
 ) -> i32 {
     run(|| unsafe {
         required(&[public_out.cast(), secret_out.cast()])?;
         let (public, secret) = kem::keypair()?;
         public_out.write(buffer(public.as_bytes()));
-        secret_out.write(buffer(&secret.export()));
+        secret_out.write(handle(lp_secret(Secret::Kem(secret))));
         Ok(())
     })
 }
 
 // authenticated key exchange
 
-struct Parties {
-    own: SecretBundle,
+struct Parties<'a> {
+    purpose: Purpose,
+    own: &'a SecretBundle,
     own_signed: SignedBundle,
     own_id: IdentityKey,
     peer_id: IdentityKey,
     peer: SignedBundle,
 }
 
-unsafe fn parties(
-    own_secret: *const u8,
-    own_secret_len: usize,
+unsafe fn parties<'a>(
+    purpose: u8,
+    own_secret: *const lp_secret,
     own_signed: *const u8,
     own_signed_len: usize,
     own_id: *const u8,
@@ -399,10 +509,11 @@ unsafe fn parties(
     peer_id_len: usize,
     peer_signed: *const u8,
     peer_signed_len: usize,
-) -> Result<Parties, Error> {
+) -> Result<Parties<'a>, Error> {
     unsafe {
         Ok(Parties {
-            own: SecretBundle::from_bytes(bytes(own_secret, own_secret_len)?)?,
+            purpose: Purpose::try_from(purpose)?,
+            own: kem_secret(own_secret)?,
             own_signed: SignedBundle::from_bytes(bytes(own_signed, own_signed_len)?)?,
             own_id: IdentityKey::from_bytes(bytes(own_id, own_id_len)?)?,
             peer_id: IdentityKey::from_bytes(bytes(peer_id, peer_id_len)?)?,
@@ -411,11 +522,12 @@ unsafe fn parties(
     }
 }
 
-/// A, step 2.
+/// A, step 2. `purpose` is one of the `LP_PURPOSE_` values, any other value gives `InvalidConfig` (2). Both
+/// sides must name the same purpose, or the exchange fails with `ConfirmationFailed` (7).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_start(
-    own_secret: *const u8,
-    own_secret_len: usize,
+    purpose: u8,
+    own_secret: *const lp_secret,
     own_signed: *const u8,
     own_signed_len: usize,
     own_id: *const u8,
@@ -431,8 +543,8 @@ pub unsafe extern "C" fn lp_ake_start(
     run(|| unsafe {
         required(&[state_out.cast(), init_msg_out.cast()])?;
         let p = parties(
+            purpose,
             own_secret,
-            own_secret_len,
             own_signed,
             own_signed_len,
             own_id,
@@ -443,7 +555,8 @@ pub unsafe extern "C" fn lp_ake_start(
             peer_signed_len,
         )?;
         let (state, msg) = ake::start(
-            &p.own,
+            p.purpose,
+            p.own,
             &p.own_signed,
             &p.own_id,
             &p.peer_id,
@@ -456,11 +569,11 @@ pub unsafe extern "C" fn lp_ake_start(
     })
 }
 
-/// B, step 3.
+/// B, step 3. `purpose` as in `lp_ake_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_respond(
-    own_secret: *const u8,
-    own_secret_len: usize,
+    purpose: u8,
+    own_secret: *const lp_secret,
     own_signed: *const u8,
     own_signed_len: usize,
     own_id: *const u8,
@@ -478,8 +591,8 @@ pub unsafe extern "C" fn lp_ake_respond(
     run(|| unsafe {
         required(&[state_out.cast(), resp_msg_out.cast()])?;
         let p = parties(
+            purpose,
             own_secret,
-            own_secret_len,
             own_signed,
             own_signed_len,
             own_id,
@@ -491,7 +604,8 @@ pub unsafe extern "C" fn lp_ake_respond(
         )?;
         let init = InitMsg::from_bytes(bytes(init_msg, init_len)?)?;
         let (state, msg) = ake::respond(
-            &p.own,
+            p.purpose,
+            p.own,
             &p.own_signed,
             &p.own_id,
             &p.peer_id,
@@ -505,51 +619,60 @@ pub unsafe extern "C" fn lp_ake_respond(
     })
 }
 
-/// A, step 4. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
-/// `pair_id_out` the 16 bytes of the identifier of the pair.
+/// A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, `pair_id_out` the
+/// 16 bytes of the identifier of the pair.
+///
+/// A state of the other role and a message of the wrong length or type give `Malformed` (3) and leave the
+/// state as it was. Any other message uses up the state, which must still be freed: after
+/// `ConfirmationFailed` (7) the exchange starts again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_finish(
     state: *mut lp_ake_state,
     resp_msg: *const u8,
     resp_len: usize,
-    key_out: *mut u8,
+    key_out: *mut *mut lp_secret,
     pair_id_out: *mut u8,
     confirm_msg_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
         required(&[key_out.cast(), pair_id_out.cast(), confirm_msg_out.cast()])?;
-        let Some(Side::Init(init)) = state.as_mut().and_then(|s| s.0.take()) else {
+        let resp = RespMsg::from_bytes(bytes(resp_msg, resp_len)?)?;
+        let state = state.as_mut().ok_or(Error::Malformed)?;
+        if !matches!(state.0, Some(Side::Init(_))) {
+            return Err(Error::Malformed);
+        }
+        let Some(Side::Init(init)) = state.0.take() else {
             return Err(Error::Malformed);
         };
-        let (key, pair_id, confirm) =
-            ake::finish(*init, &RespMsg::from_bytes(bytes(resp_msg, resp_len)?)?)?;
-        ptr::copy_nonoverlapping(key.export().as_ptr(), key_out, 32);
+        let (key, pair_id, confirm) = ake::finish(*init, &resp)?;
+        key_out.write(key_handle(key));
         ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         confirm_msg_out.write(buffer(confirm.as_bytes()));
         Ok(())
     })
 }
 
-/// B, step 5. Uses up the state, which must still be freed. `key_out` receives the 32 bytes of the pair key,
-/// `pair_id_out` the 16 bytes of the identifier of the pair.
+/// B, step 5. `key_out`, `pair_id_out` and the use of the state as in `lp_ake_finish`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_confirm(
     state: *mut lp_ake_state,
     confirm_msg: *const u8,
     confirm_len: usize,
-    key_out: *mut u8,
+    key_out: *mut *mut lp_secret,
     pair_id_out: *mut u8,
 ) -> i32 {
     run(|| unsafe {
         required(&[key_out.cast(), pair_id_out.cast()])?;
-        let Some(Side::Resp(resp)) = state.as_mut().and_then(|s| s.0.take()) else {
+        let confirm = ConfirmMsg::from_bytes(bytes(confirm_msg, confirm_len)?)?;
+        let state = state.as_mut().ok_or(Error::Malformed)?;
+        if !matches!(state.0, Some(Side::Resp(_))) {
+            return Err(Error::Malformed);
+        }
+        let Some(Side::Resp(resp)) = state.0.take() else {
             return Err(Error::Malformed);
         };
-        let (key, pair_id) = ake::confirm(
-            resp,
-            &ConfirmMsg::from_bytes(bytes(confirm_msg, confirm_len)?)?,
-        )?;
-        ptr::copy_nonoverlapping(key.export().as_ptr(), key_out, 32);
+        let (key, pair_id) = ake::confirm(resp, &confirm)?;
+        key_out.write(key_handle(key));
         ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         Ok(())
     })
@@ -579,20 +702,23 @@ pub unsafe extern "C" fn lp_pet_cell(
     })
 }
 
-/// Starts one chain per direction. Overwrites the 32 bytes of `k_ab` with
-/// zeros. `pair_id` has 16 bytes and comes from the key exchange.
+/// Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
+/// be freed. `pair_id` has 16 bytes and comes from the key exchange.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
-    k_ab: *mut u8,
+    k_ab: *mut lp_secret,
     pair_id: *const u8,
     dir0_out: *mut *mut lp_chain,
     dir1_out: *mut *mut lp_chain,
 ) -> i32 {
     run(|| unsafe {
-        required(&[k_ab.cast_const().cast(), dir0_out.cast(), dir1_out.cast()])?;
+        required(&[dir0_out.cast(), dir1_out.cast()])?;
         let pair_id = *array(pair_id)?;
-        let key = pair_key(k_ab)?;
-        slice::from_raw_parts_mut(k_ab, 32).zeroize();
+        let key = match k_ab.as_mut().map(|s| &mut s.0) {
+            Some(Secret::Key(key)) => key.take().ok_or(Error::Malformed)?,
+            Some(_) => return Err(Error::InvalidKey),
+            None => return Err(Error::Malformed),
+        };
         let (dir0, dir1) = pet::chains(key, pair_id);
         dir0_out.write(handle(lp_chain(Some(dir0))));
         dir1_out.write(handle(lp_chain(Some(dir1))));
@@ -600,7 +726,8 @@ pub unsafe extern "C" fn lp_pet_chains(
     })
 }
 
-/// Advances the chain to a larger counter and erases the old chain key. On an error the chain stays as it was.
+/// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter does
+/// nothing as long as that counter has not given its message. On an error the chain stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chain_advance(chain: *mut lp_chain, to_ctr: u64) -> i32 {
     run(|| unsafe {
@@ -645,12 +772,13 @@ pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
     }
 }
 
-/// B. `k_srv` has 32 bytes. A counter gives one message: a second call at the same counter gives
-/// `StaleCounter` (8). Send the first message again instead.
+/// B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. The call moves the chain to the
+/// next counter and erases the chain key of this run, so the message cannot be created again: keep it
+/// until it is sent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_responder_msg(
     chain: *mut lp_chain,
-    k_srv: *const u8,
+    k_srv: *const lp_secret,
     grid: u8,
     cell: u32,
     msg_out: *mut lp_buffer,
@@ -658,13 +786,14 @@ pub unsafe extern "C" fn lp_pet_responder_msg(
     run(|| unsafe {
         required(&[msg_out.cast()])?;
         msg_out.write(buffer(
-            pet::responder_msg(chain_key_mut(chain)?, &pair_key(k_srv)?, grid, cell)?.as_bytes(),
+            pet::responder_msg(chain_key_mut(chain)?, key(k_srv)?, grid, cell)?.as_bytes(),
         ));
         Ok(())
     })
 }
 
-/// A. A counter gives one message, as in `lp_pet_responder_msg`.
+/// A. A counter gives one message: a second call at the same counter gives `StaleCounter` (8). The chain
+/// stays at this counter until `lp_pet_finish` has read the answer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_initiator_msg(
     chain: *mut lp_chain,
@@ -702,10 +831,10 @@ pub unsafe extern "C" fn lp_pet_server_store(
 }
 
 /// Server: answers a message from A and uses up the message from B. Save `state_out` in the same
-/// indivisible step. `k_srv` has 32 bytes.
+/// indivisible step. `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
-    k_srv: *const u8,
+    k_srv: *const lp_secret,
     state: *const u8,
     state_len: usize,
     a_msg: *const u8,
@@ -717,7 +846,7 @@ pub unsafe extern "C" fn lp_pet_server_eval(
         required(&[msg_out.cast(), state_out.cast()])?;
         let state = PetServerState::from_bytes(bytes(state, state_len)?)?;
         let (msg, next) = pet::server_eval(
-            &pair_key(k_srv)?,
+            key(k_srv)?,
             &state,
             &InitiatorMsg::from_bytes(bytes(a_msg, a_len)?)?,
         )?;
@@ -727,10 +856,11 @@ pub unsafe extern "C" fn lp_pet_server_eval(
     })
 }
 
-/// A: reads the result.
+/// A: reads the result. A result moves the chain to the next counter and erases the chain key of this run.
+/// On an error the chain stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_finish(
-    chain: *const lp_chain,
+    chain: *mut lp_chain,
     grid: u8,
     server_msg: *const u8,
     len: usize,
@@ -739,7 +869,7 @@ pub unsafe extern "C" fn lp_pet_finish(
     run(|| unsafe {
         required(&[equal_out.cast()])?;
         equal_out.write(pet::finish(
-            chain_key(chain)?,
+            chain_key_mut(chain)?,
             grid,
             &ServerMsg::from_bytes(bytes(server_msg, len)?)?,
         )?);

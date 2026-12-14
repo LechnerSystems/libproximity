@@ -33,6 +33,8 @@ Expect(Code(() => Grid.Mgrs(500)) == ErrorCode.InvalidConfig, "grid size");
 Expect(Code(() => grid.Snap(91, 0)) == ErrorCode.InvalidCoordinate, "latitude");
 Expect(Code(() => new Bands().Between(a, b)) == ErrorCode.InvalidConfig, "no limits");
 Expect(Code(() => new Bands(25000, 10000).Between(a, b)) == ErrorCode.InvalidConfig, "descending limits");
+// A reference with a NUL byte is refused. The C string would end there and name another cell.
+Expect(Code(() => bands.Between(new Cell("33UXP04\0junk"), b)) == ErrorCode.Malformed, "NUL in a reference");
 Expect(Grid.Mgrs(10000).SnapSticky(a, 0, 48.2082, 16.3738, 200, 1_700_000_000, 600) == (a, 1_700_000_000UL / 600), "sticky cell");
 
 // Layer 2
@@ -47,50 +49,77 @@ Expect(!Limits.CheckSybil(config, [], new byte[16], 1_700_000_000).Signal, "sybi
 
 // Layer 3
 const ulong now = 1_700_000_000;
-static (byte[] Id, byte[] Secret, byte[] Signed) Side()
+static (byte[] Id, Secret Secret, byte[] Signed) Side()
 {
     var identity = Identity.Generate();
     var kem = Kem.Keypair();
-    return (identity.PublicKey, kem.SecretKey, Identity.SignBundle(identity.SecretKey, kem.PublicKey, now - 10, now + 10));
+    using var identitySecret = identity.SecretKey;
+    return (identity.PublicKey, kem.SecretKey, Identity.SignBundle(identitySecret, kem.PublicKey, now - 10, now + 10));
 }
 var (alice, bob) = (Side(), Side());
+using var aliceSecret = alice.Secret;
+using var bobSecret = bob.Secret;
 Identity.VerifyBundle(alice.Id, alice.Signed, now);
 Expect(Code(() => Identity.VerifyBundle(alice.Id, alice.Signed, now + 11)) == ErrorCode.Expired, "expired bundle");
 Expect(Code(() => Identity.VerifyBundle(bob.Id, alice.Signed, now)) == ErrorCode.SignatureInvalid, "wrong identity");
 Expect(Identity.Fingerprint(alice.Id).Length == 48 && !Identity.Fingerprint(alice.Id).AsSpan().SequenceEqual(Identity.Fingerprint(bob.Id)), "fingerprint");
 
-using var aliceState = AkeState.Start(new AkeParties(alice.Secret, alice.Signed, alice.Id, bob.Id, bob.Signed), now);
-using var bobState = AkeState.Respond(new AkeParties(bob.Secret, bob.Signed, bob.Id, alice.Id, alice.Signed), aliceState.Message, now);
+// A secret is an object. Its bytes leave the library only through an export.
+var exported = aliceSecret.Export();
+using var reloaded = Secret.FromBytes(SecretKind.Kem, exported);
+Expect(exported.All(value => value == 0), "imported bytes erased");
+Expect(Code(() => Secret.FromBytes((SecretKind)257, new byte[32])) == ErrorCode.InvalidConfig, "secret kind");
+Expect(Code(() => Identity.SignBundle(reloaded, alice.Signed, now - 10, now + 10)) == ErrorCode.InvalidKey, "wrong kind of secret");
+
+AkeParties Parties(Purpose purpose, Secret secret, (byte[] Id, Secret Secret, byte[] Signed) own, (byte[] Id, Secret Secret, byte[] Signed) peer) =>
+    new(purpose, secret, own.Signed, own.Id, peer.Id, peer.Signed);
+Expect(Code(() => AkeState.Start(Parties((Purpose)3, aliceSecret, alice, bob), now)) == ErrorCode.InvalidConfig, "purpose");
+// The two sides must name the same purpose.
+using (var mixed = AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, bob), now))
+using (var other = AkeState.Respond(Parties(Purpose.Server, bobSecret, bob, alice), mixed.Message, now))
+{
+    Expect(Code(() => mixed.Finish(other.Message)) == ErrorCode.ConfirmationFailed, "mixed purposes");
+}
+
+using var aliceState = AkeState.Start(Parties(Purpose.Peer, reloaded, alice, bob), now);
+using var bobState = AkeState.Respond(Parties(Purpose.Peer, bobSecret, bob, alice), aliceState.Message, now);
+// A call for the other role leaves the state as it was.
+Expect(Code(() => bobState.Finish(bobState.Message)) == ErrorCode.Malformed, "wrong role");
 var finished = aliceState.Finish(bobState.Message);
 var bobPair = bobState.Confirm(finished.ConfirmMessage);
-Expect(finished.PairKey.AsSpan().SequenceEqual(bobPair.PairKey), "pair key");
+using var aliceKey = finished.PairKey;
+using var bobKey = bobPair.PairKey;
+Expect(aliceKey.Export().AsSpan().SequenceEqual(bobKey.Export()), "pair key");
 Expect(finished.PairId.AsSpan().SequenceEqual(bobPair.PairId) && finished.PairId.Any(value => value != 0), "pair id");
 Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "used state");
 
-var (aliceChain, aliceOther) = Pet.Chains(finished.PairKey, finished.PairId);
-var (bobChain, bobOther) = Pet.Chains(bobPair.PairKey, bobPair.PairId);
+var (aliceChain, aliceOther) = Pet.Chains(aliceKey, finished.PairId);
+var (bobChain, bobOther) = Pet.Chains(bobKey, bobPair.PairId);
 using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
 {
-    Expect(finished.PairKey.All(value => value == 0), "pair key erased");
-    var serverKey = Enumerable.Repeat((byte)5, 32).ToArray();
+    Expect(Code(() => aliceKey.Export()) == ErrorCode.Malformed, "pair key gone from its object");
+    using var serverKey = Secret.FromBytes(SecretKind.Key, Enumerable.Repeat((byte)5, 32).ToArray());
+    Expect(Code(() => bobChain.ResponderMsg(bobSecret, 0, 1)) == ErrorCode.InvalidKey, "server key kind");
     var here = Pet.Cell(0, 1000, 48.2082, 16.3738);
     var elsewhere = Pet.Cell(0, 1000, 48.3, 16.5);
     byte[] state = [];
-    foreach (var (counter, cell, expected) in new[] { (1UL, here, true), (2UL, elsewhere, false) })
+    aliceChain.Advance(1);
+    bobChain.Advance(1);
+    // Each run leaves both chains at the next counter, so no further step is needed.
+    foreach (var (cell, expected) in new[] { (here, true), (elsewhere, false) })
     {
-        aliceChain.Advance(counter);
-        bobChain.Advance(counter);
         state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here));
         var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, cell));
         state = answer.State;
-        Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test {counter}");
+        Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test, same cell {expected}");
     }
+    aliceChain.InitiatorMsg(0, here);
     Expect(Code(() => aliceChain.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "one message per counter");
     Expect(Code(() => aliceChain.Advance(2)) == ErrorCode.StaleCounter, "stale counter");
     using var restored = Chain.FromBytes(aliceChain.Export());
     Expect(Code(() => restored.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "restored chain keeps the used counter");
-    restored.Advance(3);
-    aliceChain.Advance(3);
+    restored.Advance(4);
+    aliceChain.Advance(4);
     Expect(restored.InitiatorMsg(0, here).AsSpan().SequenceEqual(aliceChain.InitiatorMsg(0, here)), "restored chain");
 }
 Expect(Code(() => Release.Verify(new byte[4], [1, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");

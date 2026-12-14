@@ -1,9 +1,16 @@
 //! Browser binding. Every function goes through the C ABI of `libproximity-ffi`.
 //!
-//! Keys, messages and stored states are `Uint8Array`s in the message format v1. Cells are MGRS references.
-//! 64-bit numbers are `bigint`. A failure throws an `Error` whose `code` is the number from the error model.
+//! Public keys, messages and stored states are `Uint8Array`s in the message format v1. Cells are MGRS
+//! references. Secret keys are `Secret` objects: their bytes stay in the memory of the library unless the
+//! application exports them.
+//!
+//! 64-bit numbers are `bigint`. A number that is not a whole number in the range of its parameter throws
+//! `InvalidConfig`. A failure throws an `Error` whose `code` is the number from the error model.
 
-use js_sys::{Error, Reflect, Uint8Array};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use js_sys::{BigInt, Error, Reflect, Uint8Array};
 use proximity::bridge;
 use wasm_bindgen::prelude::*;
 
@@ -20,9 +27,8 @@ export interface LimitConfig {
     sybilWindowS: number;
 }
 
-/** The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer. */
+/** The own signed bundle and identity key, then the identity key and signed bundle of the peer. */
 export interface AkeParties {
-    ownSecret: Uint8Array;
     ownSigned: Uint8Array;
     ownId: Uint8Array;
     peerId: Uint8Array;
@@ -58,17 +64,24 @@ fn js<T>(result: bridge::Result<T>) -> Result<T> {
     result.map_err(fail)
 }
 
+/// A number as an unsigned integer of the parameter's type. WebAssembly would wrap a value beyond the range
+/// and cut off a fraction without a word.
+fn whole<T: TryFrom<u32>>(value: f64) -> Result<T> {
+    js(bridge::whole(value))
+}
+
+/// A `bigint` as a 64-bit number. WebAssembly would wrap a value beyond the range without a word.
+fn wide<T: TryFrom<JsValue>>(value: BigInt) -> Result<T> {
+    T::try_from(value.into()).map_err(|_| fail(INVALID_CONFIG))
+}
+
 fn threshold(config: &JsValue, name: &str) -> Result<u32> {
     // A missing field becomes 0, which the library rejects as a missing threshold.
     let value = Reflect::get(config, &name.into())
         .ok()
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
-    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
-        Ok(value as u32)
-    } else {
-        Err(fail(INVALID_CONFIG))
-    }
+    whole(value)
 }
 
 fn limit_config(config: &LimitConfig) -> Result<bridge::LimitConfig> {
@@ -91,12 +104,11 @@ fn bytes(object: &JsValue, name: &str) -> Result<Vec<u8>> {
         .map_err(|_| fail(MALFORMED))
 }
 
-struct Parties([Vec<u8>; 5]);
+struct Parties([Vec<u8>; 4]);
 
 impl Parties {
     fn read(parties: &AkeParties) -> Result<Parties> {
         Ok(Parties([
-            bytes(parties, "ownSecret")?,
             bytes(parties, "ownSigned")?,
             bytes(parties, "ownId")?,
             bytes(parties, "peerId")?,
@@ -104,15 +116,72 @@ impl Parties {
         ]))
     }
 
-    fn raw(&self) -> bridge::AkeParties<'_> {
-        let [own_secret, own_signed, own_id, peer_id, peer_signed] = &self.0;
-        bridge::AkeParties {
+    fn raw<'a>(
+        &'a self,
+        purpose: f64,
+        own_secret: &'a bridge::Secret,
+    ) -> Result<bridge::AkeParties<'a>> {
+        let [own_signed, own_id, peer_id, peer_signed] = &self.0;
+        Ok(bridge::AkeParties {
+            purpose: whole(purpose)?,
             own_secret,
             own_signed,
             own_id,
             peer_id,
             peer_signed,
-        }
+        })
+    }
+}
+
+/// Kind of a secret for `Secret.fromBytes`.
+#[wasm_bindgen]
+#[derive(Clone, Copy)]
+pub enum SecretKind {
+    /// The secret of an identity key.
+    Identity = 1,
+    /// The secret of a KEM key pair.
+    Kem = 2,
+    /// A pair key or a server key, 32 bytes.
+    Key = 3,
+}
+
+/// What a key exchange is for. Both sides must name the same purpose.
+#[wasm_bindgen]
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    /// Two parties agree on a pair key.
+    Peer = 1,
+    /// A client and the server agree on the server key of the equality test.
+    Server = 2,
+}
+
+/// A secret key in the memory of the library. Objects that came from one call share one key, which is
+/// erased when the last of them is freed.
+#[wasm_bindgen]
+#[derive(Clone)]
+pub struct Secret(Rc<RefCell<bridge::Secret>>);
+
+impl From<bridge::Secret> for Secret {
+    fn from(secret: bridge::Secret) -> Self {
+        Secret(Rc::new(RefCell::new(secret)))
+    }
+}
+
+#[wasm_bindgen]
+impl Secret {
+    /// Loads an exported secret and overwrites `bytes` with zeros. `kind` is a value of `SecretKind`.
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(kind: f64, bytes: &mut [u8]) -> Result<Secret> {
+        let kind = whole(kind);
+        // Erased also when the kind is refused.
+        let secret = bridge::Secret::import(kind.clone().unwrap_or(0), bytes);
+        kind?;
+        Ok(js(secret)?.into())
+    }
+
+    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        js(self.0.borrow().export())
     }
 }
 
@@ -160,22 +229,23 @@ pub struct KeyPair {
     #[wasm_bindgen(js_name = publicKey)]
     pub public_key: Vec<u8>,
     #[wasm_bindgen(js_name = secretKey)]
-    pub secret_key: Vec<u8>,
+    pub secret_key: Secret,
 }
 
-impl From<(Vec<u8>, Vec<u8>)> for KeyPair {
-    fn from((public_key, secret_key): (Vec<u8>, Vec<u8>)) -> Self {
+impl From<(Vec<u8>, bridge::Secret)> for KeyPair {
+    fn from((public_key, secret_key): (Vec<u8>, bridge::Secret)) -> Self {
         KeyPair {
             public_key,
-            secret_key,
+            secret_key: secret_key.into(),
         }
     }
 }
 
 #[wasm_bindgen(getter_with_clone)]
 pub struct AkeResult {
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
     #[wasm_bindgen(js_name = pairKey)]
-    pub pair_key: Vec<u8>,
+    pub pair_key: Secret,
     /// Identifier of the pair, 16 bytes. `petChains` takes it.
     #[wasm_bindgen(js_name = pairId)]
     pub pair_id: Vec<u8>,
@@ -185,8 +255,9 @@ pub struct AkeResult {
 
 #[wasm_bindgen(getter_with_clone)]
 pub struct Pair {
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
     #[wasm_bindgen(js_name = pairKey)]
-    pub pair_key: Vec<u8>,
+    pub pair_key: Secret,
     /// Identifier of the pair, 16 bytes. `petChains` takes it.
     #[wasm_bindgen(js_name = pairId)]
     pub pair_id: Vec<u8>,
@@ -200,40 +271,48 @@ pub struct ServerAnswer {
 
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
 #[wasm_bindgen(js_name = gridSnap)]
-pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<u32>) -> Result<String> {
-    js(bridge::grid_snap(precision_m.unwrap_or(10_000), lat, lng))
+pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {
+    js(bridge::grid_snap(
+        whole(precision_m.unwrap_or(10_000.0))?,
+        lat,
+        lng,
+    ))
 }
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
 #[wasm_bindgen(js_name = gridSnapSticky)]
 #[allow(clippy::too_many_arguments)]
 pub fn grid_snap_sticky(
-    precision_m: u32,
+    precision_m: f64,
     prev_cell_ref: &str,
     lat: f64,
     lng: f64,
-    margin_m: u32,
-    prev_slot: u64,
-    at_unix_s: u64,
-    interval_s: u32,
+    margin_m: f64,
+    prev_slot: BigInt,
+    at_unix_s: BigInt,
+    interval_s: f64,
 ) -> Result<StickyCell> {
     let (cell_ref, slot) = js(bridge::grid_snap_sticky(
-        precision_m,
+        whole(precision_m)?,
         prev_cell_ref,
         lat,
         lng,
-        margin_m,
-        prev_slot,
-        at_unix_s,
-        interval_s,
+        whole(margin_m)?,
+        wide(prev_slot)?,
+        wide(at_unix_s)?,
+        whole(interval_s)?,
     ))?;
     Ok(StickyCell { cell_ref, slot })
 }
 
 /// Index of the band between two cells. An index equal to the number of limits means: beyond the largest limit.
 #[wasm_bindgen(js_name = bandsBetween)]
-pub fn bands_between(limits_m: &[u32], cell_ref_a: &str, cell_ref_b: &str) -> Result<u8> {
-    js(bridge::bands_between(limits_m, cell_ref_a, cell_ref_b))
+pub fn bands_between(limits_m: &[f64], cell_ref_a: &str, cell_ref_b: &str) -> Result<u8> {
+    let limits_m = limits_m
+        .iter()
+        .map(|&limit| whole(limit))
+        .collect::<Result<Vec<u32>>>()?;
+    js(bridge::bands_between(&limits_m, cell_ref_a, cell_ref_b))
 }
 
 /// Checks a new own position. `state` is empty before the first call.
@@ -242,13 +321,13 @@ pub fn limits_check_move(
     config: &LimitConfig,
     state: &[u8],
     to_cell_ref: &str,
-    at_unix_s: i64,
+    at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(bridge::limits_check_move(
         &limit_config(config)?,
         state,
         to_cell_ref,
-        at_unix_s,
+        wide(at_unix_s)?,
     ))?
     .into())
 }
@@ -260,14 +339,14 @@ pub fn limits_check_query(
     state: &[u8],
     target: &[u8],
     from_cell_ref: &str,
-    at_unix_s: i64,
+    at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(bridge::limits_check_query(
         &limit_config(config)?,
         state,
         target,
         from_cell_ref,
-        at_unix_s,
+        wide(at_unix_s)?,
     ))?
     .into())
 }
@@ -278,13 +357,13 @@ pub fn limits_check_sybil(
     config: &LimitConfig,
     state: &[u8],
     account: &[u8],
-    at_unix_s: i64,
+    at_unix_s: BigInt,
 ) -> Result<SybilResult> {
     let (signal, state) = js(bridge::limits_check_sybil(
         &limit_config(config)?,
         state,
         account,
-        at_unix_s,
+        wide(at_unix_s)?,
     ))?;
     Ok(SybilResult { signal, state })
 }
@@ -296,16 +375,16 @@ pub fn identity_generate() -> Result<KeyPair> {
 
 #[wasm_bindgen(js_name = identitySignBundle)]
 pub fn identity_sign_bundle(
-    id_secret: &[u8],
+    id_secret: &Secret,
     bundle: &[u8],
-    not_before_unix_s: u64,
-    not_after_unix_s: u64,
+    not_before_unix_s: BigInt,
+    not_after_unix_s: BigInt,
 ) -> Result<Vec<u8>> {
     js(bridge::identity_sign_bundle(
-        id_secret,
+        &id_secret.0.borrow(),
         bundle,
-        not_before_unix_s,
-        not_after_unix_s,
+        wide(not_before_unix_s)?,
+        wide(not_after_unix_s)?,
     ))
 }
 
@@ -313,12 +392,12 @@ pub fn identity_sign_bundle(
 pub fn identity_verify_bundle(
     id_public: &[u8],
     signed_bundle: &[u8],
-    now_unix_s: u64,
+    now_unix_s: BigInt,
 ) -> Result<()> {
     js(bridge::identity_verify_bundle(
         id_public,
         signed_bundle,
-        now_unix_s,
+        wide(now_unix_s)?,
     ))
 }
 
@@ -342,21 +421,32 @@ pub struct AkeState {
 
 #[wasm_bindgen]
 impl AkeState {
-    /// A, step 2. Send `message` to B.
-    pub fn start(parties: &AkeParties, now_unix_s: u64) -> Result<AkeState> {
+    /// A, step 2. Send `message` to B. `purpose` is a value of `Purpose`, `ownSecret` the own KEM secret.
+    pub fn start(
+        purpose: f64,
+        own_secret: &Secret,
+        parties: &AkeParties,
+        now_unix_s: BigInt,
+    ) -> Result<AkeState> {
         let (state, message) = js(bridge::ake_start(
-            &Parties::read(parties)?.raw(),
-            now_unix_s,
+            &Parties::read(parties)?.raw(purpose, &own_secret.0.borrow())?,
+            wide(now_unix_s)?,
         ))?;
         Ok(AkeState { state, message })
     }
 
-    /// B, step 3. Send `message` to A.
-    pub fn respond(parties: &AkeParties, init_message: &[u8], now_unix_s: u64) -> Result<AkeState> {
+    /// B, step 3. Send `message` to A. `purpose` and `ownSecret` as in `start`.
+    pub fn respond(
+        purpose: f64,
+        own_secret: &Secret,
+        parties: &AkeParties,
+        init_message: &[u8],
+        now_unix_s: BigInt,
+    ) -> Result<AkeState> {
         let (state, message) = js(bridge::ake_respond(
-            &Parties::read(parties)?.raw(),
+            &Parties::read(parties)?.raw(purpose, &own_secret.0.borrow())?,
             init_message,
-            now_unix_s,
+            wide(now_unix_s)?,
         ))?;
         Ok(AkeState { state, message })
     }
@@ -367,40 +457,40 @@ impl AkeState {
         self.message.clone()
     }
 
-    /// A, step 4. The state is used up.
+    /// A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.
     pub fn finish(&mut self, resp_message: &[u8]) -> Result<AkeResult> {
         let (pair_key, pair_id, confirm_message) = js(self.state.finish(resp_message))?;
         Ok(AkeResult {
-            pair_key: pair_key.to_vec(),
+            pair_key: pair_key.into(),
             pair_id: pair_id.to_vec(),
             confirm_message,
         })
     }
 
-    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
+    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     pub fn confirm(&mut self, confirm_message: &[u8]) -> Result<Pair> {
         let (pair_key, pair_id) = js(self.state.confirm(confirm_message))?;
         Ok(Pair {
-            pair_key: pair_key.to_vec(),
+            pair_key: pair_key.into(),
             pair_id: pair_id.to_vec(),
         })
     }
 }
 
 #[wasm_bindgen(js_name = petCell)]
-pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
-    js(bridge::pet_cell(grid, side_m, lat, lng))
+pub fn pet_cell(grid: f64, side_m: f64, lat: f64, lng: f64) -> Result<u32> {
+    js(bridge::pet_cell(whole(grid)?, whole(side_m)?, lat, lng))
 }
 
 /// Chain key of one direction.
 #[wasm_bindgen]
 pub struct Chain(bridge::Chain);
 
-/// Starts the chains of direction 0 and 1 from the pair key (32 bytes), which is overwritten with zeros.
+/// Starts the chains of direction 0 and 1 and takes the pair key out of `pairKey`, which is used up.
 /// `pairId` has 16 bytes and comes from the key exchange.
 #[wasm_bindgen(js_name = petChains)]
-pub fn pet_chains(pair_key: &mut [u8], pair_id: &[u8]) -> Result<Vec<Chain>> {
-    let (dir0, dir1) = js(bridge::pet_chains(pair_key, pair_id))?;
+pub fn pet_chains(pair_key: &Secret, pair_id: &[u8]) -> Result<Vec<Chain>> {
+    let (dir0, dir1) = js(bridge::pet_chains(&mut pair_key.0.borrow_mut(), pair_id))?;
     Ok(vec![Chain(dir0), Chain(dir1)])
 }
 
@@ -417,27 +507,31 @@ impl Chain {
         js(self.0.export())
     }
 
-    /// Advances the chain to a larger counter and erases the old chain key.
-    pub fn advance(&mut self, to_ctr: u64) -> Result<()> {
-        js(self.0.advance(to_ctr))
+    /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
+    /// does nothing as long as that counter has not given its message.
+    pub fn advance(&mut self, to_ctr: BigInt) -> Result<()> {
+        js(self.0.advance(wide(to_ctr)?))
     }
 
-    /// B. `serverKey` has 32 bytes. A counter gives one message: a second call at the same counter throws
-    /// `StaleCounter`.
+    /// B. The call moves the chain to the next counter and erases the chain key of this run, so the message
+    /// cannot be created again: keep it until it is sent.
     #[wasm_bindgen(js_name = responderMsg)]
-    pub fn responder_msg(&mut self, server_key: &[u8], grid: u8, cell: u32) -> Result<Vec<u8>> {
-        js(self.0.responder_msg(server_key, grid, cell))
+    pub fn responder_msg(&mut self, server_key: &Secret, grid: f64, cell: f64) -> Result<Vec<u8>> {
+        let (grid, cell) = (whole(grid)?, whole(cell)?);
+        js(self.0.responder_msg(&server_key.0.borrow(), grid, cell))
     }
 
-    /// A. A counter gives one message, as in `responderMsg`.
+    /// A. A counter gives one message: a second call at the same counter throws `StaleCounter`. The chain
+    /// stays at this counter until `finish` has read the answer.
     #[wasm_bindgen(js_name = initiatorMsg)]
-    pub fn initiator_msg(&mut self, grid: u8, cell: u32) -> Result<Vec<u8>> {
-        js(self.0.initiator_msg(grid, cell))
+    pub fn initiator_msg(&mut self, grid: f64, cell: f64) -> Result<Vec<u8>> {
+        js(self.0.initiator_msg(whole(grid)?, whole(cell)?))
     }
 
-    /// A: true when both sides are in the same cell of this grid.
-    pub fn finish(&self, grid: u8, server_message: &[u8]) -> Result<bool> {
-        js(self.0.finish(grid, server_message))
+    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
+    /// counter and erases the chain key of this run.
+    pub fn finish(&mut self, grid: f64, server_message: &[u8]) -> Result<bool> {
+        js(self.0.finish(whole(grid)?, server_message))
     }
 }
 
@@ -450,12 +544,12 @@ pub fn pet_server_store(state: &[u8], responder_message: &[u8]) -> Result<Vec<u8
 /// Server: answers a message from A. Save the new state in the same indivisible step.
 #[wasm_bindgen(js_name = petServerEval)]
 pub fn pet_server_eval(
-    server_key: &[u8],
+    server_key: &Secret,
     state: &[u8],
     initiator_message: &[u8],
 ) -> Result<ServerAnswer> {
     let (message, state) = js(bridge::pet_server_eval(
-        server_key,
+        &server_key.0.borrow(),
         state,
         initiator_message,
     ))?;

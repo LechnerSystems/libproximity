@@ -1,6 +1,8 @@
 //! Kotlin and Swift bindings. Every function goes through the C ABI of `libproximity-ffi`.
 //!
-//! Keys, messages and stored states are byte arrays in the message format v1. Cells are MGRS references.
+//! Public keys, messages and stored states are byte arrays in the message format v1. Cells are MGRS
+//! references. Secret keys are `Secret` objects: their bytes stay inside the library unless the
+//! application exports them.
 
 // The parameter lists are the ones of the C ABI.
 #![allow(clippy::too_many_arguments)]
@@ -133,13 +135,42 @@ pub struct SybilResult {
 #[derive(uniffi::Record)]
 pub struct KeyPair {
     pub public_key: Vec<u8>,
-    pub secret_key: Vec<u8>,
+    pub secret_key: Arc<Secret>,
 }
 
-/// The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.
+/// A secret key that stays inside the library. It is erased when the object is freed.
+#[derive(uniffi::Object)]
+pub struct Secret(Mutex<bridge::Secret>);
+
+fn secret(secret: bridge::Secret) -> Arc<Secret> {
+    Arc::new(Secret(Mutex::new(secret)))
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum SecretKind {
+    /// The secret of an identity key.
+    Identity,
+    /// The secret of a KEM key pair.
+    Kem,
+    /// A pair key or a server key, 32 bytes.
+    Key,
+}
+
+/// What a key exchange is for. Both sides must name the same purpose.
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum Purpose {
+    /// Two parties agree on a pair key.
+    Peer,
+    /// A client and the server agree on the server key of the equality test.
+    Server,
+}
+
+/// The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the identity key
+/// and signed bundle of the peer.
 #[derive(uniffi::Record)]
 pub struct AkeParties {
-    pub own_secret: Vec<u8>,
+    pub purpose: Purpose,
+    pub own_secret: Arc<Secret>,
     pub own_signed: Vec<u8>,
     pub own_id: Vec<u8>,
     pub peer_id: Vec<u8>,
@@ -147,14 +178,19 @@ pub struct AkeParties {
 }
 
 impl AkeParties {
-    fn raw(&self) -> bridge::AkeParties<'_> {
-        bridge::AkeParties {
-            own_secret: &self.own_secret,
+    /// Calls `f` with the parties as the bridge takes them.
+    fn with<T>(&self, f: impl FnOnce(&bridge::AkeParties) -> T) -> T {
+        f(&bridge::AkeParties {
+            purpose: match self.purpose {
+                Purpose::Peer => bridge::PURPOSE_PEER,
+                Purpose::Server => bridge::PURPOSE_SERVER,
+            },
+            own_secret: &lock(&self.own_secret.0),
             own_signed: &self.own_signed,
             own_id: &self.own_id,
             peer_id: &self.peer_id,
             peer_signed: &self.peer_signed,
-        }
+        })
     }
 }
 
@@ -179,7 +215,8 @@ impl From<(bridge::AkeState, Vec<u8>)> for AkeStep {
 
 #[derive(uniffi::Record)]
 pub struct AkeResult {
-    pub pair_key: Vec<u8>,
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    pub pair_key: Arc<Secret>,
     /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
     pub pair_id: Vec<u8>,
     pub confirm_message: Vec<u8>,
@@ -187,7 +224,8 @@ pub struct AkeResult {
 
 #[derive(uniffi::Record)]
 pub struct Pair {
-    pub pair_key: Vec<u8>,
+    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    pub pair_key: Arc<Secret>,
     /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
     pub pair_id: Vec<u8>,
 }
@@ -284,23 +322,42 @@ pub fn limits_check_sybil(
 }
 
 #[uniffi::export]
+impl Secret {
+    /// Loads an exported secret. The caller erases its own copy of the bytes.
+    #[uniffi::constructor]
+    pub fn from_bytes(kind: SecretKind, mut bytes: Vec<u8>) -> Result<Arc<Secret>> {
+        let kind = match kind {
+            SecretKind::Identity => bridge::SECRET_IDENTITY,
+            SecretKind::Kem => bridge::SECRET_KEM,
+            SecretKind::Key => bridge::SECRET_KEY,
+        };
+        Ok(secret(bridge::Secret::import(kind, &mut bytes)?))
+    }
+
+    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).export()?)
+    }
+}
+
+#[uniffi::export]
 pub fn identity_generate() -> Result<KeyPair> {
     let (public_key, secret_key) = bridge::identity_generate()?;
     Ok(KeyPair {
         public_key,
-        secret_key,
+        secret_key: secret(secret_key),
     })
 }
 
 #[uniffi::export]
 pub fn identity_sign_bundle(
-    id_secret: Vec<u8>,
+    id_secret: Arc<Secret>,
     bundle: Vec<u8>,
     not_before_unix_s: u64,
     not_after_unix_s: u64,
 ) -> Result<Vec<u8>> {
     Ok(bridge::identity_sign_bundle(
-        &id_secret,
+        &lock(&id_secret.0),
         &bundle,
         not_before_unix_s,
         not_after_unix_s,
@@ -331,39 +388,41 @@ pub fn kem_keypair() -> Result<KeyPair> {
     let (public_key, secret_key) = bridge::kem_keypair()?;
     Ok(KeyPair {
         public_key,
-        secret_key,
+        secret_key: secret(secret_key),
     })
 }
 
 /// A, step 2.
 #[uniffi::export]
 pub fn ake_start(parties: AkeParties, now_unix_s: u64) -> Result<AkeStep> {
-    Ok(bridge::ake_start(&parties.raw(), now_unix_s)?.into())
+    Ok(parties.with(|p| bridge::ake_start(p, now_unix_s))?.into())
 }
 
 /// B, step 3.
 #[uniffi::export]
 pub fn ake_respond(parties: AkeParties, init_message: Vec<u8>, now_unix_s: u64) -> Result<AkeStep> {
-    Ok(bridge::ake_respond(&parties.raw(), &init_message, now_unix_s)?.into())
+    Ok(parties
+        .with(|p| bridge::ake_respond(p, &init_message, now_unix_s))?
+        .into())
 }
 
 #[uniffi::export]
 impl AkeState {
-    /// A, step 4. The state is used up.
+    /// A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.
     pub fn finish(&self, resp_message: Vec<u8>) -> Result<AkeResult> {
         let (pair_key, pair_id, confirm_message) = lock(&self.0).finish(&resp_message)?;
         Ok(AkeResult {
-            pair_key: pair_key.to_vec(),
+            pair_key: secret(pair_key),
             pair_id: pair_id.to_vec(),
             confirm_message,
         })
     }
 
-    /// B, step 5: returns the pair key and the identifier of the pair. The state is used up.
+    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Pair> {
         let (pair_key, pair_id) = lock(&self.0).confirm(&confirm_message)?;
         Ok(Pair {
-            pair_key: pair_key.to_vec(),
+            pair_key: secret(pair_key),
             pair_id: pair_id.to_vec(),
         })
     }
@@ -374,12 +433,11 @@ pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
     Ok(bridge::pet_cell(grid, side_m, lat, lng)?)
 }
 
-/// Starts one chain per direction from the pair key (32 bytes). `pair_id` has 16 bytes and comes from the
-/// key exchange.
-/// The caller erases its own copy of the pair key.
+/// Starts one chain per direction and takes the pair key out of `pair_key`, which is used up. `pair_id`
+/// has 16 bytes and comes from the key exchange.
 #[uniffi::export]
-pub fn pet_chains(mut pair_key: Vec<u8>, pair_id: Vec<u8>) -> Result<Chains> {
-    let (dir0, dir1) = bridge::pet_chains(&mut pair_key, &pair_id)?;
+pub fn pet_chains(pair_key: Arc<Secret>, pair_id: Vec<u8>) -> Result<Chains> {
+    let (dir0, dir1) = bridge::pet_chains(&mut lock(&pair_key.0), &pair_id)?;
     Ok(Chains {
         dir0: Arc::new(Chain(Mutex::new(dir0))),
         dir1: Arc::new(Chain(Mutex::new(dir1))),
@@ -399,23 +457,26 @@ impl Chain {
         Ok(lock(&self.0).export()?)
     }
 
-    /// Advances the chain to a larger counter and erases the old chain key.
+    /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
+    /// does nothing as long as that counter has not given its message.
     pub fn advance(&self, to_ctr: u64) -> Result<()> {
         Ok(lock(&self.0).advance(to_ctr)?)
     }
 
-    /// B. `server_key` has 32 bytes. A counter gives one message: a second call at the same counter fails
-    /// with `StaleCounter`.
-    pub fn responder_msg(&self, server_key: Vec<u8>, grid: u8, cell: u32) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).responder_msg(&server_key, grid, cell)?)
+    /// B. The call moves the chain to the next counter and erases the chain key of this run, so the message
+    /// cannot be created again: keep it until it is sent.
+    pub fn responder_msg(&self, server_key: Arc<Secret>, grid: u8, cell: u32) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).responder_msg(&lock(&server_key.0), grid, cell)?)
     }
 
-    /// A. A counter gives one message, as in `responder_msg`.
+    /// A. A counter gives one message: a second call at the same counter fails with `StaleCounter`. The
+    /// chain stays at this counter until `finish` has read the answer.
     pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
         Ok(lock(&self.0).initiator_msg(grid, cell)?)
     }
 
-    /// A: true when both sides are in the same cell of this grid.
+    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
+    /// counter and erases the chain key of this run.
     pub fn finish(&self, grid: u8, server_message: Vec<u8>) -> Result<bool> {
         Ok(lock(&self.0).finish(grid, &server_message)?)
     }
@@ -430,11 +491,12 @@ pub fn pet_server_store(state: Vec<u8>, responder_message: Vec<u8>) -> Result<Ve
 /// Server: answers a message from A. Save the new state in the same indivisible step.
 #[uniffi::export]
 pub fn pet_server_eval(
-    server_key: Vec<u8>,
+    server_key: Arc<Secret>,
     state: Vec<u8>,
     initiator_message: Vec<u8>,
 ) -> Result<ServerAnswer> {
-    let (message, state) = bridge::pet_server_eval(&server_key, &state, &initiator_message)?;
+    let (message, state) =
+        bridge::pet_server_eval(&lock(&server_key.0), &state, &initiator_message)?;
     Ok(ServerAnswer { message, state })
 }
 

@@ -164,6 +164,11 @@ cargo run --example release --features pairing -p libproximity -- verify SHA384S
 sha384sum --check SHA384SUMS
 ```
 
+The signature covers `SHA384SUMS`, which lists the package files attached to the GitHub release. No package
+manager checks it: compare the installed package file with `SHA384SUMS` by hand. The Swift package takes the
+`.xcframework` from the commit of the release tag and not from the release. To check it, unpack
+`LibProximityFFI.xcframework.zip` from the release and compare it with the files in the tag commit.
+
 ## License
 
 Licensed under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`).

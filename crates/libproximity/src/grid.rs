@@ -201,6 +201,9 @@ impl Cell {
     }
 
     /// Parses a reference produced by [`Cell::reference`].
+    ///
+    /// Fails with `Malformed` for a square that [`Grid::snap`] never returns, such as one clipped by a zone
+    /// boundary.
     pub fn from_reference(reference: &str) -> Result<Cell, Error> {
         let b = reference.as_bytes();
         let precision_m = match b.len() {
@@ -225,7 +228,10 @@ impl Cell {
             northing_m: ((centre.northing() / size).floor() * size) as u32,
             precision_m,
         };
-        if cell.reference() != reference {
+        // A clipped square is merged into a neighbour, so its centre snaps to another cell.
+        if cell.reference() != reference
+            || (Grid { precision_m }).snap(cell.center_latlng()) != Ok(cell)
+        {
             return Err(Error::Malformed);
         }
         Ok(cell)
@@ -431,6 +437,29 @@ mod tests {
             "", "33UXP0", "33uxp02", "99UXP02", "33UXP0é", "33IXP02", "INVALID", "33UXP020",
         ] {
             assert_eq!(Cell::from_reference(bad), Err(Error::Malformed), "{bad}");
+        }
+    }
+
+    /// A square that a zone boundary clips never comes out of [`Grid::snap`], so its reference names no cell.
+    #[test]
+    fn a_clipped_square_is_not_a_cell() {
+        for g in [Grid::default(), Grid::mgrs(1_000).unwrap()] {
+            let digits = if g.precision_m == 1_000 { 2 } else { 1 };
+            let mut clipped = 0;
+            for i in 0..400 {
+                // Just west of the boundary between zones 32 and 33.
+                let p = ll(40.0 + f64::from(i) * 0.02, 11.9995);
+                let raw = LatLon::create(p.lat, p.lng)
+                    .unwrap()
+                    .to_utmups()
+                    .to_mgrs(digits)
+                    .to_string();
+                if raw != g.snap(p).unwrap().reference() {
+                    clipped += 1;
+                    assert_eq!(Cell::from_reference(&raw), Err(Error::Malformed), "{raw}");
+                }
+            }
+            assert!(clipped > 100, "{clipped}");
         }
     }
 

@@ -2,7 +2,7 @@
 
 10 December 2026
 
-libproximity is an open-source library in Rust that protects location and proximity features against tracking. It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
+libproximity is an open-source library in Rust that protects location and proximity features against tracking. It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The grid, the bands and the limits compute on the server with positions in the clear. Only the proximity test hides the location from the server. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
 
 ## Problem
 
@@ -26,7 +26,7 @@ Goal: Nobody can locate a device more precisely than the cell the app deliberate
 | Foreign client | Any spoofed positions, many queries, scripts | Grid, distance bands, limits (layers 1 and 2) |
 | Several fake accounts (Sybil) | Spreads queries across accounts | Limits per device and target, only partly (see Limitations) |
 | Authorized peer | Knows the shared key, can spoof their own position | The equality test reveals only whether both are in the same cell. Each message is valid for one run (layer 3) |
-| Server operator, honest but curious | Sees all messages to the server | Learns nothing about the locations in the equality test, not even the result, as long as it colludes with neither side. It sees which pairs test and when |
+| Server operator, honest but curious | Sees all messages to the server | Learns nothing about the locations in the equality test as long as it colludes with neither side. It learns the result only if the application acts differently after a match (see Limitations). It sees which pairs test and when |
 | Server and peer together | Share their knowledge | Not covered |
 | Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key. This protects only if each side has checked whom the identity key of the other belongs to, for example by comparing its fingerprint over another channel. Without that check, a server that delivers the keys can swap them and read along (see What the signature does not provide) |
 | Record now, decrypt later | Stores the key exchange and attacks it with a future quantum computer | Key exchange with ML-KEM-1024, combined with ECDH on P-384 |
@@ -45,7 +45,7 @@ The core is a Rust crate with no network or database access. It only computes: t
 | `pairing` | Client, server | Signatures, authenticated hybrid key exchange, and private equality test after Narayanan et al. |
 | `harness` | Development, CI | Run attack scenarios against any location API |
 
-The bindings for .NET, Kotlin, Swift, Node.js and WebAssembly wrap the same crate. The public interface uses only numbers, strings and byte arrays, so every wrapper stays thin.
+The bindings for .NET, Kotlin, Swift, Node.js and WebAssembly wrap the same crate. The public interface uses only numbers, strings, byte arrays and opaque handles for secret keys, so every wrapper stays thin.
 
 ## Layer 1: Fixed grid and distance bands
 
@@ -163,11 +163,11 @@ Prerequisites:
 
 Flow, numbered as in the figure:
 
-1. B increments the counter to n and advances the chain to `c_n`. B draws a salt, computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and sends `m_B = r·(b + k1) + k2` with direction, counter, grid number and the salt to the server. The server rejects the message if the counter is not larger than the last one.
+1. B's chain stands at `c_n`. B draws a salt, computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and creates `m_B = r·(b + k1) + k2`. B then advances the chain to `c_{n+1}` and deletes `c_n`. B sends `m_B` with direction, counter, grid number and the salt to the server. The server rejects the message if the counter is not larger than the last one.
 2. A fetches the current counter from the server and aborts if A has already used it.
 3. A advances its chain to `c_n`, computes k1 and k2, and sends `m_A = a + k1`.
 4. The server computes r with the salt that came with `m_B`, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer.
-5. A checks whether `m + k2 = 0` holds. If so, both are in the same cell, otherwise not.
+5. A checks whether `m + k2 = 0` holds. If so, both are in the same cell, otherwise not. A then advances the chain to `c_{n+1}` and deletes `c_n`.
 
 The paper shows the following properties for this protocol:
 
@@ -187,7 +187,7 @@ The paper proves security for a single pair in which no two parties collude. It 
 - **Same r in two pairs:** Two peers of B with the same counter value obtain `r·(a - b)` and `r·(c - b)` with the same r. From these follow r and b. That is why r depends on more than the counter. The `pair_id` enters the PRF. If the application chose the `pair_id`, two colluding peers could ask for the same one, so the key exchange derives it from both identity keys and both messages of the exchange (section Authenticated key exchange). A `pair_id` of 128 bits would still leave a gap: a device starts two exchanges, and the two responders search for answers that give the same `pair_id` in both. That takes about 2^64 attempts. That is why a salt also enters r. B draws it itself for every message, and no peer can influence it. Two pairs of B therefore get different r, even if they carry the same `pair_id`. Two messages have the same salt only by chance, with a probability of 2^-128 for each two messages.
 - **Two answers to one `m_B`:** A peer that sends two different `m_A` against the same `m_B` solves the same equations. That is why the server deletes `m_B` after one answer.
 - **Both directions with the same counter:** The server would see `a + k1` and `b + k1` and therefore `a - b`. That is why the direction and a separate chain enter the PRF.
-- **Two messages with one counter:** A device that masks two cells with the same k1 and k2 shows the server how far it moved. `m_A - m_A'` is `a - a'`. Two `m_B` with the same r would give the server, which knows r, `b - b'`. Every `m_B` has a salt of its own and therefore an r of its own, so k1 hides the difference of two of them. Three `m_B` at one counter leave one equation in the three cells, and that is enough when only a few cells are plausible. The server has seen the messages by then, so its counter check comes too late for this. That is why a chain gives one message per counter value. The chain key records that its counter is used, also in its exported form, and a second call fails with `StaleCounter`. After a network error the device sends the stored message again. The application stores the exported chain before it sends the message.
+- **Two messages with one counter:** A device that masks two cells with the same k1 and k2 shows the server how far it moved. `m_A - m_A'` is `a - a'`. Two `m_B` with the same r would give the server, which knows r, `b - b'`. Every `m_B` has a salt of its own and therefore an r of its own, so k1 hides the difference of two of them. Three `m_B` at one counter leave one equation in the three cells, and that is enough when only a few cells are plausible. The server has seen the messages by then, so its counter check comes too late for this. That is why a chain gives one message per counter value. B's chain moves to the next counter value as soon as the message exists, so a second call uses a new k1 and k2. A's chain records that its counter is used, also in its exported form, and a second call fails with `StaleCounter`. After a network error the device sends the stored message again. The application stores the exported chain before it sends the message.
 - **Old counter after a restore:** The library cannot see that a chain was copied. A device that starts from a backup with an old counter would use k1 and k2 again, and so would a second device with a copy of the chain. For B the salt covers one such repeat: two `m_B` with the same k1 and k2 tell the server nothing about the cells. A third one does, and for A there is no such protection. That is why the server rejects counters that do not increase. Such a device must not continue the old chain and runs a new key exchange.
 
 These rules are the project's own definitions. The proof in the paper does not cover them.
@@ -253,7 +253,7 @@ In SP 800-227, NIST states that the simple combiner KDF(K1, K2), which uses only
 
 ### Authenticated key exchange
 
-The exchange follows the example for mutually authenticated key exchange in NIST SP 800-227, section 5.2.5. Key confirmation per section 4.4 is added, which NIST names there as a possible addition. The same exchange runs between a client and the server to create the server key for layer 3.
+The exchange follows the example for mutually authenticated key exchange in NIST SP 800-227, section 5.2.5. Key confirmation per section 4.4 is added, which NIST names there as a possible addition. The same exchange runs between a client and the server to create the server key for layer 3. A purpose byte in `transcript` separates the two uses.
 
 1. A and B exchange their signed static keys. Each side verifies both signatures of the other and aborts on an error.
 2. A generates an ephemeral KEM key `ek`. A encapsulates to B's static key and obtains `K_B` and `c_B`. A sends `ek` and `c_B`.
@@ -268,7 +268,7 @@ The exchange follows the example for mutually authenticated key exchange in NIST
 
 `ake_sep` is the string `libproximity/v1/AKE/P384-MLKEM1024/SHA3-256`. It deliberately differs from `domain_sep`, so the two derivations never have the same input.
 
-`transcript` is `SHA3-256(pair_sep ‖ IdentityKey_A ‖ IdentityKey_B ‖ InitMsg ‖ RespMsg')` and has 32 bytes. `pair_sep` is the string `libproximity/v1/pair`, and `RespMsg'` is the `RespMsg` without its HMAC field. All inputs have fixed lengths. The pair key therefore depends on both identity keys and on both messages. The `pair_id` is the identifier of the pair. It consists of the first 16 bytes of `transcript`. A contributes a fresh ephemeral key and a fresh ciphertext, B two fresh ciphertexts, so neither side sets the value alone. The exchange returns the `pair_id` together with the pair key. This derivation is the project's own definition.
+`transcript` is `SHA3-256(pair_sep ‖ purpose ‖ IdentityKey_A ‖ IdentityKey_B ‖ InitMsg ‖ RespMsg')` and has 32 bytes. `pair_sep` is the string `libproximity/v1/pair`, and `RespMsg'` is the `RespMsg` without its HMAC field. `purpose` is one byte: `0x01` for an exchange between two parties and `0x02` for an exchange between a client and the server. The messages do not carry it. Each side names the purpose itself, and if the two sides name different ones, they derive different keys and the key confirmation fails. All inputs have fixed lengths. The pair key therefore depends on the purpose, on both identity keys and on both messages. The `pair_id` is the identifier of the pair. It consists of the first 16 bytes of `transcript`. A contributes a fresh ephemeral key and a fresh ciphertext, B two fresh ciphertexts, so neither side sets the value alone. The exchange returns the `pair_id` together with the pair key. This derivation is the project's own definition.
 
 The first 32 bytes are the confirmation key `KC_Key`, the second 32 bytes the pair key `k_AB`. SP 800-227 specifies this order in section 4.4.2. `KC_Key` serves only the confirmation and is deleted afterwards, as the standard requires.
 
@@ -284,7 +284,7 @@ If `k_AB` stayed unchanged for a year, someone who records the server's messages
 c_0 = \operatorname{HMAC}\big(k_{AB},\; \text{libproximity/v1/chain} \,\|\, \text{pair\_id} \,\|\, \text{direction}\big), \qquad c_n = \operatorname{HMAC}\big(c_{n-1},\; \text{libproximity/v1/step}\big)
 ```
 
-HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`. No earlier chain key can be computed from `c_n` as long as HMAC is a PRF. If A skips counter values, A advances the chain by several steps. The chain is the project's own definition. The server key `k_B` is not ratcheted.
+HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`. No earlier chain key can be computed from `c_n` as long as HMAC is a PRF. B advances its chain as soon as it has created `m_B`, and A as soon as it has read the answer of the server. After a finished run neither device holds `c_n`. If no answer reaches A, A keeps `c_n` until it advances the chain for a later run. If A skips counter values, A advances the chain by several steps. A step to the counter value at which the chain already stands changes nothing, as long as that value has not given its message. The largest 64-bit counter value is never used, so the step after a run always exists. The chain is the project's own definition. The server key `k_B` is not ratcheted.
 
 ### Obligations from the standards
 
@@ -302,7 +302,7 @@ FIPS 203 and FIPS 204 require random values from an approved generator with at l
 - **Start:** 256 bits of entropy and a nonce with 128 bits of entropy, as SP 800-90A requires for this security strength. Both come from the operating system.
 - **Refresh:** Before every output, the library requests prediction resistance (SP 800-90A, section 9.3.3). The generator then fetches a fresh 256 bits from the operating system and performs a reseed before it returns values. This applies to key generation, encapsulation, ML-DSA signatures and the salts of the equality test.
 - **Copies of the state:** After a fork or a restored VM snapshot, the internal state exists twice. The reseed before every output makes both copies return different values, as long as the operating system delivers different entropy. In addition, the library detects a fork by the process ID and sets up the generator anew. This detection is the project's own definition. ECDSA signs deterministically and needs no random value.
-- **State:** The internal state never leaves the library and is deleted on exit.
+- **State:** The internal state never leaves the library. Each thread has its own state, and the library erases it when the thread ends. Rust does not guarantee that this also happens for the main thread or when the process exits. The state can then stay in memory until the operating system releases it.
 
 NIST SP 800-90C describes this setup as a tree of generators (RBGC): an application runs its own DRBG and obtains the seed from the operating system's generator on the same device. For this, the standard requires that all components are validated against the SP 800-90 series and FIPS 140, and that seed and internal state do not leave the device. The vendors document the following about their generators:
 
@@ -380,6 +380,7 @@ Grid::mgrs(precision_m: u32) -> Result<Grid, Error>      // 1000 or 10000, Grid:
 Grid::snap(&self, p: LatLng) -> Result<Cell, Error>      // merges clipped squares
 Grid::snap_sticky(&self, prev: &Cell, prev_slot: u64, p: LatLng, margin_m: u32, at_unix_s: u64, interval_s: u32) -> Result<(Cell, u64), Error>  // change only in a new time slot and beyond the margin
 Cell::reference(&self) -> String        // e.g. "18SUJ2306", the only thing the app stores
+Cell::from_reference(reference: &str) -> Result<Cell, Error>   // only a reference that snap returns, a clipped square is Malformed
 Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
 
 // bands: no default values
@@ -407,10 +408,11 @@ SecretBundle::export(&self) -> Zeroizing<Vec<u8>>, SecretBundle::from_bytes(byte
 
 // pairing::ake: authenticated exchange per SP 800-227, section 5.2.5
 // applies between two parties and between client and server
-ake::start(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
-           now_unix_s: u64) -> Result<(InitState, InitMsg), Error>                       // A
-ake::respond(own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey, peer: &SignedBundle,
-             msg: &InitMsg, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>      // B
+// Purpose::Peer or Purpose::Server, both sides name the same one
+ake::start(purpose: Purpose, own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey,
+           peer: &SignedBundle, now_unix_s: u64) -> Result<(InitState, InitMsg), Error>                       // A
+ake::respond(purpose: Purpose, own: &SecretBundle, own_signed: &SignedBundle, own_id: &IdentityKey, peer_id: &IdentityKey,
+             peer: &SignedBundle, msg: &InitMsg, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>      // B
 ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, ConfirmMsg), Error>   // A, the pair_id comes from the exchange
 ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error>           // B
 PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
@@ -418,15 +420,15 @@ PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 // pairing::pet: equality test after Narayanan et al., protocol 2, with the deviations from layer 3
 pet::cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error>     // grid 0 to 2, side length from 1000 m
 pet::chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey)                  // consumes k_AB, one chain per direction
-ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes the old chain key, on an error the chain stays as it was
+ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes the old chain keys, on an error the chain stays as it was
 ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
-pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> Result<ResponderMsg, Error>   // B, one message per counter
+pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> Result<ResponderMsg, Error>   // B, then advances the chain by one step
 pet::initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error>                    // A, one message per counter
 pet::server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error>            // server, rejects old counters
 pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg)
     -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B
 PetServerState::to_bytes(&self) -> Vec<u8>, PetServerState::from_bytes(bytes: &[u8]) -> Result<PetServerState, Error>   // empty input is a new state
-pet::finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>                         // A
+pet::finish(chain: &mut ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>                     // A, a result advances the chain by one step
 
 // release: verify the signature file of a release
 release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKey) -> Result<(), Error>
@@ -434,7 +436,7 @@ release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKe
 
 The server stores `PetServerState` per `pair_id` and direction and accepts messages only from the account that holds the role (section Binding to accounts). The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
 
-`responder_msg` and `initiator_msg` mark the counter of the chain as used. A second call at the same counter fails with `StaleCounter`, whatever the grid. A device that keeps its chains across restarts stores the exported chain after the call and before it sends the message.
+`responder_msg` advances the chain by one step and deletes the chain key of the run. The message cannot be created again, so B keeps it until it is sent. `initiator_msg` marks the counter of the chain as used. A second call at the same counter fails with `StaleCounter`, whatever the grid. `finish` advances the chain by one step when it returns a result. On an error the chain stays as it was. A device that keeps its chains across restarts stores the exported chain after the call and before it sends the message.
 
 `start` and `respond` first verify both signatures of the other side and then the keys per FIPS 203 and SP 800-56A. Every step can fail. B receives the pair key and the `pair_id` only when A's confirmation is correct.
 
@@ -442,12 +444,13 @@ Secret types (`PairKey`, `SecretBundle`) erase their memory when they go out of 
 
 ### C ABI
 
-All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself. A panic inside the library does not end the calling process: the function returns `Internal`. On a target that cannot unwind, such as WebAssembly, a panic still stops the instance.
+All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself. A secret key crosses the C ABI as the opaque handle `lp_secret`: the secret of an identity key, the secret of a KEM key pair, and the pair key or server key. Its bytes leave the library only through `lp_secret_export`. `lp_ake_finish` and `lp_ake_confirm` return the agreed key as such a handle, and `lp_pet_chains` takes the key out of it. A panic inside the library does not end the calling process: the function returns `Internal`. On a target that cannot unwind, such as WebAssembly, a panic becomes a trap: the call throws a `WebAssembly.RuntimeError` and does not return `Internal`. The instance stays loaded and still accepts calls, but the library gives no guarantee for its state after a trap. The application must discard the instance and load a new one.
 
 ```c
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 typedef struct lp_ake_state lp_ake_state;   /* opaque, contains secret values */
 typedef struct lp_chain lp_chain;           /* opaque, chain key of one direction */
+typedef struct lp_secret lp_secret;         /* opaque, a secret key, erased when freed */
 
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
 int32_t lp_grid_snap_sticky(uint32_t precision_m, const char *prev_cell_ref, double lat, double lng,
@@ -455,42 +458,48 @@ int32_t lp_grid_snap_sticky(uint32_t precision_m, const char *prev_cell_ref, dou
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
 
-int32_t lp_identity_generate(lp_buffer *public_out, lp_buffer *secret_out);
-int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len, const uint8_t *bundle, size_t bundle_len,
+/* kind: 1 identity secret, 2 KEM secret, 3 pair key or server key (32 bytes) */
+int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
+int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);
+void    lp_secret_free(lp_secret *secret);
+
+int32_t lp_identity_generate(lp_buffer *public_out, lp_secret **secret_out);
+int32_t lp_identity_sign_bundle(const lp_secret *id_secret, const uint8_t *bundle, size_t bundle_len,
                                 uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
 int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
 
-int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
+int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
 
-int32_t lp_ake_start(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+/* purpose: 1 between two parties, 2 between a client and the server */
+int32_t lp_ake_start(uint8_t purpose, const lp_secret *own_secret, const uint8_t *own_signed, size_t own_signed_len,
                      const uint8_t *own_id, size_t own_id_len,
                      const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                      uint64_t now_unix_s, lp_ake_state **state_out, lp_buffer *init_msg_out);
-int32_t lp_ake_respond(const uint8_t *own_secret, size_t own_secret_len, const uint8_t *own_signed, size_t own_signed_len,
+int32_t lp_ake_respond(uint8_t purpose, const lp_secret *own_secret, const uint8_t *own_signed, size_t own_signed_len,
                        const uint8_t *own_id, size_t own_id_len,
                        const uint8_t *peer_id, size_t peer_id_len, const uint8_t *peer_signed, size_t peer_signed_len,
                        const uint8_t *init_msg, size_t init_len, uint64_t now_unix_s,
                        lp_ake_state **state_out, lp_buffer *resp_msg_out);
 int32_t lp_ake_finish(lp_ake_state *state, const uint8_t *resp_msg, size_t resp_len,
-                      uint8_t key_out[32], uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
+                      lp_secret **key_out, uint8_t pair_id_out[16], lp_buffer *confirm_msg_out);
 int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t confirm_len,
-                       uint8_t key_out[32], uint8_t pair_id_out[16]);
+                       lp_secret **key_out, uint8_t pair_id_out[16]);
 void    lp_ake_state_free(lp_ake_state *state);
 
 int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-int32_t lp_pet_chains(uint8_t k_ab[32], const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* overwrites k_ab */
+int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* takes the key out of k_ab */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-int32_t lp_pet_responder_msg(lp_chain *chain, const uint8_t k_srv[32], uint8_t grid, uint32_t cell, lp_buffer *msg_out);   /* one message per counter */
+int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, uint32_t cell, lp_buffer *msg_out);   /* then advances the chain */
 int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);                            /* one message per counter */
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
-int32_t lp_pet_server_eval(const uint8_t k_srv[32], const uint8_t *state, size_t state_len,
+int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
                            const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
-int32_t lp_pet_finish(const lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);
+int32_t lp_pet_finish(lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);   /* a result advances the chain */
 
 int32_t lp_release_verify(const uint8_t *checksums, size_t checksums_len,
                           const uint8_t *signature, size_t signature_len,
@@ -573,7 +582,7 @@ var band = bands.Between(a, b);
 | Node.js | npm `@lechnersystems/libproximity` | `napi-rs` |
 | Browser | npm `@lechnersystems/libproximity-wasm` | `wasm-pack` |
 
-All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: AGPL-3.0-only (GNU Affero General Public License, version 3). A program that includes the library falls under the same license: its users, also those who reach it only over a network, must be able to get its source code.
+All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers the file `SHA384SUMS` on the GitHub release, which lists the checksums of the package files attached there. No package manager checks this signature: a check means comparing the installed package file with `SHA384SUMS` by hand. The Swift package takes the `.xcframework` from the commit of the release tag and not from the release. The signature covers the zip file of that `.xcframework`, so checking the Swift path means comparing the unpacked zip with the files in the tag commit. License: AGPL-3.0-only (GNU Affero General Public License, version 3). A program that includes the library falls under the same license: its users, also those who reach it only over a network, must be able to get its source code.
 
 ## Limitations and open questions
 
@@ -581,6 +590,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
 - In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
+- Layer 3 has no margin and no time slots. `pet::cell` maps every position directly to its cell, so a peer that tests often sees each cell change in each of the three grids when it happens. The intersection of three cells is smaller than a cell of layer 1: at the smallest side length of 1000 m it is about 0.43 km². An application that wants the protection of the section Cell changes over time in layer 3 must hold back position updates itself.
 - Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing about the locations holds only if the positions of these parties do not reach it otherwise.
 - The conversion to MGRS relies on the crate `geoconvert` and through it on GeographicLib. It was not compared with the NGA formulas (NGA.SIG.0012).
 - The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions.
@@ -591,6 +601,9 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The messages of the equality test are not authenticated by the library. Without the binding of `pair_id` and role to an account, someone who knows a `pair_id` can use up messages or block a direction.
 - The server sees the metadata of the equality test: the `pair_id`, direction, counter, grid number and salt of every message, and when and how often a pair tests. With the binding to accounts it knows which accounts are paired. The locations and the result stay hidden from it.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
+- A server that colludes with one side includes the operator itself. An operator that controls an account paired with a user holds both roles and learns that user's cell in every run. The library cannot tell such an account from any other.
+- The equality test assumes a server that follows the protocol. A server that adds a value d to `m_A` before it answers makes A test the cell `a + d`: A reads a match exactly when `b = a + d`. A cannot detect the change. A server that also learns the result can test where B is relative to A, one guess per run. The protocol of the paper has no protection against this, and none is added here.
+- That the server does not learn the result holds for the messages of the test only. If the application acts differently after a match, for example stops after the first grid that matches, the server reads the result from that. The application must run all three grids every time and behave the same toward the server whatever the result.
 - The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
 - The signatures bind the KEM keys to an identity key. The application must establish who an identity key belongs to. If it does not, an active server can swap identity keys and read along. The application also handles revocation before expiry.

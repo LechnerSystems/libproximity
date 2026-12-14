@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace LibProximity;
@@ -179,8 +180,75 @@ public static class Limits
     };
 }
 
-/// <summary>A public key and its secret, both in the message format v1. Store the secret like a key.</summary>
-public readonly record struct KeyPair(byte[] PublicKey, byte[] SecretKey);
+/// <summary>Kind of a secret for <see cref="Secret.FromBytes"/>.</summary>
+public enum SecretKind
+{
+    /// <summary>The secret of an identity key.</summary>
+    Identity = 1,
+
+    /// <summary>The secret of a KEM key pair.</summary>
+    Kem = 2,
+
+    /// <summary>A pair key or a server key, 32 bytes.</summary>
+    Key = 3,
+}
+
+/// <summary>What a key exchange is for. Both sides must name the same purpose.</summary>
+public enum Purpose
+{
+    /// <summary>Two parties agree on a pair key.</summary>
+    Peer = 1,
+
+    /// <summary>A client and the server agree on the server key of the equality test.</summary>
+    Server = 2,
+}
+
+/// <summary>A secret key in the memory of the library. Its bytes leave the library only through <see cref="Export"/>.</summary>
+public sealed unsafe class Secret : IDisposable
+{
+    private readonly NativeHandle _handle;
+
+    internal Secret(lp_secret* secret) =>
+        _handle = new NativeHandle((nint)secret, static pointer => NativeMethods.lp_secret_free((lp_secret*)pointer));
+
+    /// <summary>Loads an exported secret and overwrites <paramref name="bytes"/> with zeros.</summary>
+    public static Secret FromBytes(SecretKind kind, Span<byte> bytes)
+    {
+        lp_secret* secret;
+        int code;
+        try
+        {
+            var kindByte = Native.Byte((int)kind);
+            fixed (byte* pointer = bytes)
+            {
+                code = NativeMethods.lp_secret_import(kindByte, pointer, (nuint)bytes.Length, &secret);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+        Native.Check(code);
+        return new Secret(secret);
+    }
+
+    /// <summary>The bytes of the secret, to keep it across restarts. Store them like a key.</summary>
+    public byte[] Export()
+    {
+        lp_buffer exported;
+        using var lease = Lease();
+        Native.Check(NativeMethods.lp_secret_export((lp_secret*)lease.Pointer, &exported));
+        return Native.Take(exported);
+    }
+
+    internal HandleLease Lease() => _handle.Lease();
+
+    /// <summary>Erases and frees the secret.</summary>
+    public void Dispose() => _handle.Dispose();
+}
+
+/// <summary>A public key in the message format v1 and its secret. Dispose the secret when it is no longer needed.</summary>
+public readonly record struct KeyPair(byte[] PublicKey, Secret SecretKey);
 
 /// <summary>Identity keys: ECDSA P-384 and ML-DSA-87, only for the hybrid signature.</summary>
 public static class Identity
@@ -188,18 +256,21 @@ public static class Identity
     /// <summary>Generates an identity key.</summary>
     public static unsafe KeyPair Generate()
     {
-        lp_buffer publicKey, secretKey;
+        lp_buffer publicKey;
+        lp_secret* secretKey;
         Native.Check(NativeMethods.lp_identity_generate(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), Native.Take(secretKey));
+        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
     }
 
     /// <summary>Signs a public KEM bundle with a validity period.</summary>
-    public static unsafe byte[] SignBundle(ReadOnlySpan<byte> identitySecret, ReadOnlySpan<byte> bundle, ulong notBeforeUnixS, ulong notAfterUnixS)
+    public static unsafe byte[] SignBundle(Secret identitySecret, ReadOnlySpan<byte> bundle, ulong notBeforeUnixS, ulong notAfterUnixS)
     {
+        ArgumentNullException.ThrowIfNull(identitySecret);
         lp_buffer signed;
-        fixed (byte* secretPointer = identitySecret, bundlePointer = bundle)
+        using var secret = identitySecret.Lease();
+        fixed (byte* bundlePointer = bundle)
         {
-            Native.Check(NativeMethods.lp_identity_sign_bundle(secretPointer, (nuint)identitySecret.Length, bundlePointer, (nuint)bundle.Length, notBeforeUnixS, notAfterUnixS, &signed));
+            Native.Check(NativeMethods.lp_identity_sign_bundle((lp_secret*)secret.Pointer, bundlePointer, (nuint)bundle.Length, notBeforeUnixS, notAfterUnixS, &signed));
         }
         return Native.Take(signed);
     }
@@ -231,20 +302,23 @@ public static class Kem
     /// <summary>Generates a KEM key pair.</summary>
     public static unsafe KeyPair Keypair()
     {
-        lp_buffer publicKey, secretKey;
+        lp_buffer publicKey;
+        lp_secret* secretKey;
         Native.Check(NativeMethods.lp_kem_keypair(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), Native.Take(secretKey));
+        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
     }
 }
 
-/// <summary>The own secret bundle, signed bundle and identity key, then the identity key and signed bundle of the peer.</summary>
-public readonly record struct AkeParties(byte[] OwnSecret, byte[] OwnSigned, byte[] OwnId, byte[] PeerId, byte[] PeerSigned);
+/// <summary>The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the identity key
+/// and signed bundle of the peer.</summary>
+public readonly record struct AkeParties(Purpose Purpose, Secret OwnSecret, byte[] OwnSigned, byte[] OwnId, byte[] PeerId, byte[] PeerSigned);
 
-/// <summary>The pair key (32 bytes), the identifier of the pair (16 bytes) and the confirmation message for the other side.</summary>
-public readonly record struct AkeResult(byte[] PairKey, byte[] PairId, byte[] ConfirmMessage);
+/// <summary>The agreed key, the identifier of the pair (16 bytes) and the confirmation message for the other side.
+/// The key is the pair key, or the server key after an exchange with the server.</summary>
+public readonly record struct AkeResult(Secret PairKey, byte[] PairId, byte[] ConfirmMessage);
 
-/// <summary>The pair key (32 bytes) and the identifier of the pair (16 bytes), which <see cref="Pet.Chains"/> takes.</summary>
-public readonly record struct Pair(byte[] PairKey, byte[] PairId);
+/// <summary>The agreed key and the identifier of the pair (16 bytes), which <see cref="Pet.Chains"/> takes.</summary>
+public readonly record struct Pair(Secret PairKey, byte[] PairId);
 
 /// <summary>A running authenticated key exchange. Contains secret values.</summary>
 public sealed unsafe class AkeState : IDisposable
@@ -263,12 +337,15 @@ public sealed unsafe class AkeState : IDisposable
     /// <summary>A, step 2. Send <see cref="Message"/> to B.</summary>
     public static AkeState Start(AkeParties parties, ulong nowUnixS)
     {
+        ArgumentNullException.ThrowIfNull(parties.OwnSecret);
+        var purpose = Native.Byte((int)parties.Purpose);
         lp_ake_state* state;
         lp_buffer message;
-        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned)
+        using var secret = parties.OwnSecret.Lease();
+        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned)
         {
             Native.Check(NativeMethods.lp_ake_start(
-                ownSecret, Native.Length(parties.OwnSecret), ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
+                purpose, (lp_secret*)secret.Pointer, ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
                 peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
@@ -277,40 +354,46 @@ public sealed unsafe class AkeState : IDisposable
     /// <summary>B, step 3. Send <see cref="Message"/> to A.</summary>
     public static AkeState Respond(AkeParties parties, ReadOnlySpan<byte> initMessage, ulong nowUnixS)
     {
+        ArgumentNullException.ThrowIfNull(parties.OwnSecret);
+        var purpose = Native.Byte((int)parties.Purpose);
         lp_ake_state* state;
         lp_buffer message;
-        fixed (byte* ownSecret = parties.OwnSecret, ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, init = initMessage)
+        using var secret = parties.OwnSecret.Lease();
+        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, init = initMessage)
         {
             Native.Check(NativeMethods.lp_ake_respond(
-                ownSecret, Native.Length(parties.OwnSecret), ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
+                purpose, (lp_secret*)secret.Pointer, ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
                 peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
     }
 
-    /// <summary>A, step 4. The state is used up.</summary>
+    /// <summary>A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.</summary>
     public AkeResult Finish(ReadOnlySpan<byte> respMessage)
     {
-        var (key, pairId) = (new byte[32], new byte[16]);
+        var pairId = new byte[16];
+        lp_secret* key;
         lp_buffer confirm;
         using var lease = _handle.Lease();
-        fixed (byte* resp = respMessage, keyPointer = key, pairPointer = pairId)
+        fixed (byte* resp = respMessage, pairPointer = pairId)
         {
-            Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, keyPointer, pairPointer, &confirm));
+            Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, &key, pairPointer, &confirm));
         }
-        return new AkeResult(key, pairId, Native.Take(confirm));
+        return new AkeResult(new Secret(key), pairId, Native.Take(confirm));
     }
 
-    /// <summary>B, step 5: returns the pair key and the identifier of the pair. The state is used up.</summary>
+    /// <summary>B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as
+    /// <see cref="Finish"/> does.</summary>
     public Pair Confirm(ReadOnlySpan<byte> confirmMessage)
     {
-        var (key, pairId) = (new byte[32], new byte[16]);
+        var pairId = new byte[16];
+        lp_secret* key;
         using var lease = _handle.Lease();
-        fixed (byte* confirm = confirmMessage, keyPointer = key, pairPointer = pairId)
+        fixed (byte* confirm = confirmMessage, pairPointer = pairId)
         {
-            Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, keyPointer, pairPointer));
+            Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, &key, pairPointer));
         }
-        return new Pair(key, pairId);
+        return new Pair(new Secret(key), pairId);
     }
 
     /// <summary>Erases and frees the state.</summary>
@@ -331,16 +414,17 @@ public static unsafe class Pet
         return cell;
     }
 
-    /// <summary>Starts one chain per direction from the pair key (32 bytes), which is overwritten with zeros.
-    /// <paramref name="pairId"/> has 16 bytes and comes from the key exchange.</summary>
-    public static (Chain Direction0, Chain Direction1) Chains(Span<byte> pairKey, ReadOnlySpan<byte> pairId)
+    /// <summary>Starts one chain per direction and takes the pair key out of <paramref name="pairKey"/>, which is
+    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange.</summary>
+    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId)
     {
-        Native.RequireLength(pairKey, 32);
+        ArgumentNullException.ThrowIfNull(pairKey);
         Native.RequireLength(pairId, 16);
         lp_chain* direction0, direction1;
-        fixed (byte* key = pairKey, pair = pairId)
+        using var key = pairKey.Lease();
+        fixed (byte* pair = pairId)
         {
-            Native.Check(NativeMethods.lp_pet_chains(key, pair, &direction0, &direction1));
+            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &direction0, &direction1));
         }
         return (new Chain(direction0), new Chain(direction1));
     }
@@ -356,15 +440,15 @@ public static unsafe class Pet
         return Native.Take(next);
     }
 
-    /// <summary>Server: answers a message from A. Save the new state in the same indivisible step.
-    /// <paramref name="serverKey"/> has 32 bytes.</summary>
-    public static ServerAnswer ServerEval(ReadOnlySpan<byte> serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage)
+    /// <summary>Server: answers a message from A. Save the new state in the same indivisible step.</summary>
+    public static ServerAnswer ServerEval(Secret serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage)
     {
-        Native.RequireLength(serverKey, 32);
+        ArgumentNullException.ThrowIfNull(serverKey);
         lp_buffer answer, next;
-        fixed (byte* key = serverKey, statePointer = state, message = initiatorMessage)
+        using var key = serverKey.Lease();
+        fixed (byte* statePointer = state, message = initiatorMessage)
         {
-            Native.Check(NativeMethods.lp_pet_server_eval(key, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, &answer, &next));
+            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, &answer, &next));
         }
         return new ServerAnswer(Native.Take(answer), Native.Take(next));
     }
@@ -398,28 +482,29 @@ public sealed unsafe class Chain : IDisposable
         return Native.Take(exported);
     }
 
-    /// <summary>Advances the chain to a larger counter and erases the old chain key.</summary>
+    /// <summary>Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
+    /// does nothing as long as that counter has not given its message.</summary>
     public void Advance(ulong toCounter)
     {
         using var lease = _handle.Lease();
         Native.Check(NativeMethods.lp_pet_chain_advance((lp_chain*)lease.Pointer, toCounter));
     }
 
-    /// <summary>B: masks the own cell. <paramref name="serverKey"/> has 32 bytes. A counter gives one message:
-    /// a second call at the same counter throws <see cref="ErrorCode.StaleCounter"/>.</summary>
-    public byte[] ResponderMsg(ReadOnlySpan<byte> serverKey, byte grid, uint cell)
+    /// <summary>B: masks the own cell. The call moves the chain to the next counter and erases the chain key of this
+    /// run, so the message cannot be created again: keep it until it is sent.</summary>
+    public byte[] ResponderMsg(Secret serverKey, byte grid, uint cell)
     {
-        Native.RequireLength(serverKey, 32);
+        ArgumentNullException.ThrowIfNull(serverKey);
         lp_buffer message;
         using var lease = _handle.Lease();
-        fixed (byte* key = serverKey)
-        {
-            Native.Check(NativeMethods.lp_pet_responder_msg((lp_chain*)lease.Pointer, key, grid, cell, &message));
-        }
+        using var key = serverKey.Lease();
+        Native.Check(NativeMethods.lp_pet_responder_msg((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, grid, cell, &message));
         return Native.Take(message);
     }
 
-    /// <summary>A: masks the own cell. A counter gives one message, as in <see cref="ResponderMsg"/>.</summary>
+    /// <summary>A: masks the own cell. A counter gives one message: a second call at the same counter throws
+    /// <see cref="ErrorCode.StaleCounter"/>. The chain stays at this counter until <see cref="Finish"/> has read the
+    /// answer.</summary>
     public byte[] InitiatorMsg(byte grid, uint cell)
     {
         lp_buffer message;
@@ -428,7 +513,8 @@ public sealed unsafe class Chain : IDisposable
         return Native.Take(message);
     }
 
-    /// <summary>A: true when both sides are in the same cell of this grid.</summary>
+    /// <summary>A: true when both sides are in the same cell of this grid. A result moves the chain to the next
+    /// counter and erases the chain key of this run.</summary>
     public bool Finish(byte grid, ReadOnlySpan<byte> serverMessage)
     {
         bool equal;
@@ -529,10 +615,15 @@ internal static unsafe class Native
         return Encoding.UTF8.GetString(bytes, 0, bytes.Length - 1);
     }
 
-    /// <summary>The reference of a cell as a C string.</summary>
+    /// <summary>The reference of a cell as a C string. A NUL byte inside the reference would end the C string
+    /// early, so the library would read another reference than the one the app passed.</summary>
     public static byte[] Text(Cell cell)
     {
         ArgumentNullException.ThrowIfNull(cell.Reference);
+        if (cell.Reference.Contains('\0'))
+        {
+            throw new LibProximityException(ErrorCode.Malformed);
+        }
         var bytes = new byte[Encoding.UTF8.GetByteCount(cell.Reference) + 1];
         Encoding.UTF8.GetBytes(cell.Reference, bytes);
         return bytes;
@@ -548,4 +639,8 @@ internal static unsafe class Native
     }
 
     public static nuint Length(byte[]? bytes) => (nuint)(bytes?.Length ?? 0);
+
+    /// <summary>An enum value as the byte the library takes. A cast alone would wrap a value beyond the range.</summary>
+    public static byte Byte(int value) =>
+        value is >= 0 and <= byte.MaxValue ? (byte)value : throw new LibProximityException(ErrorCode.InvalidConfig);
 }
