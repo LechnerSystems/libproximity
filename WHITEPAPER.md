@@ -166,7 +166,7 @@ Flow, numbered as in the figure:
 1. B's chain stands at `c_n`. B draws a salt, computes `(k1, k2)` from `F(c_n, …)` and r from `F(k_B, …)`, and creates `m_B = r·(b + k1) + k2`. B then advances the chain to `c_{n+1}` and deletes `c_n`. B sends `m_B` with direction, counter, grid number and the salt to the server. The server rejects the message if the counter is not larger than the last one.
 2. A fetches the current counter from the server and aborts if A has already used it.
 3. A advances its chain to `c_n`, computes k1 and k2, and sends `m_A = a + k1`.
-4. The server computes r with the salt that came with `m_B`, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer.
+4. The server computes r with the salt that came with `m_B`, answers with `m = r·m_A - m_B`, and deletes `m_B` in the same step. For each message from B there is exactly one answer. The server answers only while `m_B` is younger than the maximum age (section Server state).
 5. A checks whether `m + k2 = 0` holds. If so, both are in the same cell, otherwise not. A then advances the chain to `c_{n+1}` and deletes `c_n`.
 
 The paper shows the following properties for this protocol:
@@ -201,6 +201,17 @@ The messages of the equality test carry no authentication of their own. Someone 
 - The server keeps one `PetServerState` per `pair_id` and direction.
 
 How the server learns the `pair_id` is up to the application. A server that relays the key exchange can compute it from the two identity keys and the two messages, because all inputs are public. These rules are the project's own definitions.
+
+### Server state
+
+The server keeps one `PetServerState` per `pair_id` and direction. Each `m_B` gets one answer only if the server never answers twice from the same state. The library stores nothing, so the application must ensure this. Four cases break it:
+
+- **Parallel requests:** Two requests read the same state and both answer. The state carries a revision number that every change raises. The application stores a new state only if the stored one still has the revision the call started from, and sends the answer only after that write succeeded.
+- **Answer before the write:** If the answer goes out and the write then fails, the old state still holds `m_B`. The application writes first and answers afterwards.
+- **Stale replica:** A replica that lags behind returns a state from before the last answer. The conditional write then fails, as long as it goes to the primary.
+- **Rollback or restore:** A database that is rolled back or restored from a backup brings answered messages back, and the revision cannot show that. After a restore the application retires every pair whose state could have changed since the backup: it discards the state, refuses further messages for that `pair_id`, and both parties run a new key exchange.
+
+The server also stores when each `m_B` arrived and answers it only up to a maximum age that the application sets. There is no default value. A peer therefore cannot test against an old position or save up messages: the state holds up to 32 open `m_B`, and without the limit A could work through them later in one burst. A restored state also yields nothing once its messages are older than this age. The revision, the arrival time and the maximum age are the project's own definitions.
 
 ### Query budget
 
@@ -420,9 +431,10 @@ ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes
 ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
 pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> Result<ResponderMsg, Error>   // B, then advances the chain by one step
 pet::initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error>                    // A, one message per counter
-pet::server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error>            // server, rejects old counters
-pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg)
-    -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B
+pet::server_store(s: &PetServerState, b: &ResponderMsg, at_unix_s: u64) -> Result<PetServerState, Error>   // server, rejects old counters, keeps the time of arrival
+pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg, at_unix_s: u64, max_age_s: u32)
+    -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B, Expired beyond max_age_s
+PetServerState::revision(&self) -> u64                                                               // raised by every change, for the conditional write
 PetServerState::to_bytes(&self) -> Vec<u8>, PetServerState::from_bytes(bytes: &[u8]) -> Result<PetServerState, Error>   // empty input is a new state
 pet::finish(chain: &mut ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>                     // A, a result advances the chain by one step
 
@@ -430,7 +442,7 @@ pet::finish(chain: &mut ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error
 release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKey) -> Result<(), Error>
 ```
 
-The server stores `PetServerState` per `pair_id` and direction and accepts messages only from the account that holds the role (section Binding to accounts). The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
+The server stores `PetServerState` per `pair_id` and direction and accepts messages only from the account that holds the role (section Binding to accounts). The application stores the state that `server_eval` returns before it sends the answer, and only if the stored state still has the revision the call started from (section Server state). Otherwise two answers to the same `m_B` can be forced.
 
 `responder_msg` advances the chain by one step and deletes the chain key of the run. The message cannot be created again, so B keeps it until it is sent. `initiator_msg` marks the counter of the chain as used. A second call at the same counter fails with `StaleCounter`, whatever the grid. `finish` advances the chain by one step when it returns a result. On an error the chain stays as it was. A device that keeps its chains across restarts stores the exported chain after the call and before it sends the message.
 
@@ -492,9 +504,12 @@ int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_cha
 void    lp_pet_chain_free(lp_chain *chain);
 int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, uint32_t cell, lp_buffer *msg_out);   /* then advances the chain */
 int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);                            /* one message per counter */
-int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
+int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len,
+                            uint64_t at_unix_s, lp_buffer *state_out);
 int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
-                           const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
+                           const uint8_t *a_msg, size_t a_len, uint64_t at_unix_s, uint32_t max_age_s,
+                           lp_buffer *msg_out, lp_buffer *state_out);   /* Expired beyond max_age_s */
+int32_t lp_pet_server_revision(const uint8_t *state, size_t state_len, uint64_t *revision_out);
 int32_t lp_pet_finish(lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);   /* a result advances the chain */
 
 int32_t lp_release_verify(const uint8_t *checksums, size_t checksums_len,
@@ -524,12 +539,12 @@ All numbers are big-endian. Messages with keys or signatures start with version,
 | `ReleaseSignature` | Version `0x01` · suite · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
 | `LimitState` | Version `0x01` · type `0x0B` · end of lockout i64 · last position: flag 1 B, then cell and time i64 if the flag is 1 · count u16, then per own cell: cell, time i64 · count u16, then per query: target 16 B, cell, time i64 | variable |
 | `SybilState` | Version `0x01` · type `0x0C` · count u16, then per account: account 16 B, time i64 | 4 B + 24 B per account |
-| `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, salt 16 B, value `m_B` 5 B | 29 B + 30 B per open `m_B` |
+| `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · revision u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, time of arrival u64, salt 16 B, value `m_B` 5 B | 37 B + 38 B per open `m_B` |
 | `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
 | `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
 | `ChainKey` | Version `0x01` · type `0x10` · `pair_id` 16 B · direction 1 B · counter u64 · flag 1 B, 1 once the counter has given its message · chain key 32 B | 60 B |
 
-The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In the stored states a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64.
+The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In `LimitState` and `SybilState` a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64. The time of arrival in `PetServerState` is a u64.
 
 Both signatures in the `SignedBundle` cover the `PublicBundle` and the two times. The messages of the equality test carry no suite byte. Their values are numbers modulo p and need 33 bits, that is 5 bytes. The receiver rejects values that are not smaller than p.
 
@@ -549,7 +564,7 @@ A new format version gets a new version byte and a new `domain_sep`.
 | `StaleCounter` | 8 | Counter not larger than the last one, `m_B` already evaluated, the messages from A and B carry different counters, or a second message from a chain at the same counter |
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
 | `UnsupportedSuite` | 10 | Unknown suite byte |
-| `Expired` | 11 | The signed key is not yet valid or no longer valid |
+| `Expired` | 11 | The signed key is not yet valid or no longer valid, `m_B` is older than the maximum age |
 | `Internal` | 12 | A defect inside the library. The C ABI returns it when a function panics |
 
 In Rust this is an `enum Error`. The bindings map the code to the usual form of the language: `LibProximityException` in .NET, `throws` in Kotlin and Swift, `Error` with `code` in JavaScript.
