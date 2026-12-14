@@ -26,6 +26,8 @@ const MSG_LEN: usize = 33;
 /// Number of the hexagonal cell of `p` in grid 0, 1 or 2 with side length `side_m` (at least 1000 m).
 ///
 /// Two points of one latitude strip that are closer than `sqrt(3)/2 * side_m` share a cell in at least one grid.
+/// A hexagon that the edge of the strip or the 180th meridian cuts is not a cell of its own: its points count
+/// toward a complete hexagon next to it.
 pub fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
     if grid > 2 || side_m < 1000 {
         return Err(Error::InvalidConfig);
@@ -33,12 +35,15 @@ pub fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
     let (lat, lng) = validate(p)?;
     let a = f64::from(side_m);
 
-    // Strip of one degree of latitude, laid out flat.
+    // Strip of one degree of latitude, laid out flat. It reaches from -half_width to half_width and is `height` high.
     let south = lat.floor();
     let t = south as i64 + 90;
+    let half_width = EARTH_RADIUS_M * (south + 0.5).to_radians().cos() * core::f64::consts::PI;
+    let height = EARTH_RADIUS_M.to_radians();
     let x = EARTH_RADIUS_M * (south + 0.5).to_radians().cos() * lng.to_radians();
     // The second grid is shifted by (0, a), the third by (0, -a).
-    let y = EARTH_RADIUS_M * (lat - south).to_radians() - [0.0, a, -a][usize::from(grid)];
+    let shift = [0.0, a, -a][usize::from(grid)];
+    let y = EARTH_RADIUS_M * (lat - south).to_radians() - shift;
 
     // Nearest centre among the rounded axial coordinate and its neighbours. Centres are at
     // (sqrt(3) * a * (q + r/2), 1.5 * a * r). On a tie the smaller r wins, then the smaller q.
@@ -58,7 +63,26 @@ pub fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
             }
         }
     }
-    let (_, r, q) = best.ok_or(Error::InvalidCoordinate)?;
+    let (_, nearest_r, nearest_q) = best.ok_or(Error::InvalidCoordinate)?;
+
+    // A hexagon reaches from a below its centre to a above it. In the rows from `first_row` to `last_row` no
+    // hexagon is cut by the south or north edge of the strip. A point of another row counts toward the nearest
+    // of these rows, and there toward the hexagon with the nearest centre. On a tie the smaller q wins.
+    let first_row = ((a - shift) / (1.5 * a)).ceil() as i64;
+    let last_row = ((height - shift - a) / (1.5 * a)).floor() as i64;
+    // A strip lower than a hexagon has no such row. Then the lowest row counts whose hexagons start in the strip.
+    let r = nearest_r.clamp(first_row, last_row.max(first_row));
+    let q = if r == nearest_r {
+        nearest_q
+    } else {
+        (x / (sqrt3 * a) - r as f64 / 2.0 - 0.5).ceil() as i64
+    };
+    // A hexagon is sqrt(3) * a wide. In a row, the 180th meridian cuts the hexagons outside `first_q..=last_q`.
+    // Their points count toward the nearest hexagon inside.
+    let columns = half_width / (sqrt3 * a) - 0.5;
+    let first_q = (-columns - r as f64 / 2.0).ceil() as i64;
+    let last_q = (columns - r as f64 / 2.0).floor() as i64;
+    let q = q.clamp(first_q, last_q.max(first_q));
 
     // For side lengths from 1000 m both fields fit. The check guards the encoding.
     let (r, q) = (r + 2, q + 32_768);
@@ -750,8 +774,10 @@ mod tests {
     #[test]
     fn cell_number_follows_the_definition() {
         let n = |grid, lat, lng| cell(grid, 1000, LatLng { lat, lng }).unwrap();
-        // South-west corner of strip 48 on the prime meridian: x = 0, y = 0, so q = 0 and r = 0 in the first grid.
-        assert_eq!(n(0, 48.0, 0.0), 138 << 24 | 2 << 16 | 32_768);
+        // South-west corner of strip 48 on the prime meridian: x = 0 and y = 0. The edge of the strip cuts row 0
+        // of the first grid, so the point counts toward row 1. There x = 0 lies exactly between the centres of
+        // q = -1 and q = 0. On a tie the smaller q wins.
+        assert_eq!(n(0, 48.0, 0.0), 138 << 24 | 3 << 16 | 32_767);
         // 1500 m further north lies the centre of row 1 at x = sqrt(3) * 500 m: about 0.01165 degrees east in this strip.
         assert_eq!(
             n(0, 48.0 + (1500.0f64 / EARTH_RADIUS_M).to_degrees(), 0.01165),
@@ -762,12 +788,15 @@ mod tests {
             n(1, 48.0 + (1000.0f64 / EARTH_RADIUS_M).to_degrees(), 0.0),
             138 << 24 | 2 << 16 | 32_768
         );
-        // The third grid is shifted south by a: 500 m north of the corner is its row 1. There x = 0 lies exactly
-        // between the centres of q = -1 and q = 0. On a tie the smaller q wins.
+        // The third grid is shifted south by a: its row 1 has its centre 500 m north of the corner and is cut by
+        // the edge of the strip. Row 2 is complete and has a centre at x = 0 for q = -1.
         assert_eq!(
             n(2, 48.0 + (500.0f64 / EARTH_RADIUS_M).to_degrees(), 0.0),
-            138 << 24 | 3 << 16 | 32_767
+            138 << 24 | 4 << 16 | 32_767
         );
+        // West of the 180th meridian the last hexagon of a row is cut. Its points count toward the one before it.
+        assert_eq!(n(0, 48.5, 180.0), n(0, 48.5, -179.999));
+        assert_eq!(n(0, 48.5, 179.999), n(0, 48.5, 179.98));
         // Strip numbers at the limits of the range, and negative q west of Greenwich.
         assert_eq!(n(0, -80.0, 0.0) >> 24, 10);
         assert_eq!(n(0, 83.999, 0.0) >> 24, 173);
@@ -827,17 +856,112 @@ mod tests {
         }
     }
 
-    /// Within a strip, two points closer than sqrt(3)/2 * a share a cell in at least one of the three grids.
-    #[test]
-    fn close_points_share_a_cell_in_some_grid() {
-        let a = 1000.0;
+    /// Numbers between 0 and 1, the same in every run.
+    fn random_numbers() -> impl FnMut() -> f64 {
         let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
-        let mut random = || {
+        move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed >> 11) as f64 / (1u64 << 53) as f64
-        };
+        }
+    }
+
+    /// Smallest area, in units of a^2, in which a point keeps its cell number in all three grids. Looks at a
+    /// window of 8 a around `center` and leaves out the areas that reach the edge of the window. The area is
+    /// measured in the plane of the strip, which has the east-west scale of the middle of the strip.
+    fn smallest_area(side: u32, center: LatLng) -> f64 {
+        let (steps, step) = (160i32, f64::from(side) / 40.0);
+        let north_per_deg = EARTH_RADIUS_M.to_radians();
+        let east_per_deg = north_per_deg * center.lat.to_radians().cos();
+        let mut areas = std::collections::HashMap::<[u32; 3], (f64, bool)>::new();
+        for i in -steps..steps {
+            for j in -steps..steps {
+                let lng = center.lng + (f64::from(j) + 0.5) * step / east_per_deg;
+                let p = LatLng {
+                    lat: center.lat + (f64::from(i) + 0.5) * step / north_per_deg,
+                    lng: if lng > 180.0 { lng - 360.0 } else { lng },
+                };
+                let area = areas
+                    .entry([0, 1, 2].map(|grid| cell(grid, side, p).unwrap()))
+                    .or_default();
+                area.0 += (p.lat.floor() + 0.5).to_radians().cos() / center.lat.to_radians().cos();
+                area.1 |= i == -steps || i == steps - 1 || j == -steps || j == steps - 1;
+            }
+        }
+        let inside = areas.values().filter(|a| !a.1).map(|a| a.0);
+        inside.fold(f64::INFINITY, f64::min) / 1600.0
+    }
+
+    /// A peer with spoofed positions narrows a party down to the area in which all three cell numbers stay the
+    /// same. Away from the edges that is one sixth of a hexagon, sqrt(3)/4 * a^2. The edges of a strip and the
+    /// 180th meridian cut hexagons, and no cut piece may give a smaller area.
+    #[test]
+    fn no_area_is_smaller_than_a_sixth_of_a_hexagon() {
+        let sixth = 3f64.sqrt() / 4.0;
+        for side in [1000, 1300] {
+            for (lat, lng) in [
+                (48.5, 16.0),  // inside a strip
+                (48.0, 16.0),  // edge between two strips
+                (0.0, -78.5),  // equator
+                (83.0, 16.0),  // far north, where the strips are narrow
+                (48.5, 180.0), // 180th meridian
+                (48.0, 180.0), // both
+            ] {
+                let smallest = smallest_area(side, LatLng { lat, lng });
+                assert!(
+                    smallest > 0.93 * sixth,
+                    "side {side} at {lat} {lng}: {smallest}"
+                );
+            }
+        }
+    }
+
+    /// The guarantee of the next test also holds for points next to the edge of their strip.
+    #[test]
+    fn close_points_share_a_cell_at_the_edges_of_a_strip() {
+        let mut random = random_numbers();
+        let north_per_deg = EARTH_RADIUS_M.to_radians();
+        let east_per_deg = north_per_deg * 48.5f64.to_radians().cos();
+        let height = north_per_deg;
+        for side in [1000u32, 1300] {
+            let a = f64::from(side);
+            for round in 0..30_000 {
+                // A point within 4 a of the south edge, the north edge or the 180th meridian of strip 48.
+                let (edge, along) = (random() * 4.0 * a, random() * 50_000.0);
+                let (x, y) = match round % 3 {
+                    0 => (along, edge),
+                    1 => (along, height - edge),
+                    _ => (-edge, 5_000.0 + along),
+                };
+                let (distance, angle) = (
+                    random() * 0.999 * 3f64.sqrt() / 2.0 * a,
+                    random() * core::f64::consts::TAU,
+                );
+                let (x2, y2) = (x + distance * angle.cos(), y + distance * angle.sin());
+                // The second point must lie in the same strip and on the same side of the meridian.
+                if !(0.0..height * 0.999_999).contains(&y2) || (round % 3 == 2 && x2 > 0.0) {
+                    continue;
+                }
+                let origin = if round % 3 == 2 { 180.0 } else { 16.0 };
+                let at = |x: f64, y: f64| LatLng {
+                    lat: 48.0 + y / north_per_deg,
+                    lng: origin + x / east_per_deg,
+                };
+                let (first, second) = (at(x, y), at(x2, y2));
+                let shared = (0..3).any(|grid| {
+                    cell(grid, side, first).unwrap() == cell(grid, side, second).unwrap()
+                });
+                assert!(shared, "side {side}: {first:?} {second:?}");
+            }
+        }
+    }
+
+    /// Within a strip, two points closer than sqrt(3)/2 * a share a cell in at least one of the three grids.
+    #[test]
+    fn close_points_share_a_cell_in_some_grid() {
+        let a = 1000.0;
+        let mut random = random_numbers();
         let east_per_deg = (EARTH_RADIUS_M * 48.5f64.to_radians().cos()).to_radians();
         let north_per_deg = EARTH_RADIUS_M.to_radians();
         for _ in 0..20_000 {
