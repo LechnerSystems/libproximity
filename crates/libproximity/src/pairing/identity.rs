@@ -59,9 +59,10 @@ impl SignedBundle {
         )
     }
 
-    /// SHA-384 of the signed key. Identifies it, for example in a revocation list.
+    /// SHA-384 of the signed key: the message without its two signatures. Identifies it, for example in a
+    /// revocation list. A valid signature has more than one encoding, so the signatures stay out.
     pub fn id(&self) -> [u8; 48] {
-        Sha384::digest(&self.0[..]).into()
+        Sha384::digest(&self.0[..SIGNED_PART.end]).into()
     }
 }
 
@@ -348,6 +349,47 @@ mod tests {
             "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE4699EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8",
         );
         assert_eq!(signature.to_bytes().as_slice(), expected.as_slice());
+    }
+
+    /// ECDSA accepts (r, n - s) for every valid (r, s), and ML-DSA signs with fresh randomness. Neither
+    /// may give the same signed key a second identifier, or a revoked key would leave the revocation list.
+    #[test]
+    fn id_does_not_depend_on_the_signatures() {
+        // Order n of the P-384 group (NIST SP 800-186, section 3.2.1.4).
+        let n = hex(
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973",
+        );
+        let (id, secret) = generate().unwrap();
+        let (bundle, _) = kem::keypair().unwrap();
+        let signed = sign_bundle(&secret, &bundle, 1_000, 2_000).unwrap();
+
+        let mut bytes = signed.as_bytes().to_vec();
+        let s = &mut bytes[HEADER_LEN + BUNDLE_LEN + 16 + 48..][..48];
+        let mut borrow = 0;
+        for i in (0..48).rev() {
+            let digit = i16::from(n[i]) - i16::from(s[i]) - borrow;
+            borrow = i16::from(digit < 0);
+            s[i] = (digit + 256 * borrow) as u8;
+        }
+        let mirrored = SignedBundle::from_bytes(&bytes).unwrap();
+        assert_ne!(mirrored, signed);
+        assert_eq!(verify_bundle(&id, &mirrored, 1_500).unwrap(), bundle);
+        assert_eq!(mirrored.id(), signed.id());
+        assert_eq!(
+            sign_bundle(&secret, &bundle, 1_000, 2_000).unwrap().id(),
+            signed.id()
+        );
+
+        // Another validity period or another key is another signed key.
+        assert_ne!(
+            sign_bundle(&secret, &bundle, 1_000, 2_001).unwrap().id(),
+            signed.id()
+        );
+        let (other, _) = kem::keypair().unwrap();
+        assert_ne!(
+            sign_bundle(&secret, &other, 1_000, 2_000).unwrap().id(),
+            signed.id()
+        );
     }
 
     #[test]
