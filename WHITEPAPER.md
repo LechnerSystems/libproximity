@@ -373,6 +373,8 @@ The estimate follows the definitions of the KU Leuven study. From three position
 
 The app provides an adapter with two functions: set the own position, and query a distance or a list. The suite runs as a command-line tool and as a CI step.
 
+A reference application in the repository (`tests/harness_reference.rs`) runs the suite in CI. It uses the 10 km grid, the bands 10, 25, 50 and 100 km, 70 m/s with a lockout of 600 s, 6 cells per hour, 3 own cells per target in 24 hours, and 2 accounts per origin per hour. All seven scenarios pass. Trilateration lands 5,675 m from the test position, which is inside the cell. The same suite against an application that returns exact distances fails every scenario and locates the test account to 35 m. These values are an example and no recommendation. The suite checks that answers stay the same within a cell. It does not repeat the measurements of the KU Leuven study against real apps.
+
 The suite may only run against your own systems or with the operator's permission, and only with your own test accounts. Findings in third-party apps go to the operator first through responsible disclosure.
 
 ## Interfaces
