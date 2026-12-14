@@ -12,6 +12,8 @@ env:
   CARGO_TERM_COLOR: always
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
+  # Miri and cargo-fuzz need a nightly compiler. shortcut: Dependabot does not update this date, raise it by hand.
+  NIGHTLY: nightly-2026-12-10
 
 defaults:
   run:
@@ -35,6 +37,8 @@ jobs:
         run: cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
       - name: Tests without layer 3
         run: cargo test -p libproximity --locked
+      - name: API documentation
+        run: RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
       - name: Generated C# file is up to date
         run: |
           cargo build -p libproximity-ffi --features csharp --locked
@@ -83,6 +87,37 @@ jobs:
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" check --workspace --all-targets --all-features --locked
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - name: Undefined behaviour in the C ABI
+        # The unsafe code sits in libproximity-ffi. Its tests call every kind of C function once.
+        run: cargo "+$NIGHTLY" miri test -p libproximity-ffi --locked
+
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Parsers
+        # Short on purpose: it catches crashes from a change. Longer runs belong on a machine of their own.
+        run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=120
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash
+          path: fuzz/artifacts
+          if-no-files-found: ignore
 
   native:
     name: Native ${{ matrix.rid }}
