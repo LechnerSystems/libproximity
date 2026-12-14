@@ -63,7 +63,7 @@ assert.ok(a.secret instanceof lp.Secret);
 const exported = a.secret.export();
 const reloaded = lp.Secret.fromBytes(lp.SecretKind.Kem, exported);
 assert.deepEqual(Buffer.from(exported), Buffer.alloc(exported.length));
-assert.equal(code(() => lp.Secret.fromBytes(4, new Uint8Array(32))), 2);
+assert.equal(code(() => lp.Secret.fromBytes(4, Buffer.alloc(32))), 2);
 assert.equal(code(() => lp.identitySignBundle(reloaded, lp.kemKeypair().publicKey, now - 10n, now + 10n)), 5);
 
 const parties = (own, peer) => ({ ownSigned: own.signed, ownId: own.id, peerId: peer.id, peerSigned: peer.signed });
@@ -88,7 +88,7 @@ const [aChain] = lp.petChains(finished.pairKey, finished.pairId);
 const [bChain] = lp.petChains(bPair.pairKey, bPair.pairId);
 // The pair key is gone from its object.
 assert.equal(code(() => finished.pairKey.export()), 3);
-const serverKey = lp.Secret.fromBytes(lp.SecretKind.Key, new Uint8Array(32).fill(5));
+const serverKey = lp.Secret.fromBytes(lp.SecretKind.Key, Buffer.alloc(32, 5));
 assert.equal(code(() => bChain.responderMsg(a.secret, 0, 1)), 5);
 const here = lp.petCell(0, 1000, 48.2082, 16.3738);
 const elsewhere = lp.petCell(0, 1000, 48.3, 16.5);

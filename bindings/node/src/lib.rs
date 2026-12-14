@@ -33,7 +33,7 @@ fn js<T>(env: &Env, result: bridge::Result<T>) -> Result<T> {
     result.map_err(|code| fail(env, code))
 }
 
-const MALFORMED: i32 = 3;
+const INVALID_CONFIG: i32 = 2;
 
 /// A number as an unsigned integer of the parameter's type. Node.js would wrap a value beyond the range and
 /// cut off a fraction without a word.
@@ -41,17 +41,19 @@ fn whole<T: TryFrom<u32>>(env: &Env, value: f64) -> Result<T> {
     js(env, bridge::whole(value))
 }
 
+/// A `bigint` as a 64-bit number. A negative value or one beyond the range fails like any other number
+/// outside the range of its parameter.
 fn unsigned(env: &Env, value: &BigInt) -> Result<u64> {
     match value.get_u64() {
         (_, v, true) => Ok(v),
-        _ => Err(fail(env, MALFORMED)),
+        _ => Err(fail(env, INVALID_CONFIG)),
     }
 }
 
 fn signed(env: &Env, value: &BigInt) -> Result<i64> {
     match value.get_i64() {
         (v, true) => Ok(v),
-        _ => Err(fail(env, MALFORMED)),
+        _ => Err(fail(env, INVALID_CONFIG)),
     }
 }
 
@@ -162,12 +164,13 @@ impl Secret {
 
 #[napi]
 impl Secret {
-    /// Loads an exported secret and overwrites `bytes` with zeros. `kind` is a value of `SecretKind`.
+    /// Loads an exported secret and overwrites `bytes`, a `Buffer`, with zeros. `kind` is a value of
+    /// `SecretKind`.
     #[napi(factory)]
     pub fn from_bytes(env: &Env, kind: f64, mut bytes: BufferSlice) -> Result<Secret> {
         let kind = bridge::whole(kind);
         // Erased also when the kind is refused.
-        let secret = bridge::Secret::import(kind.unwrap_or(0), bytes.as_mut());
+        let secret = bridge::Secret::import(kind.unwrap_or(0), &mut bytes);
         js(env, kind)?;
         Ok(js(env, secret)?.into())
     }
