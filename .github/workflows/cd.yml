@@ -1,4 +1,8 @@
-# Publishes a release. Start it by hand on main after the version in Cargo.toml was raised.
+# Publishes a release. Start it by hand on main.
+#
+# The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
+# in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
+# before a release.
 #
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that only adds the Swift package: Package.swift, the generated Swift code and the .xcframework.
@@ -37,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          version=$(sh .github/version.sh --apply)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           # The tag exists when an earlier attempt failed after it was pushed.
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
@@ -87,7 +91,7 @@ jobs:
           gradle -p bindings/android assembleRelease -PlibVersion="$VERSION"
           cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
           (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
-          (cd bindings/wasm/pkg && npm pack --pack-destination ../../../dist)
+          (cd bindings/wasm/pkg && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../../dist)
           (cd dist && sha384sum -- * > SHA384SUMS)
           cat dist/SHA384SUMS
       - name: Release signature
@@ -108,13 +112,15 @@ jobs:
           cp bindings/swift/Package.swift.in Package.swift
           mkdir -p bindings/swift/Sources/LibProximity
           cp apple/LibProximity.swift bindings/swift/Sources/LibProximity/
-          git add --force Package.swift bindings/swift/Sources/LibProximity/LibProximity.swift bindings/swift/LibProximityFFI.xcframework
+          # Cargo.toml and Cargo.lock carry the release version, for users who depend on the tag through git.
+          git add --force Package.swift bindings/swift/Sources/LibProximity/LibProximity.swift bindings/swift/LibProximityFFI.xcframework \
+            Cargo.toml Cargo.lock
           if [ "${TAG_EXISTS:-}" = true ]; then
             # Same files as in the tag: this run finishes the release that an earlier attempt started.
             if git diff --cached --quiet "v$VERSION"; then
               exit 0
             fi
-            echo "::error::The tag v$VERSION exists with other content than this run built. To finish a failed release, choose 'Re-run failed jobs' on that run. For new code, raise the version in Cargo.toml."
+            echo "::error::The tag v$VERSION exists with other content than this run built. To finish a failed release, choose 'Re-run failed jobs' on that run. A new release needs a new commit."
             exit 1
           fi
           git config user.name "github-actions[bot]"

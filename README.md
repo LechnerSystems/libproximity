@@ -25,7 +25,7 @@ Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 
 ```toml
 [dependencies]
-libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v0.1.0" }
+libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v0.1.263450827" } # tag of a release
 ```
 
 ```rust
@@ -106,8 +106,14 @@ cd bindings/node && npm ci && npm run build && npm test
 
 ## Releases
 
-1. Raise `version` in `Cargo.toml` and merge the change to `main`.
-2. Start the workflow `Continuous Deployment` on `main`.
+A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. Major and minor are the first two parts
+of `version` in `Cargo.toml` and are raised by hand. The patch number is the time of the released commit in
+UTC: two digits of the year, the day of the year, hour and minute. All packages of a release carry the same
+version. `sh .github/version.sh` prints the version of the commit that is checked out.
+
+To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`. To raise major
+or minor first, change `version` in `Cargo.toml` (keep `.0` as its last part), run `cargo build` so that
+`Cargo.lock` follows, and merge both files.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
 the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
@@ -115,8 +121,8 @@ on top of `main` that adds the Swift package: `Package.swift`, the generated Swi
 `.xcframework`.
 
 If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
-first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same version stops when
-its Swift binary differs from the one in the tag. In that case raise the version.
+first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same commit stops when
+its Swift binary differs from the one in the tag. In that case release a newer commit.
 
 ### Release signature
 

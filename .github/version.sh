@@ -1,0 +1,26 @@
+#!/bin/sh
+# Release version of the commit that is checked out: MAJOR.MINOR.YYDDDhhmm.
+#
+# MAJOR and MINOR come from the version in Cargo.toml and are raised by hand. The patch number is the time of
+# the commit in UTC: two digits of the year, the day of the year, hour and minute. Every job and every
+# re-run of a workflow gets the same number for the same commit. It stays below 2^31, the limit of NuGet.
+#
+#   sh .github/version.sh           prints the version
+#   sh .github/version.sh --apply   also writes it into Cargo.toml and Cargo.lock, where Cargo reads it
+set -eu
+cd "$(dirname "$0")/.."
+
+base=$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\)\..*"$/\1/p' Cargo.toml | head -n 1)
+stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%y%j%H%M)
+case "$base.$stamp" in
+  [0-9]*.[0-9]*.[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+  *) echo "version.sh: cannot build a version from '$base' and '$stamp'" >&2; exit 1 ;;
+esac
+version="$base.$stamp"
+
+if [ "${1:-}" = --apply ]; then
+  sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+  # Changes only the entries of the workspace packages in Cargo.lock.
+  cargo update --workspace --quiet
+fi
+echo "$version"
