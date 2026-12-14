@@ -192,6 +192,16 @@ The paper proves security for a single pair in which no two parties collude. It 
 
 These rules are the project's own definitions. The proof in the paper does not cover them.
 
+### Binding to accounts
+
+The messages of the equality test carry no authentication of their own. Someone who knows a `pair_id` and can submit messages for it could use up a stored `m_B` with a worthless `m_A`, or block a direction for good with the largest counter value. The library has no accounts and cannot prevent this. The application must bind every pair to its accounts:
+
+- The server registers each `pair_id` with the two accounts of the pair and with the direction in which each of them responds. A `pair_id` belongs to one pair of accounts, and the server refuses to register it a second time.
+- The server accepts a `ResponderMsg` or an `InitiatorMsg` only over the authenticated channel of the account that holds this role for this `pair_id` and direction. It gives the answer only to the account that asked.
+- The server keeps one `PetServerState` per `pair_id` and direction.
+
+How the server learns the `pair_id` is up to the application. A server that relays the key exchange can compute it from the two identity keys and the two messages, because all inputs are public. These rules are the project's own definitions.
+
 ### Query budget
 
 A can test at most as often as B uploads messages, because each message from B allows exactly one answer. The application must define how many messages B uploads per peer and time period. There is no default value. The server sees the `pair_id` and can check the rate without knowing locations.
@@ -422,7 +432,9 @@ pet::finish(chain: &ChainKey, grid: u8, m: &ServerMsg) -> Result<bool, Error>   
 release::verify(checksums: &[u8], signature: &ReleaseSignature, key: &IdentityKey) -> Result<(), Error>
 ```
 
-The server stores `PetServerState` per pair and direction. The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
+The server stores `PetServerState` per `pair_id` and direction and accepts messages only from the account that holds the role (section Binding to accounts). The application must run `server_eval` and the saving of the new state as one indivisible step. Otherwise two answers to the same `m_B` can be forced.
+
+`responder_msg` and `initiator_msg` mark the counter of the chain as used. A second call at the same counter fails with `StaleCounter`, whatever the grid. A device that keeps its chains across restarts stores the exported chain after the call and before it sends the message.
 
 `start` and `respond` first verify both signatures of the other side and then the keys per FIPS 203 and SP 800-56A. Every step can fail. B receives the pair key and the `pair_id` only when A's confirmation is correct.
 
@@ -576,6 +588,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
 - The limits of layer 2 slow an attacker down less than the table suggests. The speed rule compares cell centres, and a point can lie up to 2.5 cell sizes from the centre of its cell. Each step therefore has 5 cell sizes free, however little time has passed. With the default grid that is 50 km. The first position of an account is not checked at all. The rule that counts is the number of own cells per target, and several accounts get around it, because the rule for several accounts only gives a signal. Repeated queries from the same cell are never counted. Someone who only watches over a long time therefore sees every cell change of a target, and with it the cells of home and work and the times in between. A state holds at most 1024 pairs of target and own cell within the query window. An account beyond that gets `deny` for every new pair until old entries expire.
 - A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued.
+- The messages of the equality test are not authenticated by the library. Without the binding of `pair_id` and role to an account, someone who knows a `pair_id` can use up messages or block a direction.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
 - The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
