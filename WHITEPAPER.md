@@ -2,7 +2,7 @@
 
 10 December 2026
 
-libproximity is a planned open-source library in Rust that protects location and proximity features against tracking (draft 0.1). It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
+libproximity is an open-source library in Rust that protects location and proximity features against tracking. It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
 
 ## Problem
 
@@ -319,7 +319,7 @@ The package registry documentation that was read names no post-quantum signature
 
 ### Implementations in Rust
 
-The table shows the preselected Rust crates and what their documentation says about their status.
+The table shows Rust crates for each scheme and what their documentation says about them.
 
 | Scheme | Crate | Status according to the documentation |
 | --- | --- | --- |
@@ -332,7 +332,7 @@ The table shows the preselected Rust crates and what their documentation says ab
 | Erasing secrets | `zeroize` 1.9.2 | Erases memory in a way that the compiler does not remove the step |
 | Seed of the random number generator | `getrandom` 0.4.4 | Calls the operating system's source and prefers to abort rather than return insecure values |
 
-No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA, deterministic ECDSA, or the reseed for HMAC\_DRBG, the implementation must meet and test it itself. The external audit makes the final choice.
+No crate is designated as a validated cryptographic module, as SP 800-227 presupposes for secure use. Where a crate does not document a requirement, such as the context for ML-DSA, deterministic ECDSA, or the reseed for HMAC\_DRBG, the implementation must meet and test it itself.
 
 ## Attack test suite
 
@@ -358,7 +358,7 @@ The suite may only run against your own systems or with the operator's permissio
 
 ## Interfaces
 
-The interfaces have three levels: the Rust API, a stable C ABI for all bindings, and a versioned message format for everything that goes over the network. Names and types are a draft and can change until 1.0.
+The interfaces have three levels: the Rust API, a stable C ABI for all bindings, and a versioned message format for everything that goes over the network.
 
 ### Rust API
 
@@ -562,8 +562,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 
 ## Limitations and open questions
 
-- There is no implementation yet. This document describes the design.
-- Before production use, the library needs an external audit. Funding is open. According to their own documentation, the preselected Rust crates are not independently audited, and none is a validated cryptographic module.
+- The library has not been audited externally. According to their own documentation, the Rust crates it builds on are not independently audited, and none is a validated cryptographic module.
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
 - In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
@@ -585,16 +584,6 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - Security category 5 protects the recorded key exchange. It does not help against guessing by an authorized peer, because only a few hundred cells are plausible in a city.
 - ML-KEM-1024 and ML-DSA-87 make the messages larger. A signed static key has 6410 bytes.
 - The application sets the band limits, the limit thresholds, margin and interval at a cell change, and the query budget. The library prescribes no values for them. Only the cell size has a default.
-
-## Roadmap
-
-A version is only done when the test suite cannot tell two positions within the same cell apart in any scenario.
-
-1. **0.1:** `grid`, `bands` and `harness` in Rust. Reference integration in a sample application.
-2. **0.2:** `limits` and the .NET binding as a NuGet package. Publication of the source code and the test suite.
-3. **0.3:** Layer 3 with authenticated hybrid key exchange, HMAC\_DRBG and the equality test after Narayanan et al. Implementation behind a feature flag.
-4. **Audit:** External review of specification and code. The report is published.
-5. **1.0:** Stable API, bindings for Kotlin, Swift, Node.js and WebAssembly, signed packages in all registries.
 
 ## Sources
 
