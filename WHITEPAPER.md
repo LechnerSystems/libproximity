@@ -392,7 +392,7 @@ Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
 
 // bands: no default values
 Bands::new(upper_limits_m: &[u32]) -> Result<Bands, Error>
-Bands::between(&self, a: &Cell, b: &Cell) -> Result<Band, Error>   // InvalidConfig if the lowest limit is below the cell size or the cells differ in size
+Bands::between(&self, a: &Cell, b: &Cell) -> Result<Band, Error>   // InvalidConfig if the lowest limit is below the cell size or the cells differ in size, Internal if a cell centre cannot be converted
 
 // limits: stateless, no default values, the app stores LimitState and SybilState
 LimitPolicy::new(config: LimitConfig) -> Result<LimitPolicy, Error>
