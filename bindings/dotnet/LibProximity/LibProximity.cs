@@ -211,6 +211,17 @@ public static class Identity
             Native.Check(NativeMethods.lp_identity_verify_bundle(keyPointer, (nuint)identityKey.Length, signedPointer, (nuint)signedBundle.Length, nowUnixS));
         }
     }
+
+    /// <summary>SHA-384 of the identity key, 48 bytes. Two people compare it over a channel the server does not control.</summary>
+    public static unsafe byte[] Fingerprint(ReadOnlySpan<byte> identityKey)
+    {
+        var fingerprint = new byte[48];
+        fixed (byte* keyPointer = identityKey, fingerprintPointer = fingerprint)
+        {
+            Native.Check(NativeMethods.lp_identity_fingerprint(keyPointer, (nuint)identityKey.Length, fingerprintPointer));
+        }
+        return fingerprint;
+    }
 }
 
 /// <summary>KEM keys: ECDH P-384 and ML-KEM-1024.</summary>

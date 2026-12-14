@@ -58,6 +58,7 @@ var (alice, bob) = (Side(), Side());
 Identity.VerifyBundle(alice.Id, alice.Signed, now);
 Expect(Code(() => Identity.VerifyBundle(alice.Id, alice.Signed, now + 11)) == ErrorCode.Expired, "expired bundle");
 Expect(Code(() => Identity.VerifyBundle(bob.Id, alice.Signed, now)) == ErrorCode.SignatureInvalid, "wrong identity");
+Expect(Identity.Fingerprint(alice.Id).Length == 48 && !Identity.Fingerprint(alice.Id).AsSpan().SequenceEqual(Identity.Fingerprint(bob.Id)), "fingerprint");
 
 using var aliceState = AkeState.Start(new AkeParties(alice.Secret, alice.Signed, alice.Id, bob.Id, bob.Signed), pairId, now);
 using var bobState = AkeState.Respond(new AkeParties(bob.Secret, bob.Signed, bob.Id, alice.Id, alice.Signed), aliceState.Message, pairId, now);

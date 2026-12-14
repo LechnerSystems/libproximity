@@ -69,6 +69,12 @@ namespace LibProximity
         [DllImport(__DllName, EntryPoint = "lp_identity_verify_bundle", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_identity_verify_bundle(byte* id_public, nuint id_len, byte* signed_bundle, nuint signed_len, ulong now_unix_s);
 
+        /// <summary>
+        ///  SHA-384 of the identity key, 48 bytes. Two people compare it over a channel the server does not control.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_identity_fingerprint", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_identity_fingerprint(byte* id_public, nuint id_len, byte* fingerprint_out);
+
         [DllImport(__DllName, EntryPoint = "lp_kem_keypair", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_buffer* secret_out);
 
