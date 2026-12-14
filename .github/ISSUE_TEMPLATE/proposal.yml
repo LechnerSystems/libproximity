@@ -1,0 +1,38 @@
+name: Proposal
+description: A new feature or a change to the design, the API or a format. Every pull request starts here.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What does an app or a user need that the library does not offer today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: How the library should change. Name the whitepaper sections it affects.
+    validations:
+      required: true
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: What it changes
+      options:
+        - label: Public API of a language
+        - label: C ABI
+        - label: Message or storage format
+        - label: Cryptography
+        - label: Whitepaper
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered and why you prefer this one.
+  - type: textarea
+    id: foreign
+    attributes:
+      label: Code or text by others
+      description: Source, author and license of anything you did not write yourself, if the change contains any.

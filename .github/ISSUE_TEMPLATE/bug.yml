@@ -1,0 +1,44 @@
+name: Bug
+description: The library behaves differently from the README or the whitepaper.
+labels: [bug]
+body:
+  - type: checkboxes
+    id: not-security
+    attributes:
+      label: Not a vulnerability
+      options:
+        - label: This bug does not let anyone learn a position, a key or other protected data. Vulnerabilities go through SECURITY.md.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release version or commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options: [Rust, C, .NET, Android, Swift, Node.js, Browser]
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and processor, for example Android 16 on arm64.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest code that shows the bug. Use made-up positions, never real ones.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+      description: What should happen, with a link to the README or whitepaper section, and what happens instead.
+    validations:
+      required: true
