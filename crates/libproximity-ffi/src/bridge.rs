@@ -230,6 +230,15 @@ pub fn identity_verify_bundle(
     })
 }
 
+/// SHA-384 of the identity key.
+pub fn identity_fingerprint(id_public: &[u8]) -> Result<[u8; 48]> {
+    let mut out = [0; 48];
+    check(unsafe {
+        lp_identity_fingerprint(id_public.as_ptr(), id_public.len(), out.as_mut_ptr())
+    })?;
+    Ok(out)
+}
+
 /// Returns the public bundle and the secret.
 pub fn kem_keypair() -> Result<(Vec<u8>, Vec<u8>)> {
     let (mut public, mut secret) = (empty(), empty());
@@ -576,6 +585,8 @@ mod tests {
         assert_eq!(identity_verify_bundle(&a_id, &a_signed, now), Ok(()));
         assert_eq!(identity_verify_bundle(&a_id, &a_signed, now + 11), Err(11));
         assert_eq!(identity_verify_bundle(&b_id, &a_signed, now), Err(9));
+        assert_ne!(identity_fingerprint(&a_id), identity_fingerprint(&b_id));
+        assert_eq!(identity_fingerprint(&a_id[1..]), Err(3));
 
         let a = AkeParties {
             own_secret: &a_secret,

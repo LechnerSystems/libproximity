@@ -332,6 +332,21 @@ pub unsafe extern "C" fn lp_identity_verify_bundle(
     })
 }
 
+/// SHA-384 of the identity key, 48 bytes. Two people compare it over a channel the server does not control.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_identity_fingerprint(
+    id_public: *const u8,
+    id_len: usize,
+    fingerprint_out: *mut u8,
+) -> i32 {
+    run(|| unsafe {
+        required(&[fingerprint_out.cast_const().cast()])?;
+        let key = IdentityKey::from_bytes(bytes(id_public, id_len)?)?;
+        ptr::copy_nonoverlapping(key.fingerprint().as_ptr(), fingerprint_out, 48);
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_kem_keypair(
     public_out: *mut lp_buffer,

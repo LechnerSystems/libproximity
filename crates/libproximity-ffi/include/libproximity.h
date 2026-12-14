@@ -64,6 +64,8 @@ int32_t lp_identity_sign_bundle(const uint8_t *id_secret, size_t id_len, const u
                                 uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
+/* SHA-384 of the identity key. Two people compare it over a channel the server does not control. */
+int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_buffer *secret_out);
 
