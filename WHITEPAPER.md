@@ -327,7 +327,7 @@ If the application already has an end-to-end encrypted channel, a device can sen
 
 ### Release signature
 
-The documentation of the package registries names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The public release key is in the source code repository and also in a second place that is independent of it. Otherwise someone who takes over only the repository could swap code and key at the same time.
+The documentation of the package registries names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The release workflow publishes nothing if the release key is missing or the signature does not verify. The public release key is in the source code repository and also in a second place that is independent of it. Otherwise someone who takes over only the repository could swap code and key at the same time.
 
 ### Implementations in Rust
 

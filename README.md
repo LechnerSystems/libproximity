@@ -126,16 +126,20 @@ its Swift binary differs from the one in the tag. In that case release a newer c
 
 ### Release signature
 
-A release can carry `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it up
-once:
+Every release carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it
+up once:
 
 ```sh
 cargo run --example release --features pairing -p libproximity -- keygen release-key.pub release-key.secret
 ```
 
-Commit `release-key.pub`, publish it in a second place that does not depend on this repository, store the
-content of `release-key.secret` as the repository secret `LP_RELEASE_KEY`, and delete the file. Without
-that secret the workflow publishes the release with no signature file and prints a warning.
+Commit `release-key.pub` and publish it in a second place that does not depend on this repository. Create
+the environment `release` in the repository settings and give it required reviewers. Store the content of
+`release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, and delete the file. Do not store
+the key as a repository secret: every job could read it without a review.
+
+The release job stops before it tags or publishes anything if the secret or `release-key.pub` is missing,
+or if the signature does not verify against `release-key.pub`.
 
 To check a release:
 

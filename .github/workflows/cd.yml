@@ -34,6 +34,8 @@ jobs:
     name: Release
     needs: build
     runs-on: ubuntu-24.04
+    # The release key is a secret of this environment. With required reviewers on it, nobody signs alone.
+    environment: release
     permissions:
       contents: write # tag and GitHub release
       packages: write # NuGet, npm and Maven packages
@@ -101,14 +103,17 @@ jobs:
         env:
           LP_RELEASE_KEY: ${{ secrets.LP_RELEASE_KEY }}
         run: |
+          # No release without a valid signature. The job stops here, before it tags or publishes anything.
           if [ -z "$LP_RELEASE_KEY" ]; then
-            echo "::warning::The secret LP_RELEASE_KEY is not set. This release gets no signature file."
-            exit 0
+            echo "::error::The secret LP_RELEASE_KEY of the environment release is not set."
+            exit 1
+          fi
+          if [ ! -f release-key.pub ]; then
+            echo "::error::release-key.pub is missing in the repository."
+            exit 1
           fi
           target/release/examples/release sign dist/SHA384SUMS dist/SHA384SUMS.sig
-          if [ -f release-key.pub ]; then
-            target/release/examples/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
-          fi
+          target/release/examples/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
       - name: Tag with the Swift package
         run: |
           unzip -q dist/LibProximityFFI.xcframework.zip -d bindings/swift
