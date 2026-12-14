@@ -34,7 +34,7 @@ dependencies {
     // The generated Kotlin code calls the native library through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // The generated code marks the parts that need a newer Android version with @RequiresApi.
-    implementation("androidx.annotation:annotation:1.9.1")
+    implementation("androidx.annotation:annotation:1.11.0")
 }
 
 publishing {
