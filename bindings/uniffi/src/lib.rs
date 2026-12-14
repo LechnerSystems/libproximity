@@ -309,6 +309,12 @@ pub fn identity_verify_bundle(
     )?)
 }
 
+/// SHA-384 of the identity key. Two people compare it over a channel the server does not control.
+#[uniffi::export]
+pub fn identity_fingerprint(id_public: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::identity_fingerprint(&id_public)?.to_vec())
+}
+
 #[uniffi::export]
 pub fn kem_keypair() -> Result<KeyPair> {
     let (public_key, secret_key) = bridge::kem_keypair()?;
