@@ -161,16 +161,21 @@ impl Grid {
         Ok((now, slot))
     }
 
-    /// True if some point at distance `margin_m` from `p` still belongs to `prev`.
+    /// True if `prev` has a point within `margin_m` of `p`, for a `p` outside of `prev`.
     ///
-    /// shortcut: the circle is sampled at 128 points, so a straight boundary is detected from
+    /// The circle with radius `margin_m` around `p` then either holds `prev` whole, and with it the centre
+    /// of `prev`, or its line crosses `prev`.
+    ///
+    /// shortcut: the line is sampled at 128 points, so a straight boundary is detected from
     /// 0.9997 * margin_m on. Replace with an exact region distance if the margin must hold to the metre.
     fn within_margin(&self, prev: &Cell, p: LatLng, margin_m: u32) -> bool {
-        (0..MARGIN_SAMPLES).any(|i| {
-            let bearing = core::f64::consts::TAU * (i as f64) / (MARGIN_SAMPLES as f64);
-            self.snap(destination(p, bearing, f64::from(margin_m)))
-                .is_ok_and(|c| c == *prev)
-        })
+        let margin_m = f64::from(margin_m);
+        haversine_m(p, prev.center_latlng()) <= margin_m
+            || (0..MARGIN_SAMPLES).any(|i| {
+                let bearing = core::f64::consts::TAU * (i as f64) / (MARGIN_SAMPLES as f64);
+                self.snap(destination(p, bearing, margin_m))
+                    .is_ok_and(|c| c == *prev)
+            })
     }
 }
 
@@ -574,6 +579,30 @@ mod tests {
             Grid::default().snap_sticky(&prev, 10, far_outside, 50, 0, 600),
             Err(Error::InvalidConfig)
         );
+    }
+
+    /// With a margin above the cell size, the circle around the position can hold the whole previous cell.
+    #[test]
+    fn sticky_margin_can_exceed_the_cell_size() {
+        let g = Grid::mgrs(1_000).unwrap();
+        let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
+        // 10 m and 3 km beyond the middle of the east edge.
+        let east = core::f64::consts::FRAC_PI_2;
+        let near = destination(prev.center_latlng(), east, 510.0);
+        let far = destination(prev.center_latlng(), east, 3_500.0);
+        assert_ne!(g.snap(near).unwrap(), prev);
+        for margin in [1_000, 1_200, 1_400, 2_000] {
+            assert_eq!(
+                g.snap_sticky(&prev, 0, near, margin, 600, 600).unwrap().0,
+                prev,
+                "margin {margin}"
+            );
+            assert_eq!(
+                g.snap_sticky(&prev, 0, far, margin, 600, 600).unwrap().0,
+                g.snap(far).unwrap(),
+                "margin {margin}"
+            );
+        }
     }
 
     #[test]
