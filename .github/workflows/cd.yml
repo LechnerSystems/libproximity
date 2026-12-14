@@ -47,6 +47,10 @@ jobs:
       - name: Version
         run: |
           version=$(sh .github/version.sh --apply)
+          # The first release has no earlier one to compare with and does not need the tool.
+          if [ -n "$(git tag --list 'v[0-9]*')" ]; then
+            cargo install cargo-semver-checks --locked --version 0.52.0
+          fi
           sh .github/check-breaking.sh "$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           # The tag exists when an earlier attempt failed after it was pushed.

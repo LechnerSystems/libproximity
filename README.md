@@ -120,7 +120,10 @@ accepts every `0.1.x`, so a patch number must never carry one. Breaking are a ch
 language, a changed C ABI, and a changed message or storage format. A changed format also gets a new
 version byte and new labels, and the tests with known answers fail until it does. Mark the commit with `!`
 before the colon of its subject or with a `BREAKING CHANGE:` footer. The workflow stops if such a commit
-lies after the last release and major and minor are still the same (`.github/check-breaking.sh`).
+lies after the last release and major and minor are still the same (`.github/check-breaking.sh`). It also
+compares the public Rust API with the last release through `cargo-semver-checks`, which catches a breaking
+change of that API in a commit without a mark. The C ABI, the other languages and the formats are not
+covered by that comparison.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
 the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit

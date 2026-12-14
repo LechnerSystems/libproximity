@@ -6,7 +6,12 @@
 # before the colon of its subject or with a `BREAKING CHANGE:` footer, and MAJOR.MINOR is still the one of
 # the last release. Raise the version in Cargo.toml first.
 #
-#   sh .github/check-breaking.sh <version>   needs the full history and all tags
+# A commit can break the Rust API without such a mark. So cargo-semver-checks also compares the public API
+# of the crate with the one of the last release. It sees the Rust API only: the C ABI, the other languages
+# and the message formats still depend on the marks and on the tests with known answers.
+#
+#   sh .github/check-breaking.sh <version>   needs the full history, all tags and cargo-semver-checks,
+#                                            and Cargo.toml must already carry <version>
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -32,3 +37,5 @@ if [ -n "$breaking" ]; then
   echo "Raise MAJOR or MINOR in Cargo.toml." >&2
   exit 1
 fi
+
+cargo semver-checks --package libproximity --baseline-rev "$last"
