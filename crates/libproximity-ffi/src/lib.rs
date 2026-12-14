@@ -6,6 +6,10 @@
 //! A panic inside the library gives `Internal` (12) where the target can unwind. Free the handles that
 //! such a call used: their content may be half updated.
 //!
+//! A handle must not be used by two threads at the same time. The library does not lock it. Two concurrent
+//! calls on one `lp_chain` are a data race, and both could get a message for the same counter. Different
+//! handles can be used from different threads, and functions without a handle share no state.
+//!
 //! Output buffers belong to the library. Return each one with [`lp_buffer_free`], which erases it first.
 //! A cell reference in a buffer ends with a NUL byte that `len` counts, so `ptr` is a C string.
 //!
