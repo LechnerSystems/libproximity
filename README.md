@@ -8,6 +8,8 @@ design and the standards behind it.
 The library only computes. It has no network or database access, so the app calls it on the server or the
 device and stores all data itself.
 
+The API documentation of the latest release is at https://lechnersystems.github.io/libproximity/.
+
 The code has had no external audit. Do not use layer 3 in production before one.
 
 ## Layers
@@ -62,6 +64,10 @@ resolves from a private repository.
 | Node.js | npm `@lechnersystems/libproximity` | `https://npm.pkg.github.com` |
 | Browser | npm `@lechnersystems/libproximity-wasm` | `https://npm.pkg.github.com` |
 | C | `libproximity.h` | [crates/libproximity-ffi/include](crates/libproximity-ffi/include/libproximity.h) |
+
+Every file of a GitHub release carries a signed build provenance that names the workflow run and the
+commit it was built from. Check a downloaded file with
+`gh attestation verify <file> --repo LechnerSystems/libproximity`.
 
 The Linux libraries of the NuGet and the Node.js package run on x64 and arm64 with glibc 2.17 or newer.
 The NuGet package also carries the libraries for Android, iOS and Mac Catalyst.
