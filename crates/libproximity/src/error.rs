@@ -1,8 +1,11 @@
 use core::fmt;
 
 /// Error model of the whitepaper. The discriminant is the stable code used by the C ABI.
+///
+/// A later version can add a code. A `match` outside this crate therefore needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum Error {
     /// Latitude outside ±90°, `NaN`, position outside the UTM range.
     InvalidCoordinate = 1,
