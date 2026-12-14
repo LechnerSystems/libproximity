@@ -239,7 +239,7 @@ K = \operatorname{SHA3-256}\big(\texttt{0x00000001} \,\|\, K_E \,\|\, K_M \,\|\,
 
 The leading 32-bit counter belongs to the derivation per SP 800-56C. All inputs have fixed lengths. `domain_sep` is the string `libproximity/v1/P384-MLKEM1024/SHA3-256`. ECDH comes first, as in RFC 10024 for SecP384r1MLKEM1024. According to SP 800-56C, SHA3-256 covers security strengths up to 256 bits in this derivation.
 
-In SP 800-227, NIST states that the simple combiner KDF(K1, K2), which uses only the two secrets, does not preserve IND-CCA security, regardless of the KDF. FIPS 203 also warns that a combined KEM with ML-KEM as a component can lose IND-CCA2 security. That is why ciphertexts and public keys enter the computation. NIST relies on Giacon, Heuer and Poettering (PKC 2018) for this. The BSI recommends the same combiner in TR-02102-1.
+In SP 800-227, NIST states that the simple combiner KDF(K1, K2), which uses only the two secrets, does not preserve IND-CCA security, regardless of the KDF. FIPS 203 also warns that a combined KEM with ML-KEM as a component can lose IND-CCA2 security. That is why ciphertexts and public keys enter the computation. SP 800-227, section 4.6.2, names this combiner as an example that preserves IND-CCA security if at least one of the two KEMs is IND-CCA and the hash function is modelled as a random oracle. For the proof it cites Giacon, Heuer and Poettering (PKC 2018), whose combiner does not include the public keys. The BSI recommends the same combiner in TR-02102-1.
 
 ### Authenticated key exchange
 
@@ -624,7 +624,7 @@ A version is only done when the test suite cannot tell two positions within the 
 - [FGDC-STD-011-2001: United States National Grid](https://www.fgdc.gov/standards/projects/usng/fgdc_std_011_2001_usng.pdf), Federal Geographic Data Committee
 - [IOGP Publication 373-7-2: Geomatics Guidance Note 7, part 2](https://www.iogp.org/wp-content/uploads/2019/09/373-07-02.pdf), September 2019
 - [W3C Web Cryptography Level 2](https://www.w3.org/TR/WebCryptoAPI/), First Public Working Draft, 22 April 2025
-- [KEM Combiners](https://eprint.iacr.org/2018/024), Giacon, Heuer and Poettering, PKC 2018
+- [KEM Combiners](https://eprint.iacr.org/2018/024), Giacon, Heuer and Poettering, PKC 2018, cited by NIST SP 800-227 for the key combiner
 - [The PQXDH Key Agreement Protocol](https://signal.org/docs/specifications/pqxdh/), Signal, revision 3
 - [Swipe Left for Identity Theft: An Analysis of User Data Privacy Risks on Location-based Dating Apps](https://people.cs.kuleuven.be/~stijn.volckaert/papers/2024_USENIX_Dating.pdf), Dhondt et al., USENIX Security 2024
 - [Location Privacy via Private Proximity Testing](https://crypto.stanford.edu/~dabo/pubs/papers/locpriv.pdf), Narayanan et al., NDSS 2011
