@@ -63,7 +63,10 @@ test every package. Before you open a pull request, run the checks that CI runs:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
+cargo deny --locked check
 ```
+
+CI also checks that the code builds with the oldest supported Rust version, `rust-version` in `Cargo.toml`.
 
 If you change the C ABI or a binding, also run the smoke tests of the affected languages from the README.
 

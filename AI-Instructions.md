@@ -72,7 +72,12 @@ cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm -
 cargo test -p libproximity --locked
 cargo build -p libproximity-ffi --features csharp --locked
 git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
+cargo deny --locked check
+cargo +1.90 check --workspace --all-targets --all-features --locked
 ```
+
+`cargo deny` checks advisories, licenses and sources against `deny.toml`. The last line checks the oldest
+supported Rust version, `rust-version` in `Cargo.toml`. Raising it is a maintainer decision.
 
 The README lists the smoke tests for C, .NET, Node.js and the browser package. Run those of every language
 your change reaches.
@@ -122,7 +127,9 @@ license and notices. Do not reproduce code or text of others from memory.
 - Never put a token, key or password in a file, a command line, a log or a commit. Read tokens from the
   environment.
 - Adding a dependency is a maintainer decision. Prefer the standard library and the crates already in
-  `Cargo.lock`.
+  `Cargo.lock`. A new license in `deny.toml` or an ignored advisory is a maintainer decision too.
+- Dependabot (`.github/dependabot.yml`) proposes updates. Review an update of `geoconvert` or a
+  cryptography crate against the whitepaper before it is merged.
 
 ## Releases and breaking changes
 
