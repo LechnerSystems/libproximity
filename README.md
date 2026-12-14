@@ -141,9 +141,14 @@ cargo run --example release --features pairing -p libproximity -- keygen release
 ```
 
 Commit `release-key.pub` and publish it in a second place that does not depend on this repository. Create
-the environment `release` in the repository settings and give it required reviewers. Store the content of
+the environment `release` in the repository settings and give it required reviewers. Under "Deployment
+branches and tags", allow only the branch `main`, so that a workflow on another branch cannot ask for the
+key. Turn off "Allow administrators to bypass configured protection rules". Store the content of
 `release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, and delete the file. Do not store
 the key as a repository secret: every job could read it without a review.
+
+With one maintainer the reviewer is the person who starts the release, so the review is a second look by
+the same person. Someone with administrator rights on the repository can change these rules.
 
 The release job stops before it tags or publishes anything if the secret or `release-key.pub` is missing,
 or if the signature does not verify against `release-key.pub`.
