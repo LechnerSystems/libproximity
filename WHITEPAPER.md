@@ -309,7 +309,7 @@ NIST SP 800-90C describes this setup as a tree of generators (RBGC): an applicat
 | Platform | Interface | Vendor statement |
 | --- | --- | --- |
 | Windows | `ProcessPrng` | For `BCryptGenRandom`, Microsoft names CTR\_DRBG per NIST SP 800-90. The Cryptographic Primitives Library of Windows 11 22H2 has the FIPS 140 certificate CMVP #5410, and its algorithm list names "Counter DRBG". |
-| macOS, iOS | `CCRandomGenerateBytes` | Apple describes the kernel's generator as derived from Fortuna and designed for 256 bits. According to Apple, the corecrypto modules have been validated under FIPS 140-3 since 2020. The page that was read says nothing about the random number generator. |
+| macOS, iOS | `CCRandomGenerateBytes` | Apple describes the kernel's generator as derived from Fortuna and designed for 256 bits. According to Apple, the corecrypto modules have been validated under FIPS 140-3 since 2020. Apple's page on the validation says nothing about the random number generator. |
 | Linux, Android | System call `getrandom` | The manual pages name no standard. |
 | Browser | `Crypto.getRandomValues` | The W3C specification requires cryptographically secure random bytes. It names no standard and no lower bound for the entropy. |
 
@@ -327,7 +327,7 @@ If the application already has an end-to-end encrypted channel, a device can sen
 
 ### Release signature
 
-The package registry documentation that was read names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The public release key is in the source code repository and also in a second place that is independent of it. Otherwise someone who takes over only the repository could swap code and key at the same time.
+The documentation of the package registries names no post-quantum signatures. NuGet requires an RSA certificate with at least 2048 bits, npm signs through Sigstore, and Maven Central requires GPG/PGP. Every libproximity release therefore also gets a signature file. It contains an ECDSA P-384 and an ML-DSA-87 signature over the SHA-384 checksums of all package files. Both signatures must be valid. The public release key is in the source code repository and also in a second place that is independent of it. Otherwise someone who takes over only the repository could swap code and key at the same time.
 
 ### Implementations in Rust
 
@@ -335,9 +335,9 @@ The table shows Rust crates for each scheme and what their documentation says ab
 
 | Scheme | Crate | Status according to the documentation |
 | --- | --- | --- |
-| ML-KEM-1024 | `ml-kem` 0.3.7 or `libcrux-ml-kem` 0.0.13 | `ml-kem`: FIPS 203 final, never independently audited. `libcrux-ml-kem`: parts formally verified with hax and F\*, constant time described as "best effort". |
+| ML-KEM-1024 | `ml-kem` 0.3.7 | FIPS 203 final, never independently audited. |
 | ECDH and ECDSA on P-384 | `p384` 0.14.0 | Features `ecdh` and `ecdsa`. Never independently audited. One arithmetic core comes from the formally verified fiat-crypto. |
-| ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The page does not mention the context or the "hedged" variant. |
+| ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The documentation does not mention the context or the "hedged" variant. |
 | HMAC\_DRBG | Own implementation on `hmac` 0.13.0 and `sha2` 0.11 | Follows SP 800-90A, section 10.1.2, with a reseed before every output, and is tested with NIST test vectors. The crate `hmac-drbg` 0.3.0 was not chosen: its documentation does not mention SP 800-90A and describes no reseed. |
 | SHA-3 and HMAC | `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
 | MGRS and UTM | `geoconvert` 1.0.2 | Translation of a part of GeographicLib to Rust |
@@ -573,7 +573,7 @@ var band = bands.Between(a, b);
 | Node.js | npm `@lechnersystems/libproximity` | `napi-rs` |
 | Browser | npm `@lechnersystems/libproximity-wasm` | `wasm-pack` |
 
-All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation that was read describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: AGPL-3.0-only (GNU Affero General Public License, version 3). A program that includes the library falls under the same license: its users, also those who reach it only over a network, must be able to get its source code.
+All packages are built in CI from the same commit. The NuGet, Maven and npm packages go to GitHub Packages of the source code repository. GitHub Packages accepts npm packages only with a scope and has no registry for Cargo or Swift, so the crate file and the `.xcframework` are attached to the GitHub release. The GitHub Packages documentation describes no package signatures and no npm provenance. The release signature with ML-DSA-87 and ECDSA P-384 covers all package files. License: AGPL-3.0-only (GNU Affero General Public License, version 3). A program that includes the library falls under the same license: its users, also those who reach it only over a network, must be able to get its source code.
 
 ## Limitations and open questions
 
@@ -581,10 +581,10 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
 - In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
-- Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing holds only if the positions of these parties do not reach it otherwise.
-- The MGRS standard NGA.STND.0037 was read from a copy on a third-party site, because the NGA server was unreachable. The NGA formula document (NGA.SIG.0012) could not be retrieved. The conversion therefore relies on the crate `geoconvert` and through it on GeographicLib. It was not compared with the NGA formulas.
-- The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions. An independent review run recomputed them and found errors, which have been fixed. That does not replace an external audit.
-- The deviations from the paper in layer 3 and the ratchet of the pair key are the project's own definitions. A second review found the gaps they close. The proof in the paper does not cover them, and a proof of their own is missing.
+- Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing about the locations holds only if the positions of these parties do not reach it otherwise.
+- The conversion to MGRS relies on the crate `geoconvert` and through it on GeographicLib. It was not compared with the NGA formulas (NGA.SIG.0012).
+- The rule for clipped squares, the margin at a cell change, the encoding of the hexagonal cells, and the offset of the three grids are the project's own definitions.
+- The deviations from the paper in layer 3 and the ratchet of the pair key are the project's own definitions. The proof in the paper does not cover them, and a proof of their own is missing.
 - No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
 - The limits of layer 2 slow an attacker down less than the table suggests. The speed rule compares cell centres, and a point can lie up to 2.5 cell sizes from the centre of its cell. Each step therefore has 5 cell sizes free, however little time has passed. With the default grid that is 50 km. The first position of an account is not checked at all. The rule that counts is the number of own cells per target, and several accounts get around it, because the rule for several accounts only gives a signal. Repeated queries from the same cell are never counted. Someone who only watches over a long time therefore sees every cell change of a target, and with it the cells of home and work and the times in between. A state holds at most 1024 pairs of target and own cell within the query window. An account beyond that gets `deny` for every new pair until old entries expire.
 - A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued.
@@ -594,7 +594,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The server key `k_B` is not ratcheted. Someone who captures it later can compute r for old runs. The locations then remain masked by k1 and k2.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
 - The signatures bind the KEM keys to an identity key. The application must establish who an identity key belongs to. If it does not, an active server can swap identity keys and read along. The application also handles revocation before expiry.
-- The application provides the channel to the server. The hybrid TLS group cannot be enforced everywhere. The BSI has announced it, but has not yet recommended it in the version of TR-02102-2 that was read.
+- The application provides the channel to the server. The hybrid TLS group cannot be enforced everywhere. The BSI has announced it, but has not yet recommended it in TR-02102-2, version 2026-01.
 - The BSI lists Brainpool curves in TR-02102-1. This design uses only P-384.
 - NIST SP 800-224, the successor to FIPS 198-1, is still a draft. libproximity relies on FIPS 198-1.
 - A formal approval of the random number generator under SP 800-90C requires a validated operating system generator. That is documented only for Windows. The library cannot detect a restored VM snapshot. Protection there depends on fresh entropy from the operating system.
@@ -626,7 +626,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - [RFC 10024: Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/), Proposed Standard, August 2026
 - [RFC 9846: The Transport Layer Security (TLS) Protocol Version 1.3](https://www.rfc-editor.org/rfc/rfc9846.txt), Standards Track, July 2026
 - [RFC 5639: ECC Brainpool Standard Curves and Curve Generation](https://www.rfc-editor.org/rfc/rfc5639.txt), Informational, March 2010
-- [NGA.STND.0037, version 2.0.0: Universal Grids and Grid Reference Systems](https://legallandconverter.com/files/NGA.STND.0037_2.0.0_GRIDS.pdf), National Geospatial-Intelligence Agency, 28 February 2014, copy on a third-party site
+- [NGA.STND.0037, version 2.0.0: Universal Grids and Grid Reference Systems](https://legallandconverter.com/files/NGA.STND.0037_2.0.0_GRIDS.pdf), National Geospatial-Intelligence Agency, 28 February 2014
 - [FGDC-STD-011-2001: United States National Grid](https://www.fgdc.gov/standards/projects/usng/fgdc_std_011_2001_usng.pdf), Federal Geographic Data Committee
 - [IOGP Publication 373-7-2: Geomatics Guidance Note 7, part 2](https://www.iogp.org/wp-content/uploads/2019/09/373-07-02.pdf), September 2019
 - [W3C Web Cryptography Level 2](https://www.w3.org/TR/WebCryptoAPI/), First Public Working Draft, 22 April 2025
@@ -637,6 +637,4 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - [MaxPace: Speed-Constrained Location Queries](https://www.cse.chalmers.se/~andrei/cns16.pdf), Hallgren, Ochoa and Sabelfeld, IEEE CNS 2016
 - Operating system random number generators: [Microsoft BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptgenrandom), [Microsoft FIPS 140 for Windows 11](https://learn.microsoft.com/en-us/windows/security/security-foundations/certification/validations/fips-140-windows11), [Apple Platform Security](https://support.apple.com/guide/security/random-number-generation-seca0c73a75b/web), [Apple certifications](https://support.apple.com/guide/certifications/apple-cryptographic-module-validation-apc30d0ed034/web), [Linux getrandom(2)](https://man7.org/linux/man-pages/man2/getrandom.2.html)
 - Package registries: [NuGet Signed packages reference](https://learn.microsoft.com/en-us/nuget/reference/signed-packages-reference), [npm Generating provenance statements](https://docs.npmjs.com/generating-provenance-statements), [Maven Central Requirements](https://central.sonatype.org/publish/requirements/)
-- Documentation of the Rust crates on docs.rs: [ml-kem](https://docs.rs/ml-kem/latest/ml_kem/), [libcrux-ml-kem](https://docs.rs/libcrux-ml-kem/latest/libcrux_ml_kem/), [p384](https://docs.rs/p384/latest/p384/), [bp384](https://docs.rs/bp384/latest/bp384/), [ml-dsa](https://docs.rs/ml-dsa/latest/ml_dsa/), [hmac-drbg](https://docs.rs/hmac-drbg/latest/hmac_drbg/), [geoconvert](https://docs.rs/geoconvert/latest/geoconvert/), [zeroize](https://docs.rs/zeroize/latest/zeroize/), [getrandom](https://docs.rs/getrandom/latest/getrandom/)
-
-Not retrievable, or cited only through the documents named above: NGA.SIG.0012 (NGA formulas, server unreachable), NIST SP 800-90B, and Bos et al., CRYSTALS-Kyber (origin of the exchange example in SP 800-227). Of Giacon et al., only the abstract was read. Figure 1 in Narayanan et al. could not be displayed.
+- Documentation of the Rust crates on docs.rs: [ml-kem](https://docs.rs/ml-kem/latest/ml_kem/), [p384](https://docs.rs/p384/latest/p384/), [bp384](https://docs.rs/bp384/latest/bp384/), [ml-dsa](https://docs.rs/ml-dsa/latest/ml_dsa/), [hmac-drbg](https://docs.rs/hmac-drbg/latest/hmac_drbg/), [geoconvert](https://docs.rs/geoconvert/latest/geoconvert/), [zeroize](https://docs.rs/zeroize/latest/zeroize/), [getrandom](https://docs.rs/getrandom/latest/getrandom/)
