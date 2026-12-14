@@ -450,6 +450,16 @@ mod tests {
         assert!(!check_sybil(&p, &s, [3; 16], 30 + 3600).0);
     }
 
+    /// The empty states of format version 1. If this fails, the format changed and needs a new version byte.
+    #[test]
+    fn empty_states_have_known_bytes() {
+        // Version, type, lockout end i64, no last position, no cells, no queries.
+        let mut limit = vec![0x01, 0x0B];
+        limit.extend([0; 8 + 1 + 2 + 2]);
+        assert_eq!(LimitState::default().to_bytes(), limit);
+        assert_eq!(SybilState::default().to_bytes(), [0x01, 0x0C, 0, 0]);
+    }
+
     #[test]
     fn states_round_trip() {
         let p = policy();

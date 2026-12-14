@@ -592,6 +592,7 @@ fn mul(a: u64, b: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hex;
     use super::*;
 
     const PAIR: PairId = [3; 16];
@@ -905,6 +906,54 @@ mod tests {
         assert_eq!(chain.export(), before);
         chain.advance(6).unwrap();
         assert_eq!(chain.counter(), 6);
+    }
+
+    /// Known answers for format version 1, computed outside the library from the formulas in the whitepaper.
+    /// If this test fails, the format changed: it needs a new version byte and new labels.
+    #[test]
+    fn format_version_1_has_known_answers() {
+        let (k_ab, k_srv) = keys();
+        let (dir0, dir1) = chains(k_ab, PAIR);
+        assert_eq!(
+            dir0.key.as_slice(),
+            hex("a8af55114cb0d4f75fca19dd2f81d4b4f75db8094add193638778deed1fab1c9")
+        );
+        assert_eq!(
+            dir1.key.as_slice(),
+            hex("e5476a6e0f172220a76a1938cafa7e0ee151e34b394953943c91e072fe8e9070")
+        );
+        let mut chain = at(dir0, 2);
+        assert_eq!(
+            chain.export().as_slice(),
+            hex("011003030303030303030303030303030303000000000000000002\
+                 0056abe79cf74882a0726bcb7beed3f7582212b6e066ef3107b5077d5cc62a2552")
+        );
+        assert_eq!(chain.masks(1), (3_294_987_588, 2_313_639_980));
+
+        // B is in cell 7 and sends the salt 05 ... 05.
+        let from_b = ResponderMsg::from_bytes(&hex(
+            "010603030303030303030303030303030303000000000000000002\
+             0105050505050505050505050505050505009151b0ce",
+        ))
+        .unwrap();
+        assert_eq!(blinding(&k_srv, &from_b.fields(), &[5; 16]), 2_321_036_703);
+        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        assert_eq!(
+            state.to_bytes(),
+            hex("010d0103030303030303030303030303030303000000000000000002\
+                 0100000000000000020105050505050505050505050505050505009151b0ce")
+        );
+        let ask = initiator_msg(&mut chain, 1, 7).unwrap();
+        assert_eq!(
+            ask.as_bytes(),
+            hex("0107030303030303030303030303030303030000000000000000020100c465854b")
+        );
+        let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+        assert_eq!(
+            answer.as_bytes(),
+            hex("01080303030303030303030303030303030300000000000000000201007618a7e3")
+        );
+        assert!(finish(&chain, 1, &answer).unwrap());
     }
 
     #[test]

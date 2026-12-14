@@ -262,6 +262,7 @@ fn derive(
 
 #[cfg(test)]
 mod tests {
+    use super::super::hex;
     use super::super::identity::{self, IdentitySecret};
     use super::*;
 
@@ -335,6 +336,34 @@ mod tests {
         assert_ne!(id, of(&a.id, &a.id, &init, &resp));
         assert_ne!(id, of(&a.id, &b.id, &[3u8; InitMsg::LEN], &resp));
         assert_ne!(id, of(&a.id, &b.id, &init, &[3u8; RESP_BODY_LEN]));
+
+        // The hash of format version 1, spelled out as in the whitepaper.
+        let parts: [&[u8]; 5] = [
+            b"libproximity/v1/pair",
+            a.id.as_bytes(),
+            b.id.as_bytes(),
+            &init,
+            &resp,
+        ];
+        assert_eq!(
+            transcript(&a.id, &b.id, &init, &resp),
+            <[u8; 32]>::from(Sha3_256::digest(parts.concat()))
+        );
+    }
+
+    /// Known answer for format version 1, computed outside the library from the formula in the whitepaper.
+    /// If this test fails, the format changed: it needs a new version byte and new labels.
+    #[test]
+    fn key_derivation_has_a_known_answer() {
+        let (kc_key, k_ab) = derive(&[1; 32], &[2; 32], &[3; 32], &[4; 32]);
+        assert_eq!(
+            kc_key.as_slice(),
+            hex("c437a3768d6cfaf6e00313c39176032b0020f7e1bd696e37ce0a8f5dda564a34")
+        );
+        assert_eq!(
+            k_ab.as_slice(),
+            hex("205e912bff553c86c31e9bcfccf98caf1eb573a2ea4a717ce4d3f5e69239d3a8")
+        );
     }
 
     /// The pair key covers the whole transcript hash, beyond the 16 bytes that form the `pair_id`.

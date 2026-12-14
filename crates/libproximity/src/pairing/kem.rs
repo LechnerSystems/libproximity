@@ -215,7 +215,19 @@ fn combine(k_e: &[u8], k_m: &[u8], ciphertext: &[u8], key: &[u8]) -> Zeroizing<[
 
 #[cfg(test)]
 mod tests {
+    use super::super::hex;
     use super::*;
+
+    /// Known answer for format version 1, computed outside the library from the formula in the whitepaper.
+    /// If this test fails, the format changed: it needs a new version byte and a new `domain_sep`.
+    #[test]
+    fn combiner_has_a_known_answer() {
+        let secret = combine(&[1; SCALAR_LEN], &[2; 32], &[3; KEM_LEN], &[4; KEM_LEN]);
+        assert_eq!(
+            secret.as_slice(),
+            hex("6552923c48b2a00ce3f249792e6e071c23615acea99ceb90c2156d0253684a45")
+        );
+    }
 
     #[test]
     fn both_sides_derive_the_same_secret() {
