@@ -3,9 +3,11 @@
 use super::{HEADER_LEN, KEM_LEN, MLKEM_LEN, POINT_LEN, SCALAR_LEN, drbg};
 use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
+use getrandom::SysRng;
+use getrandom::rand_core::UnwrapErr;
 use ml_kem::MlKem1024;
 use ml_kem::array::Array;
-use ml_kem::kem::{Decapsulate, KeyExport};
+use ml_kem::kem::{Decapsulate, Encapsulate, KeyExport};
 use p384::elliptic_curve::sec1::ToSec1Point;
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
@@ -160,8 +162,9 @@ pub(crate) fn encapsulate(key_bytes: &[u8]) -> Result<([u8; KEM_LEN], Zeroizing<
     let c_e = ephemeral.public_key().to_sec1_point(false);
     let k_e = p384::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), key.point.as_affine());
 
-    let m = drbg::bytes::<32>()?;
-    let (c_m, k_m) = key.mlkem.encapsulate_deterministic(&Array::from(*m));
+    // The crate takes a generator that cannot fail, so a failure of the operating system's generator in
+    // this call is a panic. The scalar above comes from the same source, with the error handled.
+    let (c_m, k_m) = key.mlkem.encapsulate_with_rng(&mut UnwrapErr(SysRng));
     let k_m = Zeroizing::new(<[u8; 32]>::from(k_m));
 
     let mut ciphertext = [0u8; KEM_LEN];
