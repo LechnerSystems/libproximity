@@ -123,13 +123,16 @@ impl Grid {
                 continue;
             }
 
-            return Ok(Cell {
+            let cell = Cell {
                 zone: zone as u8,
                 north,
                 easting_m: e0 as u32,
                 northing_m: n0 as u32,
                 precision_m: self.precision_m,
-            });
+            };
+            // Every cell that exists has a reference. Cell::reference relies on that.
+            cell.try_reference()?;
+            return Ok(cell);
         }
         Err(Error::InvalidCoordinate)
     }
@@ -181,7 +184,16 @@ impl Grid {
 
 impl Cell {
     /// MGRS reference of the square, for example `18SUJ2306`. The only thing an app has to store.
+    ///
+    /// # Panics
+    ///
+    /// Never for a cell from [`Grid::snap`] or [`Cell::from_reference`]: both check the conversion.
     pub fn reference(&self) -> String {
+        self.try_reference()
+            .expect("checked when the cell was created")
+    }
+
+    fn try_reference(&self) -> Result<String, Error> {
         // geoconvert 1.0.2 panics when it formats a northern coordinate with northing 0. Half a metre north
         // of the equator has the same band letter (N) and the same truncated digits.
         let northing = if self.north && self.northing_m == 0 {
@@ -189,7 +201,7 @@ impl Cell {
         } else {
             f64::from(self.northing_m)
         };
-        // The south-west corner of a complete square always lies inside its zone, so the conversion cannot fail.
+        // The south-west corner of a complete square lies inside its zone, so this fails only for a defect.
         UtmUps::create(
             i32::from(self.zone),
             self.north,
@@ -197,7 +209,7 @@ impl Cell {
             northing,
         )
         .map(|sw| sw.to_mgrs(self.digits()).to_string())
-        .unwrap_or_default()
+        .map_err(|_| Error::Internal)
     }
 
     /// Parses a reference produced by [`Cell::reference`].
@@ -229,7 +241,7 @@ impl Cell {
             precision_m,
         };
         // A clipped square is merged into a neighbour, so its centre snaps to another cell.
-        if cell.reference() != reference
+        if cell.try_reference().as_deref() != Ok(reference)
             || (Grid { precision_m }).snap(cell.center_latlng()) != Ok(cell)
         {
             return Err(Error::Malformed);
@@ -281,6 +293,18 @@ impl Cell {
 
     fn digits(&self) -> i32 {
         if self.precision_m == 1_000 { 2 } else { 1 }
+    }
+
+    /// A cell that no constructor returns: zone 61 does not exist, so no conversion works for it.
+    #[cfg(test)]
+    pub(crate) fn broken() -> Cell {
+        Cell {
+            zone: 61,
+            north: true,
+            easting_m: 500_000,
+            northing_m: 5_000_000,
+            precision_m: 10_000,
+        }
     }
 }
 
@@ -361,6 +385,12 @@ mod tests {
 
     fn ll(lat: f64, lng: f64) -> LatLng {
         LatLng { lat, lng }
+    }
+
+    #[test]
+    #[should_panic(expected = "checked when the cell was created")]
+    fn a_cell_without_a_reference_panics_and_gives_no_empty_string() {
+        Cell::broken().reference();
     }
 
     #[test]
