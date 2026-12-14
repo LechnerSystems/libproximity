@@ -40,6 +40,14 @@ message!(
     |_| Ok(())
 );
 
+impl IdentityKey {
+    /// SHA-384 of the identity key. The library cannot know whom a key belongs to: two people who compare
+    /// this value over a channel the server does not control see whether the server swapped the key.
+    pub fn fingerprint(&self) -> [u8; 48] {
+        Sha384::digest(&self.0[..]).into()
+    }
+}
+
 impl SignedBundle {
     /// Start of the validity period, seconds since 1970.
     pub fn not_before_unix_s(&self) -> u64 {
@@ -390,6 +398,16 @@ mod tests {
             sign_bundle(&secret, &other, 1_000, 2_000).unwrap().id(),
             signed.id()
         );
+    }
+
+    /// Two people compare the fingerprint over another channel. It is the SHA-384 value of the key as it is
+    /// sent, so an application can also compute it without the library.
+    #[test]
+    fn fingerprint_identifies_the_identity_key() {
+        let (id, _) = generate().unwrap();
+        let (other, _) = generate().unwrap();
+        assert_eq!(id.fingerprint()[..], Sha384::digest(id.as_bytes())[..]);
+        assert_ne!(id.fingerprint(), other.fingerprint());
     }
 
     #[test]
