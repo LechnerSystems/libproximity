@@ -94,6 +94,9 @@ jobs:
           (cd bindings/wasm/pkg && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../../dist)
           (cd dist && sha384sum -- * > SHA384SUMS)
           cat dist/SHA384SUMS
+      # A step of its own, so that no build script of a dependency runs with the release key in its environment.
+      - name: Build the signing tool
+        run: cargo build --release --locked -p libproximity --features pairing --example release
       - name: Release signature
         env:
           LP_RELEASE_KEY: ${{ secrets.LP_RELEASE_KEY }}
@@ -102,9 +105,9 @@ jobs:
             echo "::warning::The secret LP_RELEASE_KEY is not set. This release gets no signature file."
             exit 0
           fi
-          cargo run --release --locked -p libproximity --features pairing --example release -- sign dist/SHA384SUMS dist/SHA384SUMS.sig
+          target/release/examples/release sign dist/SHA384SUMS dist/SHA384SUMS.sig
           if [ -f release-key.pub ]; then
-            cargo run --release --locked -p libproximity --features pairing --example release -- verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
+            target/release/examples/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
           fi
       - name: Tag with the Swift package
         run: |
