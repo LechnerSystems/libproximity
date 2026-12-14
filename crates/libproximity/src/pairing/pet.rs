@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Private equality test after Narayanan et al. (NDSS 2011), protocol 2, with the deviations of the whitepaper:
 //! the pair, the direction and the grid enter the PRF, the server answers each message from B once,
 //! counters only increase, and the pair key is ratcheted.

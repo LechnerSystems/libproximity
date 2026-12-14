@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Safe Rust calls into the C functions, for the binding crates (uniffi, napi-rs, wasm-pack).
 //! This way every binding goes through the same C ABI. An error is the code of the error model.
 

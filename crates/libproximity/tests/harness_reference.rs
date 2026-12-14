@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Reference integration: a small in-memory application built on layers 1 and 2 must pass the
 //! attack suite, and an application that shows exact distances must fail it.
 

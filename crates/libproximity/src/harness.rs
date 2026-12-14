@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Attack test suite. Attacks a location API the way an attacker would.
 //!
 //! For each scenario the suite places the test account on several positions within the same cell,

@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Composite KEM per NIST SP 800-227, section 4.6.1: ECDH on P-384 as a KEM, combined with ML-KEM-1024.
 
 use super::{HEADER_LEN, KEM_LEN, MLKEM_LEN, POINT_LEN, SCALAR_LEN, random};

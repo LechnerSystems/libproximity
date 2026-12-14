@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Mutually authenticated key exchange per NIST SP 800-227, section 5.2.5, with key confirmation
 //! per section 4.4. The same exchange runs between two parties and between a client and the server. The
 //! [`Purpose`] in the transcript hash keeps the two apart.

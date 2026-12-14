@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Layer 3: signatures, authenticated hybrid key exchange and the private equality test.
 //!
 //! Suite `0x01`: ECDH and ECDSA on P-384, ML-KEM-1024, ML-DSA-87, SHA3-256, HMAC-SHA-256.

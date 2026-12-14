@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 fn main() {
     #[cfg(feature = "csharp")]
     csbindgen::Builder::default()
@@ -11,6 +16,12 @@ fn main() {
         .csharp_namespace("LibProximity")
         .csharp_class_name("NativeMethods")
         .csharp_class_accessibility("internal")
+        .csharp_file_header(
+            "// Copyright (c) 2026 Julian Lechner\n\
+             // This Source Code Form is subject to the terms of the Mozilla Public\n\
+             // License, v. 2.0. If a copy of the MPL was not distributed with this\n\
+             // file, You can obtain one at https://mozilla.org/MPL/2.0/.\n",
+        )
         .generate_csharp_file("../../bindings/dotnet/LibProximity/NativeMethods.g.cs")
         .expect("the C# file can be written");
 }

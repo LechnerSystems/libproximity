@@ -1,3 +1,8 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Smoke test for both JavaScript packages, which share one API:
 //   node bindings/js-smoke.cjs <path to the built Node.js or wasm package>
 const assert = require('node:assert/strict');
