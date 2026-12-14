@@ -811,27 +811,35 @@ pub unsafe extern "C" fn lp_pet_initiator_msg(
 }
 
 /// Server: keeps a message from B. `state` is empty before the first message. Rejects old counters.
+/// `at_unix_s` is the server's clock.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_store(
     state: *const u8,
     state_len: usize,
     b_msg: *const u8,
     b_len: usize,
+    at_unix_s: u64,
     state_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
         required(&[state_out.cast()])?;
         let state = PetServerState::from_bytes(bytes(state, state_len)?)?;
         state_out.write(buffer(
-            &pet::server_store(&state, &ResponderMsg::from_bytes(bytes(b_msg, b_len)?)?)?
-                .to_bytes(),
+            &pet::server_store(
+                &state,
+                &ResponderMsg::from_bytes(bytes(b_msg, b_len)?)?,
+                at_unix_s,
+            )?
+            .to_bytes(),
         ));
         Ok(())
     })
 }
 
-/// Server: answers a message from A and uses up the message from B. Save `state_out` in the same
-/// indivisible step. `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
+/// Server: answers a message from A and uses up the message from B. Gives `Expired` if the message from B
+/// arrived more than `max_age_s` seconds before `at_unix_s`, the server's clock. Save `state_out` before
+/// the answer goes out, and only if the stored state has not changed since it was read. `k_srv` is the
+/// server key of B, a secret of the kind `LP_SECRET_KEY`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
     k_srv: *const lp_secret,
@@ -839,6 +847,8 @@ pub unsafe extern "C" fn lp_pet_server_eval(
     state_len: usize,
     a_msg: *const u8,
     a_len: usize,
+    at_unix_s: u64,
+    max_age_s: u32,
     msg_out: *mut lp_buffer,
     state_out: *mut lp_buffer,
 ) -> i32 {
@@ -849,6 +859,8 @@ pub unsafe extern "C" fn lp_pet_server_eval(
             key(k_srv)?,
             &state,
             &InitiatorMsg::from_bytes(bytes(a_msg, a_len)?)?,
+            at_unix_s,
+            max_age_s,
         )?;
         msg_out.write(buffer(msg.as_bytes()));
         state_out.write(buffer(&next.to_bytes()));

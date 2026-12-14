@@ -483,20 +483,38 @@ impl Chain {
 }
 
 /// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
+/// `at_unix_s` is the server's clock.
 #[uniffi::export]
-pub fn pet_server_store(state: Vec<u8>, responder_message: Vec<u8>) -> Result<Vec<u8>> {
-    Ok(bridge::pet_server_store(&state, &responder_message)?)
+pub fn pet_server_store(
+    state: Vec<u8>,
+    responder_message: Vec<u8>,
+    at_unix_s: u64,
+) -> Result<Vec<u8>> {
+    Ok(bridge::pet_server_store(
+        &state,
+        &responder_message,
+        at_unix_s,
+    )?)
 }
 
-/// Server: answers a message from A. Save the new state in the same indivisible step.
+/// Server: answers a message from A. A message from B that arrived more than `max_age_s` seconds before
+/// `at_unix_s` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
+/// state has not changed since it was read.
 #[uniffi::export]
 pub fn pet_server_eval(
     server_key: Arc<Secret>,
     state: Vec<u8>,
     initiator_message: Vec<u8>,
+    at_unix_s: u64,
+    max_age_s: u32,
 ) -> Result<ServerAnswer> {
-    let (message, state) =
-        bridge::pet_server_eval(&lock(&server_key.0), &state, &initiator_message)?;
+    let (message, state) = bridge::pet_server_eval(
+        &lock(&server_key.0),
+        &state,
+        &initiator_message,
+        at_unix_s,
+        max_age_s,
+    )?;
     Ok(ServerAnswer { message, state })
 }
 

@@ -177,16 +177,19 @@ namespace LibProximity
 
         /// <summary>
         ///  Server: keeps a message from B. `state` is empty before the first message. Rejects old counters.
+        ///  `at_unix_s` is the server's clock.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_store", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_store(byte* state, nuint state_len, byte* b_msg, nuint b_len, lp_buffer* state_out);
+        internal static extern int lp_pet_server_store(byte* state, nuint state_len, byte* b_msg, nuint b_len, ulong at_unix_s, lp_buffer* state_out);
 
         /// <summary>
-        ///  Server: answers a message from A and uses up the message from B. Save `state_out` in the same
-        ///  indivisible step. `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
+        ///  Server: answers a message from A and uses up the message from B. Gives `Expired` if the message from B
+        ///  arrived more than `max_age_s` seconds before `at_unix_s`, the server's clock. Save `state_out` before
+        ///  the answer goes out, and only if the stored state has not changed since it was read. `k_srv` is the
+        ///  server key of B, a secret of the kind `LP_SECRET_KEY`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_eval", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_eval(lp_secret* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, lp_buffer* msg_out, lp_buffer* state_out);
+        internal static extern int lp_pet_server_eval(lp_secret* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* msg_out, lp_buffer* state_out);
 
         /// <summary>
         ///  A: reads the result. A result moves the chain to the next counter and erases the chain key of this run.

@@ -98,12 +98,15 @@ bChain.advance(1n);
 assert.equal(code(() => bChain.responderMsg(serverKey, 0, 2 ** 32 + 7)), 2);
 // Each run leaves both chains at the next counter, so no further step is needed.
 for (const [cell, expected] of [[here, true], [elsewhere, false]]) {
-    state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here));
-    const answer = lp.petServerEval(serverKey, state, aChain.initiatorMsg(0, cell));
+    state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here), 1000n);
+    const answer = lp.petServerEval(serverKey, state, aChain.initiatorMsg(0, cell), 1600n, 600);
     state = answer.state;
     assert.equal(aChain.finish(0, answer.message), expected);
 }
-aChain.initiatorMsg(0, here);
+// A message from B that is too old gets no answer.
+state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here), 1000n);
+const late = aChain.initiatorMsg(0, here);
+assert.equal(code(() => lp.petServerEval(serverKey, state, late, 1601n, 600)), 11);
 assert.equal(code(() => aChain.initiatorMsg(0, here)), 8);
 assert.equal(code(() => aChain.advance(2n)), 8);
 const restored = lp.Chain.fromBytes(aChain.export());

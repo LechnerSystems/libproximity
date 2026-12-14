@@ -614,22 +614,43 @@ impl Chain {
 }
 
 /// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
+/// `atUnixS` is the server's clock.
 #[napi]
-pub fn pet_server_store(env: &Env, state: &[u8], responder_message: &[u8]) -> Result<Buffer> {
-    Ok(js(env, bridge::pet_server_store(state, responder_message))?.into())
+pub fn pet_server_store(
+    env: &Env,
+    state: &[u8],
+    responder_message: &[u8],
+    at_unix_s: BigInt,
+) -> Result<Buffer> {
+    let at_unix_s = unsigned(env, &at_unix_s)?;
+    Ok(js(
+        env,
+        bridge::pet_server_store(state, responder_message, at_unix_s),
+    )?
+    .into())
 }
 
-/// Server: answers a message from A. Save the new state in the same indivisible step.
+/// Server: answers a message from A. A message from B that arrived more than `maxAgeS` seconds before
+/// `atUnixS` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
+/// state has not changed since it was read.
 #[napi]
 pub fn pet_server_eval(
     env: &Env,
     server_key: &Secret,
     state: &[u8],
     initiator_message: &[u8],
+    at_unix_s: BigInt,
+    max_age_s: f64,
 ) -> Result<ServerAnswer> {
     let (message, state) = js(
         env,
-        bridge::pet_server_eval(&server_key.get(), state, initiator_message),
+        bridge::pet_server_eval(
+            &server_key.get(),
+            state,
+            initiator_message,
+            unsigned(env, &at_unix_s)?,
+            whole(env, max_age_s)?,
+        ),
     )?;
     Ok(ServerAnswer {
         message: message.into(),

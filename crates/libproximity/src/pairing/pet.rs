@@ -410,8 +410,19 @@ pub fn initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<Initiat
 pub struct PetServerState {
     run: Option<(PairId, u8)>,
     last_counter: u64,
-    /// Counter, grid, B's salt and `m_B`.
-    pending: Vec<(u64, u8, Salt, u64)>,
+    revision: u64,
+    pending: Vec<Pending>,
+}
+
+/// A message from B that waits for its one answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pending {
+    counter: u64,
+    grid: u8,
+    /// Server time at which the message arrived.
+    received_unix_s: u64,
+    salt: Salt,
+    m_b: u64,
 }
 
 impl PetServerState {
@@ -420,28 +431,36 @@ impl PetServerState {
         self.last_counter
     }
 
-    /// Counter and grid of each message from B that A can still test against. Step 2: the server tells A these.
-    pub fn pending(&self) -> Vec<(u64, u8)> {
-        self.pending
-            .iter()
-            .map(|&(counter, grid, _, _)| (counter, grid))
-            .collect()
+    /// Number of changes so far. [`server_store`] and [`server_eval`] return a state with the next revision.
+    ///
+    /// Store a new state only if the stored one still has the revision the call started from, for example
+    /// with `UPDATE ... WHERE revision = ?`. Two calls that start from the same state then cannot both
+    /// save, and only the one that saved may send its answer.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
-    /// Format v1: version, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, count u8,
-    /// each pending message as counter u64, grid, salt 16 B and `m_B` 5 B.
+    /// Counter and grid of each message from B that A can still test against. Step 2: the server tells A these.
+    pub fn pending(&self) -> Vec<(u64, u8)> {
+        self.pending.iter().map(|m| (m.counter, m.grid)).collect()
+    }
+
+    /// Format v1: version, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, revision u64,
+    /// count u8, each pending message as counter u64, grid, time of arrival u64, salt 16 B and `m_B` 5 B.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (pair_id, direction) = self.run.unwrap_or_default();
         let mut out = vec![VERSION, TYPE_SERVER_STATE, u8::from(self.run.is_some())];
         out.extend(pair_id);
         out.push(direction);
         out.extend(self.last_counter.to_be_bytes());
+        out.extend(self.revision.to_be_bytes());
         out.push(self.pending.len() as u8);
-        for &(counter, grid, salt, m_b) in &self.pending {
-            out.extend(counter.to_be_bytes());
-            out.push(grid);
-            out.extend(salt);
-            out.extend(&m_b.to_be_bytes()[3..]);
+        for m in &self.pending {
+            out.extend(m.counter.to_be_bytes());
+            out.push(m.grid);
+            out.extend(m.received_unix_s.to_be_bytes());
+            out.extend(m.salt);
+            out.extend(&m.m_b.to_be_bytes()[3..]);
         }
         out
     }
@@ -454,15 +473,19 @@ impl PetServerState {
         let mut r = Reader::header(bytes, None, TYPE_SERVER_STATE)?;
         let bound = r.u8()?;
         let run = (r.array()?, r.u8()?);
-        let last_counter = r.u64()?;
+        let (last_counter, revision) = (r.u64()?, r.u64()?);
         let mut pending = Vec::new();
         for _ in 0..r.u8()? {
-            let (counter, grid, salt) = (r.u64()?, r.u8()?, r.array()?);
-            let m_b = r
-                .array::<5>()?
-                .iter()
-                .fold(0, |acc, &b| acc << 8 | u64::from(b));
-            pending.push((counter, grid, salt, m_b));
+            pending.push(Pending {
+                counter: r.u64()?,
+                grid: r.u8()?,
+                received_unix_s: r.u64()?,
+                salt: r.array()?,
+                m_b: r
+                    .array::<5>()?
+                    .iter()
+                    .fold(0, |acc, &b| acc << 8 | u64::from(b)),
+            });
         }
         r.end()?;
         let valid = bound <= 1
@@ -470,20 +493,27 @@ impl PetServerState {
             && pending.len() <= MAX_PENDING
             && pending
                 .iter()
-                .all(|&(c, g, _, m)| c <= last_counter && g <= 2 && m < P);
+                .all(|m| m.counter <= last_counter && m.grid <= 2 && m.m_b < P);
         if !valid {
             return Err(Error::Malformed);
         }
         Ok(PetServerState {
             run: (bound == 1).then_some(run),
             last_counter,
+            revision,
             pending,
         })
     }
 }
 
 /// Server, step 1: accepts a message from B if its counter is larger than every counter before.
-pub fn server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerState, Error> {
+///
+/// `at_unix_s` is the server's clock. [`server_eval`] answers the message only while it is young enough.
+pub fn server_store(
+    s: &PetServerState,
+    b: &ResponderMsg,
+    at_unix_s: u64,
+) -> Result<PetServerState, Error> {
     let b = b.fields();
     if s.run.is_some_and(|run| run != (b.pair_id, b.direction)) {
         return Err(Error::Malformed);
@@ -494,8 +524,14 @@ pub fn server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerSta
     let mut s = s.clone();
     s.run = Some((b.pair_id, b.direction));
     s.last_counter = b.counter;
-    s.pending
-        .push((b.counter, b.grid, b.salt.ok_or(Error::Malformed)?, b.value));
+    s.revision = s.revision.wrapping_add(1);
+    s.pending.push(Pending {
+        counter: b.counter,
+        grid: b.grid,
+        received_unix_s: at_unix_s,
+        salt: b.salt.ok_or(Error::Malformed)?,
+        m_b: b.value,
+    });
     let excess = s.pending.len().saturating_sub(MAX_PENDING);
     s.pending.drain(..excess);
     Ok(s)
@@ -503,12 +539,18 @@ pub fn server_store(s: &PetServerState, b: &ResponderMsg) -> Result<PetServerSta
 
 /// Server, step 4: answers with `m = r * m_A - m_B` and removes `m_B` from the state.
 ///
-/// The application must store the returned state in the same indivisible step in which it sends the answer.
-/// Otherwise two answers to the same `m_B` can be forced. `k_srv` is the key the server shares with B.
+/// Fails with `Expired` if `m_B` arrived more than `max_age_s` seconds before `at_unix_s`, the server's
+/// clock. A peer then cannot test against an old position or save up messages for later.
+///
+/// The application must store the returned state before it sends the answer, and only if the stored state
+/// still has the revision this call started from ([`PetServerState::revision`]). Otherwise two answers to
+/// the same `m_B` can be forced. `k_srv` is the key the server shares with B.
 pub fn server_eval(
     k_srv: &PairKey,
     s: &PetServerState,
     a: &InitiatorMsg,
+    at_unix_s: u64,
+    max_age_s: u32,
 ) -> Result<(ServerMsg, PetServerState), Error> {
     let a = a.fields();
     if s.run != Some((a.pair_id, a.direction)) && s.run.is_some() {
@@ -517,15 +559,19 @@ pub fn server_eval(
     let at = s
         .pending
         .iter()
-        .position(|&(counter, _, _, _)| counter == a.counter)
+        .position(|m| m.counter == a.counter)
         .ok_or(Error::StaleCounter)?;
-    let (_, grid, salt, m_b) = s.pending[at];
-    if grid != a.grid {
+    let from_b = s.pending[at];
+    if from_b.grid != a.grid {
         return Err(Error::Malformed);
     }
+    if at_unix_s.saturating_sub(from_b.received_unix_s) > u64::from(max_age_s) {
+        return Err(Error::Expired);
+    }
     let mut s = s.clone();
+    s.revision = s.revision.wrapping_add(1);
     s.pending.remove(at);
-    let m = sub(mul(blinding(k_srv, &a, &salt), a.value), m_b);
+    let m = sub(mul(blinding(k_srv, &a, &from_b.salt), a.value), from_b.m_b);
     Ok((ServerMsg::new(&a, m), s))
 }
 
@@ -616,6 +662,9 @@ mod tests {
     use super::*;
 
     const PAIR: PairId = [3; 16];
+    /// Server clock of the tests and the age up to which the server answers.
+    const AT: u64 = 1_700_000_000;
+    const MAX_AGE: u32 = 600;
 
     fn keys() -> (PairKey, PairKey) {
         (
@@ -641,11 +690,12 @@ mod tests {
         let state = server_store(
             &PetServerState::default(),
             &responder_msg(&mut chain_at(counter), &k_srv, grid, b_cell).unwrap(),
+            AT,
         )
         .unwrap();
         let mut a_chain = chain_at(state.pending()[0].0);
         let ask = initiator_msg(&mut a_chain, grid, a_cell).unwrap();
-        let (answer, state) = server_eval(&k_srv, &state, &ask).unwrap();
+        let (answer, state) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
         assert!(state.pending().is_empty());
         finish(&mut a_chain, grid, &answer).unwrap()
     }
@@ -662,11 +712,12 @@ mod tests {
             let state = server_store(
                 &PetServerState::default(),
                 &responder_msg(&mut chain(), &k_srv, 0, b).unwrap(),
+                AT,
             )
             .unwrap();
             let mut own = chain();
             let ask = initiator_msg(&mut own, 0, peer).unwrap();
-            let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+            let (answer, _) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
             add(answer.fields().value, own.masks(0).1)
         };
         // With one r for both pairs, the second value would be twice the first.
@@ -739,9 +790,10 @@ mod tests {
         let state = server_store(
             &PetServerState::default(),
             &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
+            AT,
         )
         .unwrap();
-        let (answer, _) = server_eval(&k_srv, &state, &first).unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &first, AT, MAX_AGE).unwrap();
         assert_eq!(finish(&mut restored, 0, &answer), Ok(true));
         let mut chain = at(chain, 2);
         assert!(responder_msg(&mut chain, &k_srv, 0, 43).is_ok());
@@ -791,19 +843,62 @@ mod tests {
     fn each_message_from_b_is_answered_once() {
         let (_, k_srv) = keys();
         let from_b = responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap();
-        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
         let ask = initiator_msg(&mut chain_at(1), 0, 42).unwrap();
-        let (_, state) = server_eval(&k_srv, &state, &ask).unwrap();
+        let (_, state) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
         assert_eq!(
-            server_eval(&k_srv, &state, &ask).unwrap_err(),
+            server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap_err(),
             Error::StaleCounter
         );
         // The old message cannot be stored again either, nor any counter that is not larger.
         assert_eq!(
-            server_store(&state, &from_b).unwrap_err(),
+            server_store(&state, &from_b, AT).unwrap_err(),
             Error::StaleCounter
         );
         assert_eq!(state.last_counter(), 1);
+    }
+
+    #[test]
+    fn every_change_raises_the_revision() {
+        let (_, k_srv) = keys();
+        let fresh = PetServerState::default();
+        assert_eq!(fresh.revision(), 0);
+        let stored = server_store(
+            &fresh,
+            &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
+            AT,
+        )
+        .unwrap();
+        assert_eq!(stored.revision(), 1);
+        let ask = initiator_msg(&mut chain_at(1), 0, 42).unwrap();
+        let (_, answered) = server_eval(&k_srv, &stored, &ask, AT, MAX_AGE).unwrap();
+        assert_eq!(answered.revision(), 2);
+        assert_eq!(
+            PetServerState::from_bytes(&answered.to_bytes())
+                .unwrap()
+                .revision(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_old_message_from_b_is_not_answered() {
+        let (_, k_srv) = keys();
+        let from_b = responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
+        let ask = initiator_msg(&mut chain_at(1), 0, 42).unwrap();
+        let eval = |at| server_eval(&k_srv, &state, &ask, at, MAX_AGE).map(drop);
+        assert_eq!(eval(AT + u64::from(MAX_AGE) + 1), Err(Error::Expired));
+        assert_eq!(eval(u64::MAX), Err(Error::Expired));
+        assert_eq!(eval(AT + u64::from(MAX_AGE)), Ok(()));
+        // A server clock that went back does not make the message older.
+        assert_eq!(eval(AT - 1), Ok(()));
+        // The arrival time survives storage.
+        let restored = PetServerState::from_bytes(&state.to_bytes()).unwrap();
+        assert_eq!(
+            server_eval(&k_srv, &restored, &ask, AT + 601, MAX_AGE).map(drop),
+            Err(Error::Expired)
+        );
     }
 
     #[test]
@@ -818,6 +913,7 @@ mod tests {
             state = server_store(
                 &state,
                 &responder_msg(&mut b_chain, &k_srv, grid, cells[usize::from(grid)]).unwrap(),
+                AT,
             )
             .unwrap();
         }
@@ -832,7 +928,7 @@ mod tests {
         for (grid, own, expected) in [(0u8, 11, false), (1, 20, true), (2, 31, false)] {
             a_chain = at(a_chain, u64::from(grid) + 1);
             let ask = initiator_msg(&mut a_chain, grid, own).unwrap();
-            let (answer, next) = server_eval(&k_srv, &state, &ask).unwrap();
+            let (answer, next) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
             state = next;
             assert_eq!(finish(&mut a_chain, grid, &answer), Ok(expected));
         }
@@ -846,10 +942,18 @@ mod tests {
         let state = server_store(
             &PetServerState::default(),
             &responder_msg(&mut chain_at(1), &k_srv, 0, 42).unwrap(),
+            AT,
         )
         .unwrap();
         let eval = |chain: &mut ChainKey, grid| {
-            server_eval(&k_srv, &state, &initiator_msg(chain, grid, 42).unwrap()).map(|m| m.0)
+            server_eval(
+                &k_srv,
+                &state,
+                &initiator_msg(chain, grid, 42).unwrap(),
+                AT,
+                MAX_AGE,
+            )
+            .map(|m| m.0)
         };
 
         // Other grid, other direction, other pair, other counter.
@@ -863,7 +967,8 @@ mod tests {
         assert_eq!(
             server_store(
                 &state,
-                &responder_msg(&mut other_direction(), &k_srv, 0, 42).unwrap()
+                &responder_msg(&mut other_direction(), &k_srv, 0, 42).unwrap(),
+                AT
             )
             .unwrap_err(),
             Error::Malformed
@@ -947,10 +1052,10 @@ mod tests {
         assert_eq!(from_b.counter(), 1);
         assert_eq!(b_chain.export(), next);
 
-        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
         let mut a_chain = chain_at(1);
         let ask = initiator_msg(&mut a_chain, 0, 42).unwrap();
-        let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
         // An answer that does not fit keeps the chain, so the right answer can still be read.
         let before = a_chain.export();
         assert_eq!(
@@ -1020,18 +1125,19 @@ mod tests {
             blinding(&k_srv, &b_fields, &b_fields.salt.unwrap()),
             2_321_036_703
         );
-        let state = server_store(&PetServerState::default(), &from_b).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
         assert_eq!(
             state.to_bytes(),
             hex("010d0103030303030303030303030303030303000000000000000002\
-                 0100000000000000020105050505050505050505050505050505009151b0ce")
+                 000000000000000101000000000000000201000000006553f100\
+                 05050505050505050505050505050505009151b0ce")
         );
         let ask = initiator_msg(&mut chain, 1, 7).unwrap();
         assert_eq!(
             ask.as_bytes(),
             hex("0107030303030303030303030303030303030000000000000000020100c465854b")
         );
-        let (answer, _) = server_eval(&k_srv, &state, &ask).unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
         assert_eq!(
             answer.as_bytes(),
             hex("01080303030303030303030303030303030300000000000000000201007618a7e3")
@@ -1064,8 +1170,8 @@ mod tests {
         assert_eq!(&from_b.as_bytes()[..2], &[0x01, 0x06]);
         assert_eq!(from_b.as_bytes()[28..44], from_b.fields().salt.unwrap());
         assert_eq!(ResponderMsg::from_bytes(from_b.as_bytes()).unwrap(), from_b);
-        let state = server_store(&PetServerState::default(), &from_b).unwrap();
-        assert_eq!(state.to_bytes().len(), 29 + 30);
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
+        assert_eq!(state.to_bytes().len(), 37 + 38);
 
         // A value that is not smaller than p is rejected, as is an unknown version.
         let mut too_large = bytes.to_vec();

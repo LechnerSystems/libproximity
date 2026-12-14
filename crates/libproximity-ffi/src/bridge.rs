@@ -481,8 +481,8 @@ impl Chain {
     }
 }
 
-/// Server: returns the new state.
-pub fn pet_server_store(state: &[u8], b_msg: &[u8]) -> Result<Vec<u8>> {
+/// Server: returns the new state. `at_unix_s` is the server's clock.
+pub fn pet_server_store(state: &[u8], b_msg: &[u8], at_unix_s: u64) -> Result<Vec<u8>> {
     let mut out = empty();
     check(unsafe {
         lp_pet_server_store(
@@ -490,14 +490,22 @@ pub fn pet_server_store(state: &[u8], b_msg: &[u8]) -> Result<Vec<u8>> {
             state.len(),
             b_msg.as_ptr(),
             b_msg.len(),
+            at_unix_s,
             &mut out,
         )
     })?;
     Ok(take(out))
 }
 
-/// Server: returns the answer for A and the new state. `k_srv` is the server key of B.
-pub fn pet_server_eval(k_srv: &Secret, state: &[u8], a_msg: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+/// Server: returns the answer for A and the new state. `k_srv` is the server key of B. A message from B
+/// that arrived more than `max_age_s` seconds before `at_unix_s` gives `Expired`.
+pub fn pet_server_eval(
+    k_srv: &Secret,
+    state: &[u8],
+    a_msg: &[u8],
+    at_unix_s: u64,
+    max_age_s: u32,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let (mut msg, mut out) = (empty(), empty());
     check(unsafe {
         lp_pet_server_eval(
@@ -506,6 +514,8 @@ pub fn pet_server_eval(k_srv: &Secret, state: &[u8], a_msg: &[u8]) -> Result<(Ve
             state.len(),
             a_msg.as_ptr(),
             a_msg.len(),
+            at_unix_s,
+            max_age_s,
             &mut msg,
             &mut out,
         )
@@ -734,16 +744,22 @@ mod tests {
         a_chain.advance(1).unwrap();
         // Each run leaves both chains at the next counter, so no further step is needed.
         for (a_cell, expected) in [(here, true), (elsewhere, false)] {
-            state =
-                pet_server_store(&state, &b_chain.responder_msg(&k_srv, 0, here).unwrap()).unwrap();
-            let (answer, next) =
-                pet_server_eval(&k_srv, &state, &a_chain.initiator_msg(0, a_cell).unwrap())
-                    .unwrap();
+            let from_b = b_chain.responder_msg(&k_srv, 0, here).unwrap();
+            state = pet_server_store(&state, &from_b, 1000).unwrap();
+            let from_a = a_chain.initiator_msg(0, a_cell).unwrap();
+            let (answer, next) = pet_server_eval(&k_srv, &state, &from_a, 1600, 600).unwrap();
             state = next;
             assert_eq!(a_chain.finish(0, &answer), Ok(expected));
         }
+        // A message from B that is too old gets no answer.
+        let from_b = b_chain.responder_msg(&k_srv, 0, here).unwrap();
+        state = pet_server_store(&state, &from_b, 1000).unwrap();
+        let from_a = a_chain.initiator_msg(0, here).unwrap();
+        assert_eq!(
+            pet_server_eval(&k_srv, &state, &from_a, 1601, 600).err(),
+            Some(11)
+        );
         // A counter gives one message to A, and the chain does not go back.
-        a_chain.initiator_msg(0, here).unwrap();
         assert_eq!(a_chain.initiator_msg(0, here), Err(8));
         assert_eq!(a_chain.advance(3), Err(8));
         assert_eq!(a_chain.advance(2), Err(8));

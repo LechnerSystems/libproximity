@@ -429,26 +429,30 @@ public static unsafe class Pet
         return (new Chain(direction0), new Chain(direction1));
     }
 
-    /// <summary>Server: keeps a message from B and returns the new state. The state is empty before the first message.</summary>
-    public static byte[] ServerStore(ReadOnlySpan<byte> state, ReadOnlySpan<byte> responderMessage)
+    /// <summary>Server: keeps a message from B and returns the new state. The state is empty before the first message. <paramref name="atUnixS"/> is the server's clock.</summary>
+    public static byte[] ServerStore(ReadOnlySpan<byte> state, ReadOnlySpan<byte> responderMessage, ulong atUnixS)
     {
         lp_buffer next;
         fixed (byte* statePointer = state, message = responderMessage)
         {
-            Native.Check(NativeMethods.lp_pet_server_store(statePointer, (nuint)state.Length, message, (nuint)responderMessage.Length, &next));
+            Native.Check(NativeMethods.lp_pet_server_store(statePointer, (nuint)state.Length, message, (nuint)responderMessage.Length, atUnixS, &next));
         }
         return Native.Take(next);
     }
 
-    /// <summary>Server: answers a message from A. Save the new state in the same indivisible step.</summary>
-    public static ServerAnswer ServerEval(Secret serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage)
+    /// <summary>
+    /// Server: answers a message from A. A message from B that arrived more than <paramref name="maxAgeS"/> seconds
+    /// before <paramref name="atUnixS"/> fails with <c>Expired</c>. Save the new state before the answer goes out,
+    /// and only if the stored state has not changed since it was read.
+    /// </summary>
+    public static ServerAnswer ServerEval(Secret serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage, ulong atUnixS, uint maxAgeS)
     {
         ArgumentNullException.ThrowIfNull(serverKey);
         lp_buffer answer, next;
         using var key = serverKey.Lease();
         fixed (byte* statePointer = state, message = initiatorMessage)
         {
-            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, &answer, &next));
+            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, atUnixS, maxAgeS, &answer, &next));
         }
         return new ServerAnswer(Native.Take(answer), Native.Take(next));
     }

@@ -137,9 +137,14 @@ int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t gr
 /* A. A counter gives one message: a second call at the same counter gives StaleCounter (8). The chain stays
    at this counter until lp_pet_finish has read the answer. */
 int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
-int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len, lp_buffer *state_out);
+/* Server. at_unix_s is the server's clock. */
+int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len,
+                            uint64_t at_unix_s, lp_buffer *state_out);
+/* Server. A message from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11).
+   Save state_out before the answer goes out, and only if the stored state has not changed since it was read. */
 int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
-                           const uint8_t *a_msg, size_t a_len, lp_buffer *msg_out, lp_buffer *state_out);
+                           const uint8_t *a_msg, size_t a_len, uint64_t at_unix_s, uint32_t max_age_s,
+                           lp_buffer *msg_out, lp_buffer *state_out);
 /* A result moves the chain to the next counter and erases the chain key of this run. On an error the chain
    stays as it was. */
 int32_t lp_pet_finish(lp_chain *chain, uint8_t grid, const uint8_t *server_msg, size_t len, bool *equal_out);

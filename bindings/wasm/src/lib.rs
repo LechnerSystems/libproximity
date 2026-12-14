@@ -536,22 +536,37 @@ impl Chain {
 }
 
 /// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
+/// `atUnixS` is the server's clock.
 #[wasm_bindgen(js_name = petServerStore)]
-pub fn pet_server_store(state: &[u8], responder_message: &[u8]) -> Result<Vec<u8>> {
-    js(bridge::pet_server_store(state, responder_message))
+pub fn pet_server_store(
+    state: &[u8],
+    responder_message: &[u8],
+    at_unix_s: BigInt,
+) -> Result<Vec<u8>> {
+    js(bridge::pet_server_store(
+        state,
+        responder_message,
+        wide(at_unix_s)?,
+    ))
 }
 
-/// Server: answers a message from A. Save the new state in the same indivisible step.
+/// Server: answers a message from A. A message from B that arrived more than `maxAgeS` seconds before
+/// `atUnixS` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
+/// state has not changed since it was read.
 #[wasm_bindgen(js_name = petServerEval)]
 pub fn pet_server_eval(
     server_key: &Secret,
     state: &[u8],
     initiator_message: &[u8],
+    at_unix_s: BigInt,
+    max_age_s: f64,
 ) -> Result<ServerAnswer> {
     let (message, state) = js(bridge::pet_server_eval(
         &server_key.0.borrow(),
         state,
         initiator_message,
+        wide(at_unix_s)?,
+        whole(max_age_s)?,
     ))?;
     Ok(ServerAnswer { message, state })
 }

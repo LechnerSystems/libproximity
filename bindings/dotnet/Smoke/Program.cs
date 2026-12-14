@@ -108,12 +108,14 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     // Each run leaves both chains at the next counter, so no further step is needed.
     foreach (var (cell, expected) in new[] { (here, true), (elsewhere, false) })
     {
-        state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here));
-        var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, cell));
+        state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here), 1000);
+        var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, cell), 1600, 600);
         state = answer.State;
         Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test, same cell {expected}");
     }
-    aliceChain.InitiatorMsg(0, here);
+    state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here), 1000);
+    var late = aliceChain.InitiatorMsg(0, here);
+    Expect(Code(() => Pet.ServerEval(serverKey, state, late, 1601, 600)) == ErrorCode.Expired, "an old message from B gets no answer");
     Expect(Code(() => aliceChain.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "one message per counter");
     Expect(Code(() => aliceChain.Advance(2)) == ErrorCode.StaleCounter, "stale counter");
     using var restored = Chain.FromBytes(aliceChain.Export());
