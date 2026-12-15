@@ -23,9 +23,18 @@ the pull request changes the whitepaper together with the code.
 
 ## Contributor License Agreement
 
-Before a pull request can be merged, its author accepts the [Contributor License Agreement](CLA.md) once.
-CLA Assistant asks for it in a comment on the first pull request, and you accept with your GitHub account.
-A new version of the agreement has to be accepted again.
+Before a pull request can be merged, every author of its commits accepts the
+[Contributor License Agreement](CLA.md) once. Read it, then add this row to the end of the table in
+[CLA-SIGNATURES.md](CLA-SIGNATURES.md), in a commit of your own in your first pull request:
+
+```
+| your-github-login | Your Name | 1.0 | 2026-12-15 |
+```
+
+Use the version at the top of CLA.md and the date of the day you accept it. The commit must carry the email of
+your GitHub account, so that GitHub links it to you. The check "CLA" fails until every author has a row.
+Someone else cannot sign for you: a pull request counts only the row of its own author. A new version of the
+agreement has to be accepted again with a new row.
 
 In short, the agreement says:
 

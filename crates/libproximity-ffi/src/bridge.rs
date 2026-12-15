@@ -21,7 +21,7 @@ pub use crate::lp_limit_config as LimitConfig;
 
 /// Name of an error code as in the error model.
 pub fn error_name(code: i32) -> &'static str {
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 13] = [
         "InvalidCoordinate",
         "InvalidConfig",
         "Malformed",
@@ -34,6 +34,7 @@ pub fn error_name(code: i32) -> &'static str {
         "UnsupportedSuite",
         "Expired",
         "Internal",
+        "TooSoon",
     ];
     usize::try_from(code - 1)
         .ok()
@@ -63,7 +64,7 @@ fn take(buf: lp_buffer) -> Vec<u8> {
 fn take_text(buf: lp_buffer) -> String {
     let mut data = take(buf);
     data.pop();
-    String::from_utf8(data).expect("a cell reference is ASCII")
+    String::from_utf8(data).expect("a cell reference or a safety number is ASCII")
 }
 
 fn text(s: &str) -> Result<CString> {
@@ -295,6 +296,15 @@ pub fn identity_fingerprint(id_public: &[u8]) -> Result<[u8; 48]> {
     Ok(out)
 }
 
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own`.
+pub fn identity_safety_number(own: &[u8], peer: &[u8]) -> Result<String> {
+    let mut out = empty();
+    check(unsafe {
+        lp_identity_safety_number(own.as_ptr(), own.len(), peer.as_ptr(), peer.len(), &mut out)
+    })?;
+    Ok(take_text(out))
+}
+
 /// Returns the public bundle and the secret.
 pub fn kem_keypair() -> Result<(Vec<u8>, Secret)> {
     let (mut public, mut secret) = (empty(), null_mut());
@@ -411,12 +421,6 @@ impl AkeState {
     }
 }
 
-pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
-    let mut cell = 0;
-    check(unsafe { lp_pet_cell(grid, side_m, lat, lng, &mut cell) })?;
-    Ok(cell)
-}
-
 /// Chain key of one direction.
 pub struct Chain(*mut lp_chain);
 
@@ -431,10 +435,30 @@ impl Drop for Chain {
 }
 
 /// Starts one chain per direction and takes the pair key out of `k_ab`, which is used up. `pair_id` has
-/// 16 bytes and comes from the key exchange.
-pub fn pet_chains(k_ab: &mut Secret, pair_id: &[u8]) -> Result<(Chain, Chain)> {
+/// 16 bytes and comes from the key exchange. Both sides use the same `side_m`. The chains end at
+/// `not_after_unix_s`, at most 30 days after `now_unix_s`, and B sends at most one message per grid every
+/// `min_interval_s` seconds. On an error `k_ab` keeps the key.
+pub fn pet_chains(
+    k_ab: &mut Secret,
+    pair_id: &[u8],
+    side_m: u32,
+    not_after_unix_s: u64,
+    min_interval_s: u32,
+    now_unix_s: u64,
+) -> Result<(Chain, Chain)> {
     let (mut dir0, mut dir1) = (null_mut(), null_mut());
-    check(unsafe { lp_pet_chains(k_ab.0, fixed::<16>(pair_id)?, &mut dir0, &mut dir1) })?;
+    check(unsafe {
+        lp_pet_chains(
+            k_ab.0,
+            fixed::<16>(pair_id)?,
+            side_m,
+            not_after_unix_s,
+            min_interval_s,
+            now_unix_s,
+            &mut dir0,
+            &mut dir1,
+        )
+    })?;
     Ok((Chain(dir0), Chain(dir1)))
 }
 
@@ -455,18 +479,35 @@ impl Chain {
         check(unsafe { lp_pet_chain_advance(self.0, to_ctr) })
     }
 
-    /// B. `k_srv` is the server key. The call moves the chain to the next counter, so the message cannot be
-    /// created again.
-    pub fn responder_msg(&mut self, k_srv: &Secret, grid: u8, cell: u32) -> Result<Vec<u8>> {
+    /// B. `k_srv` is the server key, `lat` and `lng` the own position, `now_unix_s` the clock of this device.
+    /// The call moves the chain to the next counter, so the message cannot be created again. 11 after the end
+    /// of the chain, 13 within the minimum interval of the grid.
+    pub fn responder_msg(
+        &mut self,
+        k_srv: &Secret,
+        grid: u8,
+        lat: f64,
+        lng: f64,
+        now_unix_s: u64,
+    ) -> Result<Vec<u8>> {
         let mut out = empty();
-        check(unsafe { lp_pet_responder_msg(self.0, k_srv.0, grid, cell, &mut out) })?;
+        check(unsafe {
+            lp_pet_responder_msg(self.0, k_srv.0, grid, lat, lng, now_unix_s, &mut out)
+        })?;
         Ok(take(out))
     }
 
-    /// A. A counter gives one message: a second call at the same counter fails with 8.
-    pub fn initiator_msg(&mut self, grid: u8, cell: u32) -> Result<Vec<u8>> {
+    /// A. A counter gives one message: a second call at the same counter fails with 8. 11 after the end of
+    /// the chain.
+    pub fn initiator_msg(
+        &mut self,
+        grid: u8,
+        lat: f64,
+        lng: f64,
+        now_unix_s: u64,
+    ) -> Result<Vec<u8>> {
         let mut out = empty();
-        check(unsafe { lp_pet_initiator_msg(self.0, grid, cell, &mut out) })?;
+        check(unsafe { lp_pet_initiator_msg(self.0, grid, lat, lng, now_unix_s, &mut out) })?;
         Ok(take(out))
     }
 
@@ -679,13 +720,57 @@ mod tests {
         assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(3));
         assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
 
-        // Chains take the key out of its handle and survive an export.
-        assert_eq!(pet_chains(&mut k_ab, &[0; 15]).err(), Some(3));
-        let (mut chain, other) = pet_chains(&mut k_ab, &[9; 16]).unwrap();
+        // Chains that cannot start leave the key in its handle. Chains that start take it out and survive an
+        // export.
+        let now = 1_700_000_000;
+        let end = now + 86_400;
+        assert_eq!(
+            pet_chains(&mut k_ab, &[0; 15], 1000, end, 60, now).err(),
+            Some(3)
+        );
+        for (side, end, interval) in [(999, end, 60), (1000, end, 0), (1000, now, 60)] {
+            assert_eq!(
+                pet_chains(&mut k_ab, &[9; 16], side, end, interval, now).err(),
+                Some(2)
+            );
+        }
+        assert_eq!(k_ab.export().unwrap(), [5; 32]);
+        let (mut chain, other) = pet_chains(&mut k_ab, &[9; 16], 1000, end, 60, now).unwrap();
         assert_eq!(k_ab.export().err(), Some(3));
         drop(other);
         chain.advance(2).unwrap();
         assert_eq!(chain.advance(1), Err(8));
+
+        // The checks of a message run before it uses up the counter.
+        let k_srv = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
+        let before = chain.export().unwrap();
+        assert_eq!(
+            chain.responder_msg(&k_srv, 0, 91.0, 0.0, now).err(),
+            Some(1)
+        );
+        assert_eq!(
+            chain.responder_msg(&k_srv, 3, 48.2, 16.3, now).err(),
+            Some(2)
+        );
+        assert_eq!(
+            chain.responder_msg(&k_srv, 0, 48.2, 16.3, end + 1).err(),
+            Some(11)
+        );
+        assert_eq!(chain.initiator_msg(0, 48.2, 16.3, end + 1).err(), Some(11));
+        assert_eq!(chain.export().unwrap(), before);
+        assert_eq!(
+            chain
+                .responder_msg(&k_srv, 0, 48.2, 16.3, now)
+                .unwrap()
+                .len(),
+            49
+        );
+        chain.advance(3).unwrap();
+        assert_eq!(
+            chain.responder_msg(&k_srv, 0, 48.2, 16.3, now + 59).err(),
+            Some(13)
+        );
+        assert_eq!(error_name(13), "TooSoon");
         let exported = chain.export().unwrap();
         assert_eq!(
             Chain::import(&exported).unwrap().export().unwrap(),
@@ -699,9 +784,9 @@ mod tests {
 
         // Messages, states and keys that cannot be read are refused with an error code.
         assert_eq!(pet_server_revision(&[]), Ok(0));
-        let k_srv = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
         for garbage in [&[][..], &[1], &[1, 1, 1], &[0; 64]] {
             assert!(identity_fingerprint(garbage).is_err());
+            assert!(identity_safety_number(garbage, garbage).is_err());
             assert!(identity_verify_bundle(garbage, garbage, 0).is_err());
             assert!(pet_server_revision(garbage).is_err() || garbage.is_empty());
             assert!(pet_server_store(&[], garbage, 0).is_err());
@@ -791,23 +876,32 @@ mod tests {
         assert_eq!(a_state.finish(&resp).err(), Some(3));
 
         // A asks, B responds. Both use the chain of direction 0.
-        let (mut a_chain, _) = pet_chains(&mut a_key, &pair_id).unwrap();
-        let (mut b_chain, _) = pet_chains(&mut b_key, &pair_id).unwrap();
+        let chains = |key: &mut Secret| pet_chains(key, &pair_id, 1000, now + 86_400, 60, now);
+        let (mut a_chain, _) = chains(&mut a_key).unwrap();
+        let (mut b_chain, _) = chains(&mut b_key).unwrap();
         // The pair key is gone from its handle.
         assert_eq!(a_key.export().err(), Some(3));
-        assert_eq!(pet_chains(&mut a_key, &pair_id).err(), Some(3));
+        assert_eq!(chains(&mut a_key).err(), Some(3));
         let k_srv = Secret::import(SECRET_KEY, &mut [5u8; 32]).unwrap();
-        assert_eq!(b_chain.responder_msg(&a_secret, 0, 1).err(), Some(5));
-        let here = pet_cell(0, 1000, 48.2082, 16.3738).unwrap();
-        let elsewhere = pet_cell(0, 1000, 48.3, 16.5).unwrap();
+        let here = (48.2082, 16.3738);
+        assert_eq!(
+            b_chain
+                .responder_msg(&a_secret, 0, here.0, here.1, now)
+                .err(),
+            Some(5)
+        );
+        let elsewhere = (48.3, 16.5);
         let mut state = Vec::new();
         b_chain.advance(1).unwrap();
         a_chain.advance(1).unwrap();
-        // Each run leaves both chains at the next counter, so no further step is needed.
-        for (a_cell, expected) in [(here, true), (elsewhere, false)] {
-            let from_b = b_chain.responder_msg(&k_srv, 0, here).unwrap();
+        // Each run leaves both chains at the next counter, so no further step is needed. B waits the minimum
+        // interval between two messages in the same grid.
+        let mut t = now;
+        for ((lat, lng), expected) in [(here, true), (elsewhere, false)] {
+            t += 60;
+            let from_b = b_chain.responder_msg(&k_srv, 0, here.0, here.1, t).unwrap();
             state = pet_server_store(&state, &from_b, 1000).unwrap();
-            let from_a = a_chain.initiator_msg(0, a_cell).unwrap();
+            let from_a = a_chain.initiator_msg(0, lat, lng, t).unwrap();
             let (answer, next) = pet_server_eval(&k_srv, &state, &from_a, 1600, 600).unwrap();
             state = next;
             assert_eq!(a_chain.finish(0, &answer), Ok(expected));
@@ -815,26 +909,33 @@ mod tests {
         // Two stores and two answers, and a message from B that is too old gets no answer.
         assert_eq!(pet_server_revision(&state), Ok(4));
         assert_eq!(pet_server_revision(&[]), Ok(0));
-        let from_b = b_chain.responder_msg(&k_srv, 0, here).unwrap();
+        let from_b = b_chain
+            .responder_msg(&k_srv, 0, here.0, here.1, t + 60)
+            .unwrap();
         state = pet_server_store(&state, &from_b, 1000).unwrap();
-        let from_a = a_chain.initiator_msg(0, here).unwrap();
+        let from_a = a_chain.initiator_msg(0, here.0, here.1, t).unwrap();
         assert_eq!(
             pet_server_eval(&k_srv, &state, &from_a, 1601, 600).err(),
             Some(11)
         );
         // A counter gives one message to A, and the chain does not go back.
-        assert_eq!(a_chain.initiator_msg(0, here), Err(8));
+        assert_eq!(a_chain.initiator_msg(0, here.0, here.1, t), Err(8));
         assert_eq!(a_chain.advance(3), Err(8));
         assert_eq!(a_chain.advance(2), Err(8));
         // The chain survives the failed step and an export.
         let mut restored = Chain::import(&a_chain.export().unwrap()).unwrap();
-        assert_eq!(restored.initiator_msg(0, here), Err(8));
+        assert_eq!(restored.initiator_msg(0, here.0, here.1, t), Err(8));
         restored.advance(4).unwrap();
         a_chain.advance(4).unwrap();
         assert_eq!(
-            restored.initiator_msg(0, here),
-            a_chain.initiator_msg(0, here)
+            restored.initiator_msg(0, here.0, here.1, t),
+            a_chain.initiator_msg(0, here.0, here.1, t)
         );
+
+        // Both sides see the same safety number.
+        let number = identity_safety_number(&a_id, &b_id).unwrap();
+        assert_eq!(number.len(), 60);
+        assert_eq!(identity_safety_number(&b_id, &a_id), Ok(number));
 
         assert_eq!(release_verify(b"checksums", &[1, 1, 0x0A], &a_id), Err(3));
     }

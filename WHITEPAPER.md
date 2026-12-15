@@ -14,6 +14,7 @@ The attacks need no vulnerability in the classic sense, only the normal API:
 - **Trilateration with rounded distances:** The service shows only rounded values. The attacker moves their own location step by step until the value flips, and knows the exact distance at that point.
 - **Oracle trilateration:** The service shows only whether someone is nearby, for example through a distance filter. The attacker searches in three directions for the point where this signal flips.
 - **Sorting:** A list sorted by distance reveals the distance even when no number is shown. The study shows this for Grindr.
+- **Watching:** A single account queries the same person again and again from where it is, without moving. It sees every cell change and learns the cells of home and work and the times spent there. This needs no spoofed position and no trilateration.
 
 The attacks only require that a service reveals distances or a proximity signal. The study names Tinder and LOVOO as services that prevent trilateration through grid snapping. So far, every application builds this protection itself. No reusable, audited library for it is known.
 
@@ -25,11 +26,13 @@ Goal: A single query of layers 1 and 2 locates a device no more precisely than t
 | --- | --- | --- |
 | Foreign client | Any spoofed positions, many queries, scripts | Grid, distance bands, limits (layers 1 and 2) |
 | Several fake accounts (Sybil) | Spreads queries across accounts | Limits per device and target, only partly (see Limitations) |
-| Authorized peer | Knows the shared key, can spoof their own position | The equality test reveals only whether both are in the same cell. Each message is valid for one run (layer 3) |
-| Server operator, honest but curious | Sees all messages to the server | Learns nothing about the locations in the equality test as long as it colludes with neither side. It learns the result only if the application acts differently after a match (see Limitations). It sees which pairs test and when |
+| Authorized peer | Knows the shared key, chooses the value it sends freely | Each run tells it only whether both are in the same cell. It needs no spoofed position to test any cell it likes, one guess per message from B. A malicious peer finds the cell of B in hours to a day, depending on the upload rate and what it already knows (section Query budget). Pairing is trust |
+| Server operator, honest but curious | Sees all messages to the server | Only if both sides have checked the identity key of the other (section Checking identity keys) and use a native app, and no account paired with the user belongs to the operator. Then it learns nothing about the locations in the equality test as long as it colludes with neither side. It learns the result only if the application acts differently after a match (see Limitations). It sees which pairs test and when |
 | Server and peer together | Share their knowledge | Not covered |
 | Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key. This protects only if each side has checked whom the identity key of the other belongs to, for example by comparing its fingerprint over another channel. Without that check, a server that delivers the keys can swap them and read along (see What the signature does not provide) |
 | Record now, decrypt later | Stores the key exchange and attacks it with a future quantum computer | Key exchange with ML-KEM-1024, combined with ECDH on P-384 |
+
+**What libproximity does not protect.** A peer that a user pairs with can find out the cell of that user, because it can test any cell it likes. Someone who sees the cell of a device over time, through layer 1 or through layer 3, learns where it stays at night and during the day. Both follow from what a proximity feature does and cannot be removed by cryptography. The library limits the rate and the duration (sections Query budget and Ratcheting the pair key). The application decides who may see whom. Showing a distance only to people who both agreed to it is the most effective protection.
 
 Out of scope: a compromised device, locating through IP address, cell towers or photos, and metadata such as online times. Apps must protect these channels separately.
 
@@ -215,7 +218,9 @@ The server also stores when each `m_B` arrived and answers it only up to a maxim
 
 ### Query budget
 
-A can test at most as often as B uploads messages, because each message from B allows exactly one answer. The application must define how many messages B uploads per peer and time period. There is no default value. The server sees the `pair_id` and can check the rate without knowing locations.
+A can test at most as often as B uploads messages, because each message from B allows exactly one answer. A chooses the value it sends freely. It needs neither to be near B nor to spoof a position, so every message from B is one guess at any cell. A city of 415 km² has about 160 cells per grid at a = 1000 m. Without any prior knowledge A needs on average about 80 rounds to hit the cell of B in one grid. At one round every 15 minutes that is about 20 hours, and much less if A already knows the area. After that, A follows B through the neighbouring cells.
+
+The chain therefore carries a minimum interval that the application sets when it starts the chains. `responder_msg` refuses a second message in the same grid within this interval with `TooSoon`. B is the party this protects, so B's own clock is used. The application uploads on a fixed schedule and never because the position changed: messages after a cell change would show A, through the counters that the server reports, that B moved.
 
 The budget slows down guessing but does not prevent it. A peer with spoofed positions of its own can narrow down the intersection of the three grids. For a = 1000 m this is a triangle of one sixth of a hexagon, about 0.43 km². Without the merging in step 4 of the cell definition, the pieces of cut hexagons would leave much smaller areas at every full degree of latitude. A sampled measurement for side lengths from 1000 m to 20 km found no area more than 7 percent below one sixth of a hexagon, and 7 percent is the tolerance of the sampling. Larger side lengths were not measured.
 
@@ -292,10 +297,18 @@ A side proves possession of its static key by being able to decapsulate the ciph
 If `k_AB` stayed unchanged for a year, someone who records the server's messages and later captures a device could evaluate all old runs. The pair key is therefore used only once, to start one chain per direction, and is then deleted:
 
 ```latex
-c_0 = \operatorname{HMAC}\big(k_{AB},\; \text{libproximity/v1/chain} \,\|\, \text{pair\_id} \,\|\, \text{direction}\big), \qquad c_n = \operatorname{HMAC}\big(c_{n-1},\; \text{libproximity/v1/step}\big)
+c_0 = \operatorname{HMAC}\big(k_{AB},\; \text{libproximity/v2/chain} \,\|\, \text{pair\_id} \,\|\, \text{direction} \,\|\, \text{side\_m}\big), \qquad c_n = \operatorname{HMAC}\big(c_{n-1},\; \text{libproximity/v2/step}\big)
 ```
 
 HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`. No earlier chain key can be computed from `c_n` as long as HMAC is a PRF. B advances its chain as soon as it has created `m_B`, and A as soon as it has read the answer of the server. After a finished run neither device holds `c_n`. If no answer reaches A, A keeps `c_n` until it advances the chain for a later run. If A skips counter values, A advances the chain by several steps. A step to the counter value at which the chain already stands changes nothing, as long as that value has not given its message. The largest 64-bit counter value is never used, so the step after a run always exists. The chain is the project's own definition. The server key `k_B` is not ratcheted.
+
+`side_m` is the side length of the hexagons as u32. Both sides must use the same value. If they do not, their masks differ and every run reads "not in the same cell". A wrong setting therefore never produces a false match. The chain stores `side_m` and computes the cell of a position itself, so the application never passes a cell number.
+
+A chain has an end. The application sets `not_after` when it starts the chains, at most 30 days later. After that `responder_msg` and `initiator_msg` fail with `Expired`, and the two parties run a new key exchange, which gives a new `k_AB`, a new `pair_id` and new chains. A stolen chain key ignores this limit, because its holder can compute the HMAC itself. The limit works because the honest side stops using the old chain. The device deletes the old chains only after the new exchange is confirmed, so an aborted exchange cannot cut the pair off. The server retires the old `pair_id` and never registers it again. The server key `k_B` is renewed on the same schedule with an exchange of purpose `Server`.
+
+The application stores chains and secret keys so that they cannot leave the device: on iOS in the keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, on Android encrypted with a key from the Android Keystore and excluded from backups. Then no backup and no second device continues a chain. After a change of device the parties pair again.
+
+The end, the minimum interval and the time of the last message per grid are local to the chain and not part of the derivation. The clocks and settings of the two sides may differ.
 
 ### Obligations from the standards
 
@@ -327,7 +340,15 @@ A formal approval requires a generator that is validated against the SP 800-90 s
 
 The signature binds the static KEM key to an identity key, also against an attacker with a quantum computer. libproximity cannot know who an identity key belongs to. SP 800-227 requires a trusted party for this, or a proof of possession together with verification of the real identity. That remains the application's task. A server that delivers the identity keys can otherwise give each side a key of its own, run the exchange with both, and obtain both pair keys. With the chain keys and r it then computes the cells of both sides.
 
-`IdentityKey::fingerprint` helps with the check. It returns the SHA-384 value of the encoded identity key, 48 bytes. Two people who compare this value over a channel the server does not control, for example by reading it out or scanning a code in person, detect a swapped key. The library does not prescribe how the application shows the value.
+### Checking identity keys
+
+Two ways let people detect a swapped key. In person, one device shows a QR code with `IdentityKey::fingerprint`, the SHA-384 value of its identity key (48 bytes), and the other scans it and compares it with the fingerprint of the key it holds. At a distance, both read out or compare the safety number from `identity::safety_number`, 60 digits that are the same on both sides.
+
+For each identity key: `h_1 = SHA-512("libproximity/v1/safety-number" ‖ fp)` and `h_i = SHA-512(h_{i-1} ‖ fp)` up to `h_5200`, where fp is the fingerprint. The first 30 bytes of `h_5200` form six numbers of 5 bytes each, big-endian. Each is reduced modulo 100,000 and written with five digits. The two strings of 30 digits are sorted as text and joined.
+
+30 digits per key hold about 99 bits. Someone who wants a key of their own with the same digits must try about 2^99 keys, each with 5200 hash steps. A short code of 4 to 8 digits would not hold: the attacker can generate keys until the digits match. The construction follows the numeric fingerprint of Signal (libsignal, `fingerprint.rs`). It hashes the fingerprint instead of the key and no account identifier, because the library has no accounts. It is the project's own definition and not compatible with Signal.
+
+The application stores the identity key of each contact after the check. If the key of a contact changes, it stops the pairing until the new key is checked.
 
 ### Existing channel as an alternative
 
@@ -409,6 +430,7 @@ identity::sign_bundle(id: &IdentitySecret, bundle: &PublicBundle,
                       not_before_unix_s: u64, not_after_unix_s: u64) -> Result<SignedBundle, Error>
 identity::verify_bundle(id: &IdentityKey, signed: &SignedBundle, now_unix_s: u64) -> Result<PublicBundle, Error>
 IdentityKey::fingerprint(&self) -> [u8; 48]   // SHA-384 of the identity key, compared over another channel
+identity::safety_number(own: &IdentityKey, peer: &IdentityKey) -> String   // 60 digits, the same on both sides
 IdentitySecret::export(&self) -> Zeroizing<Vec<u8>>, IdentitySecret::from_bytes(bytes: &[u8]) -> Result<IdentitySecret, Error>
 
 // pairing::kem: ECDH + ML-KEM-1024, derivation per SP 800-56C
@@ -427,12 +449,15 @@ ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Er
 PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel
 
 // pairing::pet: equality test after Narayanan et al., protocol 2, with the deviations from layer 3
-pet::cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error>     // grid 0 to 2, side length from 1000 m
-pet::chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey)                  // consumes k_AB, one chain per direction
+pet::chains(k_ab: PairKey, pair_id: PairId, side_m: u32, not_after_unix_s: u64, min_interval_s: u32, now_unix_s: u64)
+    -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB, one chain per direction, at most 30 days
+ChainKey::not_after_unix_s(&self) -> u64                              // end of the chain
 ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes the old chain keys, on an error the chain stays as it was
 ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
-pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, own: u32) -> Result<ResponderMsg, Error>   // B, then advances the chain by one step
-pet::initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error>                    // A, one message per counter
+pet::responder_msg(chain: &mut ChainKey, k_srv: &PairKey, grid: u8, p: LatLng, now_unix_s: u64)
+    -> Result<ResponderMsg, Error>                                    // B, then advances the chain by one step, TooSoon within the minimum interval
+pet::initiator_msg(chain: &mut ChainKey, grid: u8, p: LatLng, now_unix_s: u64)
+    -> Result<InitiatorMsg, Error>                                    // A, one message per counter
 pet::server_store(s: &PetServerState, b: &ResponderMsg, at_unix_s: u64) -> Result<PetServerState, Error>   // server, rejects old counters, keeps the time of arrival
 pet::server_eval(k_srv: &PairKey, s: &PetServerState, a: &InitiatorMsg, at_unix_s: u64, max_age_s: u32)
     -> Result<(ServerMsg, PetServerState), Error>                                                    // server, consumes m_B, Expired beyond max_age_s
@@ -479,6 +504,8 @@ int32_t lp_identity_sign_bundle(const lp_secret *id_secret, const uint8_t *bundl
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
 int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
+int32_t lp_identity_safety_number(const uint8_t *own_id, size_t own_len, const uint8_t *peer_id, size_t peer_len,
+                                  lp_buffer *number_out);   /* 60 ASCII digits, NUL-terminated */
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
 
@@ -498,14 +525,16 @@ int32_t lp_ake_confirm(lp_ake_state *state, const uint8_t *confirm_msg, size_t c
                        lp_secret **key_out, uint8_t pair_id_out[16]);
 void    lp_ake_state_free(lp_ake_state *state);
 
-int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);  /* takes the key out of k_ab */
+int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], uint32_t side_m, uint64_t not_after_unix_s,
+                      uint32_t min_interval_s, uint64_t now_unix_s, lp_chain **dir0_out, lp_chain **dir1_out);  /* takes the key out of k_ab */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, uint32_t cell, lp_buffer *msg_out);   /* then advances the chain */
-int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);                            /* one message per counter */
+int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, double lat, double lng,
+                             uint64_t now_unix_s, lp_buffer *msg_out);   /* then advances the chain */
+int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, double lat, double lng, uint64_t now_unix_s,
+                             lp_buffer *msg_out);                        /* one message per counter */
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len,
                             uint64_t at_unix_s, lp_buffer *state_out);
 int32_t lp_pet_server_eval(const lp_secret *k_srv, const uint8_t *state, size_t state_len,
@@ -544,7 +573,9 @@ All numbers are big-endian. Messages with keys or signatures start with version,
 | `PetServerState` | Version `0x01` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · revision u64 · count 1 B, then per open `m_B`: counter u64, grid 1 B, time of arrival u64, salt 16 B, value `m_B` 5 B | 37 B + 38 B per open `m_B` |
 | `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
 | `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
-| `ChainKey` | Version `0x01` · type `0x10` · `pair_id` 16 B · direction 1 B · counter u64 · flag 1 B, 1 once the counter has given its message · chain key 32 B | 60 B |
+| `ChainKey` | Version `0x02` · type `0x10` · `pair_id` 16 B · direction 1 B · `side_m` u32 · `not_after` u64 · minimum interval u32 · time of the last message per grid 3 × u64 · counter u64 · flag 1 B, 1 once the counter has given its message · chain key 32 B | 100 B |
+
+`ChainKey` is the only format in version 2. Every other format stays in version 1.
 
 The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In `LimitState` and `SybilState` a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64. The time of arrival in `PetServerState` is a u64.
 
@@ -557,7 +588,7 @@ A new format version gets a new version byte and a new `domain_sep`.
 | Error | Code | Example |
 | --- | --- | --- |
 | `InvalidCoordinate` | 1 | Latitude outside ±90°, `NaN`, position outside the UTM range |
-| `InvalidConfig` | 2 | Bands not ascending, a threshold of the limits is missing, side length below 1000 m |
+| `InvalidConfig` | 2 | Bands not ascending, a threshold of the limits is missing, side length below 1000 m, a chain without minimum interval or with an end more than 30 days ahead |
 | `Malformed` | 3 | Message too short, wrong type, value not smaller than p, messages from A and B with different grid numbers or directions |
 | `UnsupportedVersion` | 4 | Unknown version byte |
 | `InvalidKey` | 5 | ML-KEM key fails the check per FIPS 203 section 7.2, curve point fails the check per SP 800-56A |
@@ -566,8 +597,9 @@ A new format version gets a new version byte and a new `domain_sep`.
 | `StaleCounter` | 8 | Counter not larger than the last one, `m_B` already evaluated, the messages from A and B carry different counters, or a second message from a chain at the same counter |
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
 | `UnsupportedSuite` | 10 | Unknown suite byte |
-| `Expired` | 11 | The signed key is not yet valid or no longer valid, `m_B` is older than the maximum age |
+| `Expired` | 11 | The signed key is not yet valid or no longer valid, `m_B` is older than the maximum age, or a chain is used after its end |
 | `Internal` | 12 | A defect inside the library. The C ABI returns it when a function panics |
+| `TooSoon` | 13 | A chain gives a second message in the same grid within its minimum interval |
 
 In Rust this is an `enum Error`. The bindings map the code to the usual form of the language: `LibProximityException` in .NET, `throws` in Kotlin and Swift, `Error` with `code` in JavaScript.
 
@@ -602,8 +634,8 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The library has not been audited externally. According to their own documentation, the Rust crates it builds on are not independently audited, and none is a validated cryptographic module.
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
-- In layer 3, an authorized peer learns more than one cell. With spoofed positions of its own it narrows down the intersection of the three grids. The query budget slows that down but does not prevent it.
-- Layer 3 has no margin and no time slots. `pet::cell` maps every position directly to its cell, so a peer that tests often sees each cell change in each of the three grids when it happens. The intersection of three cells is smaller than a cell of layer 1: at the smallest side length of 1000 m it is about 0.43 km². An application that wants the protection of the section Cell changes over time in layer 3 must hold back position updates itself.
+- In layer 3, an authorized peer can test any cell, one guess per message from B, without a spoofed position. The minimum interval and the end of the chain slow that down and limit how long it lasts. They do not prevent it (section Query budget).
+- Layer 3 has no margin and no time slots. The chain maps every position directly to its cell, so a peer that tests often sees each cell change in each of the three grids when it happens. The intersection of three cells is smaller than a cell of layer 1: at the smallest side length of 1000 m it is about 0.43 km². An application that wants the protection of the section Cell changes over time in layer 3 must hold back position updates itself.
 - Layers 1 and 2 compute on the server with positions in the clear. If an application uses them for the same parties as layer 3, the server knows their positions anyway. That the server learns nothing about the locations holds only if the positions of these parties do not reach it otherwise.
 - In the browser the server also delivers the code. A server that sends a changed WebAssembly or JavaScript file reads positions and keys on the device, and nothing inside the library can prevent that. For a web client, the statement that the server learns no locations does not hold against its own server.
 - The conversion to MGRS relies on the crate `geoconvert` and through it on GeographicLib. It was not compared with the NGA formulas (NGA.SIG.0012).
@@ -613,8 +645,9 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - No standard exists for the limits of layer 2. The speed rule relies on MaxPace. The other rules are the project's own definitions. The test suite must show their effect. Someone who runs a control account detects the quiet throttling.
 - The limits of layer 2 slow an attacker down less than the table suggests. The speed rule compares cell centres, and a point can lie up to 2.5 cell sizes from the centre of its cell. Each step therefore has 5 cell sizes free, however little time has passed. With the default grid that is 50 km. The first position of an account is not checked at all. The rule that counts is the number of own cells per target, and several accounts get around it, because the rule for several accounts only gives a signal. Repeated queries from the same cell are never counted. Someone who only watches over a long time therefore sees every cell change of a target, and with it the cells of home and work and the times in between. A state holds at most 1024 pairs of target and own cell within the query window. An account beyond that gets `deny` for every new pair until old entries expire.
 - The speed rule measures the average speed since the last accepted position. A real journey faster than the threshold stays rejected after the lockout until enough time has passed for the distance: from Vienna to New York at 70 m/s that is about 27 hours. An application that raises the threshold to the speed of an aircraft loses the rule against probing nearby cells.
-- A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued. The salt of each `m_B` protects B if a copy gives one second message at a counter. It does not protect B from the third message on, and it does not protect A.
-- The chains protect only past runs. One chain key is enough to compute every later one. Someone who reads an exported `ChainKey` and records the server's messages can evaluate all later runs of that direction for as long as the chain is in use, which is up to a year. Only a new key exchange ends this.
+- A chain gives one message per counter only within one copy of the chain. The library cannot see a backup or a second device. The application must make sure that such a copy is not continued. Stored as described in section Ratcheting the pair key, a chain has no backup and no copy. The salt of each `m_B` protects B if a copy gives one second message at a counter. It does not protect B from the third message on, and it does not protect A.
+- The chains protect only past runs. One chain key is enough to compute every later one. Someone who reads an exported `ChainKey` and records the server's messages can evaluate all later runs of that direction for as long as the chain is in use, at most 30 days. A stolen chain key ignores the end of the chain. Only the honest side stopping and a new key exchange end it.
+- A short comparison code for identity keys is not offered. Without an extra commitment round like ZRTP, an attacker in the middle can make two short codes match.
 - The messages of the equality test are not authenticated by the library. Without the binding of `pair_id` and role to an account, someone who knows a `pair_id` can use up messages or block a direction.
 - The server sees the metadata of the equality test: the `pair_id`, direction, counter, grid number and salt of every message, and when and how often a pair tests. With the binding to accounts it knows which accounts are paired. The locations and the result stay hidden from it.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.

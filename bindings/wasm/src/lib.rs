@@ -412,6 +412,13 @@ pub fn identity_fingerprint(id_public: &[u8]) -> Result<Vec<u8>> {
     Ok(js(bridge::identity_fingerprint(id_public))?.to_vec())
 }
 
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. Two people compare it
+/// at a distance to detect a swapped key.
+#[wasm_bindgen(js_name = identitySafetyNumber)]
+pub fn identity_safety_number(own: &[u8], peer: &[u8]) -> Result<String> {
+    js(bridge::identity_safety_number(own, peer))
+}
+
 #[wasm_bindgen(js_name = kemKeypair)]
 pub fn kem_keypair() -> Result<KeyPair> {
     Ok(js(bridge::kem_keypair())?.into())
@@ -482,20 +489,31 @@ impl AkeState {
     }
 }
 
-#[wasm_bindgen(js_name = petCell)]
-pub fn pet_cell(grid: f64, side_m: f64, lat: f64, lng: f64) -> Result<u32> {
-    js(bridge::pet_cell(whole(grid)?, whole(side_m)?, lat, lng))
-}
-
 /// Chain key of one direction.
 #[wasm_bindgen]
 pub struct Chain(bridge::Chain);
 
 /// Starts the chains of direction 0 and 1 and takes the pair key out of `pairKey`, which is used up.
-/// `pairId` has 16 bytes and comes from the key exchange.
+/// `pairId` has 16 bytes and comes from the key exchange. Both sides use the same `sideM`, at least 1000.
+/// The chains give no message after `notAfterUnixS`, at most 30 days after `nowUnixS`. B sends at most one
+/// message per grid every `minIntervalS` seconds, not 0. On an error the pair key stays in its object.
 #[wasm_bindgen(js_name = petChains)]
-pub fn pet_chains(pair_key: &Secret, pair_id: &[u8]) -> Result<Vec<Chain>> {
-    let (dir0, dir1) = js(bridge::pet_chains(&mut pair_key.0.borrow_mut(), pair_id))?;
+pub fn pet_chains(
+    pair_key: &Secret,
+    pair_id: &[u8],
+    side_m: f64,
+    not_after_unix_s: BigInt,
+    min_interval_s: f64,
+    now_unix_s: BigInt,
+) -> Result<Vec<Chain>> {
+    let (dir0, dir1) = js(bridge::pet_chains(
+        &mut pair_key.0.borrow_mut(),
+        pair_id,
+        whole(side_m)?,
+        wide(not_after_unix_s)?,
+        whole(min_interval_s)?,
+        wide(now_unix_s)?,
+    ))?;
     Ok(vec![Chain(dir0), Chain(dir1)])
 }
 
@@ -518,19 +536,39 @@ impl Chain {
         js(self.0.advance(wide(to_ctr)?))
     }
 
-    /// B. The call moves the chain to the next counter and erases the chain key of this run, so the message
-    /// cannot be created again: keep it until it is sent.
+    /// B. Masks the own position, the chain computes its cell. `nowUnixS` is the clock of this device. The
+    /// call moves the chain to the next counter and erases the chain key of this run, so the message cannot be
+    /// created again: keep it until it is sent. Throws `Expired` after the end of the chain and `TooSoon`
+    /// within the minimum interval of the grid.
     #[wasm_bindgen(js_name = responderMsg)]
-    pub fn responder_msg(&mut self, server_key: &Secret, grid: f64, cell: f64) -> Result<Vec<u8>> {
-        let (grid, cell) = (whole(grid)?, whole(cell)?);
-        js(self.0.responder_msg(&server_key.0.borrow(), grid, cell))
+    pub fn responder_msg(
+        &mut self,
+        server_key: &Secret,
+        grid: f64,
+        lat: f64,
+        lng: f64,
+        now_unix_s: BigInt,
+    ) -> Result<Vec<u8>> {
+        let (grid, now) = (whole(grid)?, wide(now_unix_s)?);
+        js(self
+            .0
+            .responder_msg(&server_key.0.borrow(), grid, lat, lng, now))
     }
 
-    /// A. A counter gives one message: a second call at the same counter throws `StaleCounter`. The chain
-    /// stays at this counter until `finish` has read the answer.
+    /// A. Masks the own position. A counter gives one message: a second call at the same counter throws
+    /// `StaleCounter`. The chain stays at this counter until `finish` has read the answer. Throws `Expired`
+    /// after the end of the chain.
     #[wasm_bindgen(js_name = initiatorMsg)]
-    pub fn initiator_msg(&mut self, grid: f64, cell: f64) -> Result<Vec<u8>> {
-        js(self.0.initiator_msg(whole(grid)?, whole(cell)?))
+    pub fn initiator_msg(
+        &mut self,
+        grid: f64,
+        lat: f64,
+        lng: f64,
+        now_unix_s: BigInt,
+    ) -> Result<Vec<u8>> {
+        js(self
+            .0
+            .initiator_msg(whole(grid)?, lat, lng, wide(now_unix_s)?))
     }
 
     /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next

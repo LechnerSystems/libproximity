@@ -14,7 +14,7 @@ use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
 use ml_dsa::{KeyExport, Keypair, MlDsa87};
 use p384::ecdsa::signature::{Signer, Verifier};
-use sha2::{Digest, Sha384};
+use sha2::{Digest, Sha384, Sha512};
 use zeroize::Zeroizing;
 
 /// Context of the ML-DSA signature and prefix of the ECDSA message for signed KEM keys.
@@ -22,6 +22,9 @@ const BUNDLE_CONTEXT: &[u8] = b"libproximity/v1/bundle";
 const TYPE_IDENTITY_KEY: u8 = 0x01;
 const TYPE_SIGNED_BUNDLE: u8 = 0x02;
 const TYPE_IDENTITY_SECRET: u8 = 0x0F;
+const SAFETY_NUMBER_LABEL: &[u8] = b"libproximity/v1/safety-number";
+/// Hash steps per key. They make every attempt to find a key with the same digits 5200 times more expensive.
+const SAFETY_NUMBER_ROUNDS: usize = 5200;
 
 const BUNDLE_LEN: usize = HEADER_LEN + KEM_LEN;
 /// `PublicBundle`, valid from, valid until: what both signatures cover.
@@ -51,6 +54,38 @@ impl IdentityKey {
     pub fn fingerprint(&self) -> [u8; 48] {
         Sha384::digest(&self.0[..]).into()
     }
+}
+
+/// Safety number of two identity keys: 60 digits that are the same on both sides, whichever key is `own`.
+///
+/// Two people compare it at a distance, for example by reading it out, and so detect a server that swapped
+/// a key. In person, scanning a QR code with [`IdentityKey::fingerprint`] is simpler. A shorter code would
+/// not hold: someone could generate keys until a few digits match. The 30 digits per key make that cost
+/// about 2^99 keys.
+pub fn safety_number(own: &IdentityKey, peer: &IdentityKey) -> String {
+    let mut parts = [digits(&own.fingerprint()), digits(&peer.fingerprint())];
+    parts.sort();
+    parts.concat()
+}
+
+/// 30 digits of one key: `SAFETY_NUMBER_ROUNDS` steps of SHA-512 over the fingerprint, then the first 30
+/// bytes as six 5-byte numbers, each modulo 100,000.
+fn digits(fingerprint: &[u8; 48]) -> String {
+    let mut h = Sha512::new_with_prefix(SAFETY_NUMBER_LABEL)
+        .chain_update(fingerprint)
+        .finalize();
+    for _ in 1..SAFETY_NUMBER_ROUNDS {
+        h = Sha512::new_with_prefix(h)
+            .chain_update(fingerprint)
+            .finalize();
+    }
+    h[..30]
+        .chunks(5)
+        .map(|chunk| {
+            let n = chunk.iter().fold(0u64, |acc, &b| acc << 8 | u64::from(b));
+            format!("{:05}", n % 100_000)
+        })
+        .collect()
 }
 
 impl SignedBundle {
@@ -241,6 +276,34 @@ pub(crate) fn verify(
         Ok(())
     } else {
         Err(Error::SignatureInvalid)
+    }
+}
+
+#[cfg(test)]
+mod safety_number_tests {
+    use super::*;
+
+    /// Computed outside the library from the definition in the whitepaper.
+    #[test]
+    fn digits_have_known_answers() {
+        let a: [u8; 48] = core::array::from_fn(|i| i as u8);
+        assert_eq!(digits(&a), "240229452204253203710453067773");
+        assert_eq!(digits(&[0xff; 48]), "483519751905531968953439548561");
+    }
+
+    #[test]
+    fn both_sides_see_the_same_number() {
+        let (a, _) = generate().unwrap();
+        let (b, _) = generate().unwrap();
+        let number = safety_number(&a, &b);
+        assert_eq!(number.len(), 60);
+        assert!(number.bytes().all(|c| c.is_ascii_digit()));
+        assert_eq!(number, safety_number(&b, &a));
+        // The smaller half comes first.
+        let (x, y) = (digits(&a.fingerprint()), digits(&b.fingerprint()));
+        assert_eq!(number, if x < y { x + &y } else { y + &x });
+        let (c, _) = generate().unwrap();
+        assert_ne!(number, safety_number(&a, &c));
     }
 }
 

@@ -68,6 +68,7 @@ Identity.VerifyBundle(alice.Id, alice.Signed, now);
 Expect(Code(() => Identity.VerifyBundle(alice.Id, alice.Signed, now + 11)) == ErrorCode.Expired, "expired bundle");
 Expect(Code(() => Identity.VerifyBundle(bob.Id, alice.Signed, now)) == ErrorCode.SignatureInvalid, "wrong identity");
 Expect(Identity.Fingerprint(alice.Id).Length == 48 && !Identity.Fingerprint(alice.Id).AsSpan().SequenceEqual(Identity.Fingerprint(bob.Id)), "fingerprint");
+Expect(Identity.SafetyNumber(alice.Id, bob.Id).Length == 60 && Identity.SafetyNumber(alice.Id, bob.Id) == Identity.SafetyNumber(bob.Id, alice.Id), "safety number");
 
 // A secret is an object. Its bytes leave the library only through an export.
 var exported = aliceSecret.Export();
@@ -98,37 +99,42 @@ Expect(aliceKey.Export().AsSpan().SequenceEqual(bobKey.Export()), "pair key");
 Expect(finished.PairId.AsSpan().SequenceEqual(bobPair.PairId) && finished.PairId.Any(value => value != 0), "pair id");
 Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "used state");
 
-var (aliceChain, aliceOther) = Pet.Chains(aliceKey, finished.PairId);
-var (bobChain, bobOther) = Pet.Chains(bobKey, bobPair.PairId);
+Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, 1000, now, 60, now)) == ErrorCode.InvalidConfig, "chain without time to run");
+var (aliceChain, aliceOther) = Pet.Chains(aliceKey, finished.PairId, 1000, now + 86_400, 60, now);
+var (bobChain, bobOther) = Pet.Chains(bobKey, bobPair.PairId, 1000, now + 86_400, 60, now);
 using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
 {
     Expect(Code(() => aliceKey.Export()) == ErrorCode.Malformed, "pair key gone from its object");
     using var serverKey = Secret.FromBytes(SecretKind.Key, Enumerable.Repeat((byte)5, 32).ToArray());
-    Expect(Code(() => bobChain.ResponderMsg(bobSecret, 0, 1)) == ErrorCode.InvalidKey, "server key kind");
-    var here = Pet.Cell(0, 1000, 48.2082, 16.3738);
-    var elsewhere = Pet.Cell(0, 1000, 48.3, 16.5);
+    Expect(Code(() => bobChain.ResponderMsg(bobSecret, 0, 48.2082, 16.3738, now)) == ErrorCode.InvalidKey, "server key kind");
+    (double Lat, double Lng) here = (48.2082, 16.3738), elsewhere = (48.3, 16.5);
     byte[] state = [];
     aliceChain.Advance(1);
     bobChain.Advance(1);
-    // Each run leaves both chains at the next counter, so no further step is needed.
-    foreach (var (cell, expected) in new[] { (here, true), (elsewhere, false) })
+    // Each run leaves both chains at the next counter, so no further step is needed. B waits the minimum
+    // interval between two messages in the same grid.
+    var t = now;
+    foreach (var (position, expected) in new[] { (here, true), (elsewhere, false) })
     {
-        state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here), 1000);
-        var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, cell), 1600, 600);
+        t += 60;
+        state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t), 1000);
+        var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, position.Lat, position.Lng, t), 1600, 600);
         state = answer.State;
         Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test, same cell {expected}");
     }
+    Expect(Code(() => bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t + 59)) == ErrorCode.TooSoon, "minimum interval");
+    Expect(Code(() => bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, now + 86_401)) == ErrorCode.Expired, "end of the chain");
     Expect(Pet.ServerRevision(state) == 4 && Pet.ServerRevision([]) == 0, "revision counts the changes");
-    state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here), 1000);
-    var late = aliceChain.InitiatorMsg(0, here);
+    state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t + 60), 1000);
+    var late = aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t);
     Expect(Code(() => Pet.ServerEval(serverKey, state, late, 1601, 600)) == ErrorCode.Expired, "an old message from B gets no answer");
-    Expect(Code(() => aliceChain.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "one message per counter");
+    Expect(Code(() => aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t)) == ErrorCode.StaleCounter, "one message per counter");
     Expect(Code(() => aliceChain.Advance(2)) == ErrorCode.StaleCounter, "stale counter");
     using var restored = Chain.FromBytes(aliceChain.Export());
-    Expect(Code(() => restored.InitiatorMsg(0, here)) == ErrorCode.StaleCounter, "restored chain keeps the used counter");
+    Expect(Code(() => restored.InitiatorMsg(0, here.Lat, here.Lng, t)) == ErrorCode.StaleCounter, "restored chain keeps the used counter");
     restored.Advance(4);
     aliceChain.Advance(4);
-    Expect(restored.InitiatorMsg(0, here).AsSpan().SequenceEqual(aliceChain.InitiatorMsg(0, here)), "restored chain");
+    Expect(restored.InitiatorMsg(0, here.Lat, here.Lng, t).AsSpan().SequenceEqual(aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t)), "restored chain");
 }
 Expect(Code(() => Release.Verify(new byte[4], [1, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");
 

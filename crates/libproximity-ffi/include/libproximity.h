@@ -10,7 +10,7 @@
  *   1 InvalidCoordinate   2 InvalidConfig        3 Malformed      4 UnsupportedVersion
  *   5 InvalidKey          6 RandomFailure        7 ConfirmationFailed
  *   8 StaleCounter        9 SignatureInvalid    10 UnsupportedSuite    11 Expired
- *  12 Internal
+ *  12 Internal          13 TooSoon
  * A null pointer, a text that is not UTF-8 and a handle that was already used give Malformed (3).
  * On an error no output is written.
  *
@@ -26,7 +26,8 @@
  * Different handles can be used from different threads, and functions without a handle share no state.
  *
  * Output buffers belong to the library. Return each one with lp_buffer_free, which erases it first.
- * A cell reference in a buffer ends with a NUL byte that len counts, so ptr is a C string.
+ * A cell reference or a safety number in a buffer ends with a NUL byte that len counts, so ptr is a
+ * C string.
  */
 #ifndef LIBPROXIMITY_H
 #define LIBPROXIMITY_H
@@ -99,6 +100,9 @@ int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
 /* SHA-384 of the identity key. Two people compare it over a channel the server does not control. */
 int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
+/* 60 digits, the same whichever key is own_id. Two people compare it at a distance to detect a swapped key. */
+int32_t lp_identity_safety_number(const uint8_t *own_id, size_t own_len, const uint8_t *peer_id, size_t peer_len,
+                                  lp_buffer *number_out);
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
 
@@ -127,21 +131,29 @@ void    lp_ake_state_free(lp_ake_state *state);
 
 /* private equality test */
 
-int32_t lp_pet_cell(uint8_t grid, uint32_t side_m, double lat, double lng, uint32_t *cell_out);
-/* Takes the pair key out of k_ab: the handle is used up and must still be freed. */
-int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], lp_chain **dir0_out, lp_chain **dir1_out);
+/* Takes the pair key out of k_ab: the handle is used up and must still be freed. Both sides use the same
+   side_m, at least 1000. The chains give no message after not_after_unix_s, which lies after now_unix_s and at
+   most 30 days later. B sends at most one message per grid every min_interval_s seconds, not 0. On an error,
+   for example InvalidConfig (2), k_ab keeps the key. */
+int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], uint32_t side_m, uint64_t not_after_unix_s,
+                      uint32_t min_interval_s, uint64_t now_unix_s, lp_chain **dir0_out, lp_chain **dir1_out);
 /* A step to the current counter does nothing as long as that counter has not given its message.
    On an error the chain stays as it was. */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);   /* store the bytes like a key */
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-/* B. k_srv is the server key, a secret of the kind LP_SECRET_KEY. The call moves the chain to the next counter
-   and erases the chain key of this run, so the message cannot be created again: keep it until it is sent. */
-int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+/* B. k_srv is the server key, a secret of the kind LP_SECRET_KEY. lat and lng are the own position, the chain
+   computes its cell. now_unix_s is the clock of this device. The call moves the chain to the next counter and
+   erases the chain key of this run, so the message cannot be created again: keep it until it is sent.
+   Expired (11) after the end of the chain, TooSoon (13) within the minimum interval of the grid. On an error
+   the chain stays as it was. */
+int32_t lp_pet_responder_msg(lp_chain *chain, const lp_secret *k_srv, uint8_t grid, double lat, double lng,
+                             uint64_t now_unix_s, lp_buffer *msg_out);
 /* A. A counter gives one message: a second call at the same counter gives StaleCounter (8). The chain stays
-   at this counter until lp_pet_finish has read the answer. */
-int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, uint32_t cell, lp_buffer *msg_out);
+   at this counter until lp_pet_finish has read the answer. Expired (11) after the end of the chain. */
+int32_t lp_pet_initiator_msg(lp_chain *chain, uint8_t grid, double lat, double lng, uint64_t now_unix_s,
+                             lp_buffer *msg_out);
 /* Server. at_unix_s is the server's clock. */
 int32_t lp_pet_server_store(const uint8_t *state, size_t state_len, const uint8_t *b_msg, size_t b_len,
                             uint64_t at_unix_s, lp_buffer *state_out);

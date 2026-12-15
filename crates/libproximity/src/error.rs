@@ -36,6 +36,8 @@ pub enum Error {
     Expired = 11,
     /// A defect inside the library. The C ABI reports a panic with it.
     Internal = 12,
+    /// A chain gives a second message in the same grid within its minimum interval.
+    TooSoon = 13,
 }
 
 impl Error {
@@ -60,6 +62,7 @@ impl fmt::Display for Error {
             Error::UnsupportedSuite => "unsupported suite",
             Error::Expired => "key not valid at this time",
             Error::Internal => "internal error",
+            Error::TooSoon => "too soon after the last message",
         };
         f.write_str(text)
     }

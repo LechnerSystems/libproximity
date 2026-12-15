@@ -18,7 +18,7 @@ use proximity::bridge;
 
 uniffi::setup_scaffolding!();
 
-/// The error model of libproximity. The order follows the error codes 1 to 12.
+/// The error model of libproximity. The order follows the error codes 1 to 13.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error)]
 pub enum ProximityError {
     InvalidCoordinate,
@@ -33,6 +33,7 @@ pub enum ProximityError {
     UnsupportedSuite,
     Expired,
     Internal,
+    TooSoon,
 }
 
 impl std::fmt::Display for ProximityError {
@@ -46,7 +47,7 @@ impl std::error::Error for ProximityError {}
 impl From<i32> for ProximityError {
     fn from(code: i32) -> Self {
         use ProximityError::*;
-        const ALL: [ProximityError; 12] = [
+        const ALL: [ProximityError; 13] = [
             InvalidCoordinate,
             InvalidConfig,
             Malformed,
@@ -59,6 +60,7 @@ impl From<i32> for ProximityError {
             UnsupportedSuite,
             Expired,
             Internal,
+            TooSoon,
         ];
         // The C ABI returns no other codes. `Malformed` is the answer to anything unreadable.
         ALL.get((code - 1) as usize).copied().unwrap_or(Malformed)
@@ -388,6 +390,13 @@ pub fn identity_fingerprint(id_public: Vec<u8>) -> Result<Vec<u8>> {
     Ok(bridge::identity_fingerprint(&id_public)?.to_vec())
 }
 
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. Two people compare it
+/// at a distance to detect a swapped key.
+#[uniffi::export]
+pub fn identity_safety_number(own: Vec<u8>, peer: Vec<u8>) -> Result<String> {
+    Ok(bridge::identity_safety_number(&own, &peer)?)
+}
+
 #[uniffi::export]
 pub fn kem_keypair() -> Result<KeyPair> {
     let (public_key, secret_key) = bridge::kem_keypair()?;
@@ -433,16 +442,27 @@ impl AkeState {
     }
 }
 
-#[uniffi::export]
-pub fn pet_cell(grid: u8, side_m: u32, lat: f64, lng: f64) -> Result<u32> {
-    Ok(bridge::pet_cell(grid, side_m, lat, lng)?)
-}
-
 /// Starts one chain per direction and takes the pair key out of `pair_key`, which is used up. `pair_id`
-/// has 16 bytes and comes from the key exchange.
+/// has 16 bytes and comes from the key exchange. Both sides use the same `side_m`, at least 1000. The chains
+/// give no message after `not_after_unix_s`, at most 30 days after `now_unix_s`. B sends at most one message
+/// per grid every `min_interval_s` seconds, not 0. On an error the pair key stays in its object.
 #[uniffi::export]
-pub fn pet_chains(pair_key: Arc<Secret>, pair_id: Vec<u8>) -> Result<Chains> {
-    let (dir0, dir1) = bridge::pet_chains(&mut lock(&pair_key.0), &pair_id)?;
+pub fn pet_chains(
+    pair_key: Arc<Secret>,
+    pair_id: Vec<u8>,
+    side_m: u32,
+    not_after_unix_s: u64,
+    min_interval_s: u32,
+    now_unix_s: u64,
+) -> Result<Chains> {
+    let (dir0, dir1) = bridge::pet_chains(
+        &mut lock(&pair_key.0),
+        &pair_id,
+        side_m,
+        not_after_unix_s,
+        min_interval_s,
+        now_unix_s,
+    )?;
     Ok(Chains {
         dir0: Arc::new(Chain(Mutex::new(dir0))),
         dir1: Arc::new(Chain(Mutex::new(dir1))),
@@ -468,16 +488,26 @@ impl Chain {
         Ok(lock(&self.0).advance(to_ctr)?)
     }
 
-    /// B. The call moves the chain to the next counter and erases the chain key of this run, so the message
-    /// cannot be created again: keep it until it is sent.
-    pub fn responder_msg(&self, server_key: Arc<Secret>, grid: u8, cell: u32) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).responder_msg(&lock(&server_key.0), grid, cell)?)
+    /// B. Masks the own position, the chain computes its cell. `now_unix_s` is the clock of this device. The
+    /// call moves the chain to the next counter and erases the chain key of this run, so the message cannot be
+    /// created again: keep it until it is sent. `Expired` after the end of the chain, `TooSoon` within the
+    /// minimum interval of the grid.
+    pub fn responder_msg(
+        &self,
+        server_key: Arc<Secret>,
+        grid: u8,
+        lat: f64,
+        lng: f64,
+        now_unix_s: u64,
+    ) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).responder_msg(&lock(&server_key.0), grid, lat, lng, now_unix_s)?)
     }
 
-    /// A. A counter gives one message: a second call at the same counter fails with `StaleCounter`. The
-    /// chain stays at this counter until `finish` has read the answer.
-    pub fn initiator_msg(&self, grid: u8, cell: u32) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).initiator_msg(grid, cell)?)
+    /// A. Masks the own position. A counter gives one message: a second call at the same counter fails with
+    /// `StaleCounter`. The chain stays at this counter until `finish` has read the answer. `Expired` after
+    /// the end of the chain.
+    pub fn initiator_msg(&self, grid: u8, lat: f64, lng: f64, now_unix_s: u64) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).initiator_msg(grid, lat, lng, now_unix_s)?)
     }
 
     /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
@@ -549,6 +579,7 @@ mod tests {
         assert_eq!(ProximityError::from(1), ProximityError::InvalidCoordinate);
         assert_eq!(ProximityError::from(11), ProximityError::Expired);
         assert_eq!(ProximityError::from(12), ProximityError::Internal);
+        assert_eq!(ProximityError::from(13), ProximityError::TooSoon);
         assert_eq!(
             grid_snap(91.0, 0.0, 10_000),
             Err(ProximityError::InvalidCoordinate)

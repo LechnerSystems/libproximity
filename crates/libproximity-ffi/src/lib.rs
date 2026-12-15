@@ -20,7 +20,8 @@
 //! handles can be used from different threads, and functions without a handle share no state.
 //!
 //! Output buffers belong to the library. Return each one with [`lp_buffer_free`], which erases it first.
-//! A cell reference in a buffer ends with a NUL byte that `len` counts, so `ptr` is a C string.
+//! A cell reference or a safety number in a buffer ends with a NUL byte that `len` counts, so `ptr` is a C
+//! string.
 //!
 //! Safety: every pointer must be valid for the length given with it, a `[16]` or `[32]` parameter for that
 //! many bytes, and every text must end with a NUL byte.
@@ -478,6 +479,26 @@ pub unsafe extern "C" fn lp_identity_fingerprint(
     })
 }
 
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own_id`. Two people compare it
+/// at a distance to detect a swapped key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_identity_safety_number(
+    own_id: *const u8,
+    own_len: usize,
+    peer_id: *const u8,
+    peer_len: usize,
+    number_out: *mut lp_buffer,
+) -> i32 {
+    run(|| unsafe {
+        required(&[number_out.cast_const().cast()])?;
+        let own = IdentityKey::from_bytes(bytes(own_id, own_len)?)?;
+        let peer = IdentityKey::from_bytes(bytes(peer_id, peer_len)?)?;
+        let number = identity::safety_number(&own, &peer);
+        number_out.write(buffer(&[number.as_bytes(), &[0]].concat()));
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_kem_keypair(
     public_out: *mut lp_buffer,
@@ -692,39 +713,41 @@ pub unsafe extern "C" fn lp_ake_state_free(state: *mut lp_ake_state) {
 
 // private equality test
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_pet_cell(
-    grid: u8,
-    side_m: u32,
-    lat: f64,
-    lng: f64,
-    cell_out: *mut u32,
-) -> i32 {
-    run(|| unsafe {
-        required(&[cell_out.cast()])?;
-        cell_out.write(pet::cell(grid, side_m, LatLng { lat, lng })?);
-        Ok(())
-    })
-}
-
 /// Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
-/// be freed. `pair_id` has 16 bytes and comes from the key exchange.
+/// be freed. `pair_id` has 16 bytes and comes from the key exchange. Both sides use the same `side_m`, at
+/// least 1000. The chains give no message after `not_after_unix_s`, which lies after `now_unix_s` and at
+/// most 30 days later. B sends at most one message per grid every `min_interval_s` seconds, not 0. On an
+/// error, for example `InvalidConfig` (2), `k_ab` keeps the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut lp_secret,
     pair_id: *const u8,
+    side_m: u32,
+    not_after_unix_s: u64,
+    min_interval_s: u32,
+    now_unix_s: u64,
     dir0_out: *mut *mut lp_chain,
     dir1_out: *mut *mut lp_chain,
 ) -> i32 {
     run(|| unsafe {
         required(&[dir0_out.cast(), dir1_out.cast()])?;
         let pair_id = *array(pair_id)?;
-        let key = match k_ab.as_mut().map(|s| &mut s.0) {
-            Some(Secret::Key(key)) => key.take().ok_or(Error::Malformed)?,
+        let slot = match k_ab.as_mut().map(|s| &mut s.0) {
+            Some(Secret::Key(slot)) => slot,
             Some(_) => return Err(Error::InvalidKey),
             None => return Err(Error::Malformed),
         };
-        let (dir0, dir1) = pet::chains(key, pair_id);
+        // A copy goes into the chains, so the handle keeps the key if they cannot start.
+        let copy = PairKey::from_bytes(*slot.as_ref().ok_or(Error::Malformed)?.export());
+        let (dir0, dir1) = pet::chains(
+            copy,
+            pair_id,
+            side_m,
+            not_after_unix_s,
+            min_interval_s,
+            now_unix_s,
+        )?;
+        drop(slot.take());
         dir0_out.write(handle(lp_chain(Some(dir0))));
         dir1_out.write(handle(lp_chain(Some(dir1))));
         Ok(())
@@ -777,40 +800,47 @@ pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
     }
 }
 
-/// B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. The call moves the chain to the
-/// next counter and erases the chain key of this run, so the message cannot be created again: keep it
-/// until it is sent.
+/// B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. `lat` and `lng` are the own
+/// position, the chain computes its cell. `now_unix_s` is the clock of this device. The call moves the chain
+/// to the next counter and erases the chain key of this run, so the message cannot be created again: keep
+/// it until it is sent. Gives `Expired` (11) after the end of the chain and `TooSoon` (13) within the
+/// minimum interval of the grid. On an error the chain stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_responder_msg(
     chain: *mut lp_chain,
     k_srv: *const lp_secret,
     grid: u8,
-    cell: u32,
+    lat: f64,
+    lng: f64,
+    now_unix_s: u64,
     msg_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
         required(&[msg_out.cast()])?;
-        msg_out.write(buffer(
-            pet::responder_msg(chain_key_mut(chain)?, key(k_srv)?, grid, cell)?.as_bytes(),
-        ));
+        let p = LatLng { lat, lng };
+        let msg = pet::responder_msg(chain_key_mut(chain)?, key(k_srv)?, grid, p, now_unix_s)?;
+        msg_out.write(buffer(msg.as_bytes()));
         Ok(())
     })
 }
 
-/// A. A counter gives one message: a second call at the same counter gives `StaleCounter` (8). The chain
-/// stays at this counter until `lp_pet_finish` has read the answer.
+/// A. `lat` and `lng` are the own position, `now_unix_s` the clock of this device. A counter gives one
+/// message: a second call at the same counter gives `StaleCounter` (8). The chain stays at this counter until
+/// `lp_pet_finish` has read the answer. Gives `Expired` (11) after the end of the chain.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_initiator_msg(
     chain: *mut lp_chain,
     grid: u8,
-    cell: u32,
+    lat: f64,
+    lng: f64,
+    now_unix_s: u64,
     msg_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
         required(&[msg_out.cast()])?;
-        msg_out.write(buffer(
-            pet::initiator_msg(chain_key_mut(chain)?, grid, cell)?.as_bytes(),
-        ));
+        let p = LatLng { lat, lng };
+        let msg = pet::initiator_msg(chain_key_mut(chain)?, grid, p, now_unix_s)?;
+        msg_out.write(buffer(msg.as_bytes()));
         Ok(())
     })
 }

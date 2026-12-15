@@ -16,4 +16,4 @@ Closes #
 
 Tools that generated code or text, if any:
 
-CLA Assistant asks you to accept the [CLA](https://github.com/LechnerSystems/libproximity/blob/main/CLA.md) on your first pull request.
+On your first pull request, accept the [CLA](https://github.com/LechnerSystems/libproximity/blob/main/CLA.md) with a row in `CLA-SIGNATURES.md`, as CONTRIBUTING.md describes.
