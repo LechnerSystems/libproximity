@@ -57,7 +57,7 @@ fn main() -> Result<(), Error> {
     // First position of each account: snap it and store only the reference of the cell.
     let mut alice = first_position(&grid, &policy, [1; 16], vienna, now)?;
     let bob = first_position(&grid, &policy, [2; 16], graz, now)?;
-    println!("alice is in {}, bob is in {}", alice.cell_ref, bob.cell_ref);
+    // This program prints only decisions and bands. Never log a cell, a position or an account.
 
     // Ten minutes later Alice reports a position a few hundred metres away.
     now += 600;
@@ -71,17 +71,14 @@ fn main() -> Result<(), Error> {
         },
         now,
     )?;
-    println!(
-        "alice moved a little: {decision:?}, cell {}",
-        alice.cell_ref
-    );
+    println!("alice moved a little: {decision:?}");
     assert_eq!(decision, Decision::Allow);
 
     // In the next time slot the same account claims to be in Graz, about 145 km away. The speed rule
     // denies the move and locks the account for `lockout_s`. The stored cell stays as it was.
     now += 600;
     let decision = update_position(&grid, &policy, &mut alice, graz, now)?;
-    println!("alice jumps to graz: {decision:?}, cell {}", alice.cell_ref);
+    println!("alice jumps to graz: {decision:?}");
     assert_eq!(decision, Decision::Deny);
 
     // Alice asks how far away Bob is.
@@ -106,7 +103,7 @@ fn main() -> Result<(), Error> {
     // The Sybil signal counts the accounts that query one target from one device or network. The
     // application keeps one state per such pair and decides itself what a signal leads to.
     let mut sybil_state = Vec::new();
-    for account in [[1u8; 16], [3; 16], [4; 16]] {
+    for (query, account) in [[1u8; 16], [3; 16], [4; 16]].into_iter().enumerate() {
         let state = if sybil_state.is_empty() {
             SybilState::default()
         } else {
@@ -114,7 +111,10 @@ fn main() -> Result<(), Error> {
         };
         let (signal, state) = check_sybil(&policy, &state, account, now);
         sybil_state = state.to_bytes();
-        println!("account {} queries bob, signal: {signal}", account[0]);
+        println!(
+            "query {} on bob from this device, signal: {signal}",
+            query + 1
+        );
     }
     Ok(())
 }
