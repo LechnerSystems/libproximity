@@ -76,10 +76,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A cell from `grid_snap_sticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
+/// `limits_check_move`.
 #[derive(uniffi::Record)]
 pub struct StickyCell {
+    pub bytes: Vec<u8>,
     pub cell_ref: String,
-    pub slot: u64,
 }
 
 /// Thresholds of the limits. There are no default values: every field must be larger than 0.
@@ -259,29 +261,28 @@ pub fn grid_snap(lat: f64, lng: f64, precision_m: u32) -> Result<String> {
     Ok(bridge::grid_snap(precision_m, lat, lng)?)
 }
 
-/// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+/// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored
+/// `bytes` of the previous `StickyCell`, empty for the first position.
 #[uniffi::export]
 pub fn grid_snap_sticky(
     precision_m: u32,
-    prev_cell_ref: String,
+    prev: Vec<u8>,
     lat: f64,
     lng: f64,
     margin_m: u32,
-    prev_slot: u64,
     at_unix_s: u64,
     interval_s: u32,
 ) -> Result<StickyCell> {
-    let (cell_ref, slot) = bridge::grid_snap_sticky(
+    let (bytes, cell_ref) = bridge::grid_snap_sticky(
         precision_m,
-        &prev_cell_ref,
+        &prev,
         lat,
         lng,
         margin_m,
-        prev_slot,
         at_unix_s,
         interval_s,
     )?;
-    Ok(StickyCell { cell_ref, slot })
+    Ok(StickyCell { bytes, cell_ref })
 }
 
 /// Index of the band between two cells. An index equal to the number of limits means: beyond the largest limit.
@@ -290,30 +291,27 @@ pub fn bands_between(limits_m: Vec<u32>, cell_ref_a: String, cell_ref_b: String)
     Ok(bridge::bands_between(&limits_m, &cell_ref_a, &cell_ref_b)?)
 }
 
-/// Checks a new own position. `state` is empty before the first call.
+/// Checks a new own position, the `bytes` of a `StickyCell`. `state` is empty before the first call.
 #[uniffi::export]
 pub fn limits_check_move(
     config: LimitConfig,
     state: Vec<u8>,
-    to_cell_ref: String,
+    to: Vec<u8>,
     at_unix_s: i64,
 ) -> Result<LimitResult> {
-    Ok(bridge::limits_check_move(&config.raw(), &state, &to_cell_ref, at_unix_s)?.into())
+    Ok(bridge::limits_check_move(&config.raw(), &state, &to, at_unix_s)?.into())
 }
 
-/// Checks a query for a target (16 bytes) from the own cell.
+/// Checks a query for a target (16 bytes) from the cell that `limits_check_move` accepted last. Without one
+/// the decision is deny.
 #[uniffi::export]
 pub fn limits_check_query(
     config: LimitConfig,
     state: Vec<u8>,
     target: Vec<u8>,
-    from_cell_ref: String,
     at_unix_s: i64,
 ) -> Result<LimitResult> {
-    Ok(
-        bridge::limits_check_query(&config.raw(), &state, &target, &from_cell_ref, at_unix_s)?
-            .into(),
-    )
+    Ok(bridge::limits_check_query(&config.raw(), &state, &target, at_unix_s)?.into())
 }
 
 /// Counts the accounts (16 bytes each) of one device or network that query the same target.

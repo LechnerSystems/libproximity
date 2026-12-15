@@ -35,10 +35,12 @@ namespace LibProximity
         internal static extern int lp_grid_snap(uint precision_m, double lat, double lng, lp_buffer* cell_ref_out);
 
         /// <summary>
-        ///  Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+        ///  Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
+        ///  `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
+        ///  `lp_limits_check_move`. `cell_ref_out` is its cell, for example for `lp_bands_between`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_grid_snap_sticky", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_grid_snap_sticky(uint precision_m, byte* prev_cell_ref, double lat, double lng, uint margin_m, ulong prev_slot, ulong at_unix_s, uint interval_s, lp_buffer* cell_ref_out, ulong* slot_out);
+        internal static extern int lp_grid_snap_sticky(uint precision_m, byte* prev, nuint prev_len, double lat, double lng, uint margin_m, ulong at_unix_s, uint interval_s, lp_buffer* sticky_out, lp_buffer* cell_ref_out);
 
         /// <summary>
         ///  Index of the band between two cells. An index equal to `n` means: beyond the largest limit.
@@ -47,16 +49,18 @@ namespace LibProximity
         internal static extern int lp_bands_between(uint* limits_m, nuint n, byte* cell_ref_a, byte* cell_ref_b, byte* band_out);
 
         /// <summary>
-        ///  Checks a new own position. Store `state_out` in place of `state`.
+        ///  Checks a new own position, the `sticky_out` of `lp_grid_snap_sticky`. A bare cell reference is refused.
+        ///  Store `state_out` in place of `state`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_limits_check_move", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_limits_check_move(lp_limit_config* config, byte* state, nuint state_len, byte* to_cell_ref, long at_unix_s, byte* decision_out, lp_buffer* state_out);
+        internal static extern int lp_limits_check_move(lp_limit_config* config, byte* state, nuint state_len, byte* to, nuint to_len, long at_unix_s, byte* decision_out, lp_buffer* state_out);
 
         /// <summary>
-        ///  Checks a query for a target from the own cell. Store `state_out` in place of `state`.
+        ///  Checks a query for a target from the cell that `lp_limits_check_move` accepted last. Without one the
+        ///  decision is deny. Store `state_out` in place of `state`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_limits_check_query", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_limits_check_query(lp_limit_config* config, byte* state, nuint state_len, byte* target, byte* from_cell_ref, long at_unix_s, byte* decision_out, lp_buffer* state_out);
+        internal static extern int lp_limits_check_query(lp_limit_config* config, byte* state, nuint state_len, byte* target, long at_unix_s, byte* decision_out, lp_buffer* state_out);
 
         /// <summary>
         ///  Counts the accounts of one device or network that query the same target. `signal_out` is true when

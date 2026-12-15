@@ -8,7 +8,7 @@
 
 use libproximity::harness::{self, Adapter, AdapterError, Answer, Config, DECOY, Scenario, TARGET};
 use libproximity::{
-    Bands, Cell, Decision, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, SybilState,
+    Bands, Decision, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell, SybilState,
     check_move, check_query, check_sybil,
 };
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ const SLOT_S: u32 = 600;
 
 #[derive(Default)]
 struct Account {
-    cell: Option<(Cell, u64)>,
+    cell: Option<StickyCell>,
     limits: LimitState,
 }
 
@@ -63,7 +63,7 @@ impl SampleApp {
         other: usize,
         at: u64,
     ) -> Result<Option<(u8, f64)>, AdapterError> {
-        let (Some((from, _)), Some((to, _))) = (
+        let (Some(from), Some(to)) = (
             self.accounts[&account].cell,
             self.accounts.get(&other).and_then(|a| a.cell),
         ) else {
@@ -72,14 +72,14 @@ impl SampleApp {
         let mut target = [0u8; 16];
         target[..8].copy_from_slice(&(other as u64).to_be_bytes());
         let me = self.accounts.get_mut(&account).unwrap();
-        let (decision, state) = check_query(&self.policy, &me.limits, target, &from, at as i64);
+        let (decision, state) = check_query(&self.policy, &me.limits, target, at as i64);
         me.limits = state;
         let bands = match decision {
             Decision::Allow => &self.bands,
             Decision::Degrade => &self.coarse_bands,
             Decision::Deny => return Ok(None),
         };
-        let band = bands.between(&from, &to)?;
+        let band = bands.between(from.cell(), to.cell())?;
         Ok(band
             .upper_limit_m
             .map(|limit| (band.index, f64::from(limit))))
@@ -89,13 +89,10 @@ impl SampleApp {
 impl Adapter for SampleApp {
     fn set_position(&mut self, account: usize, p: LatLng, at: u64) -> Result<(), AdapterError> {
         let acc = self.accounts.entry(account).or_default();
-        let next = match acc.cell {
-            Some((prev, slot)) => self
-                .grid
-                .snap_sticky(&prev, slot, p, MARGIN_M, at, SLOT_S)?,
-            None => (self.grid.snap(p)?, at / u64::from(SLOT_S)),
-        };
-        let (decision, state) = check_move(&self.policy, &acc.limits, &next.0, at as i64);
+        let next = self
+            .grid
+            .snap_sticky(acc.cell.as_ref(), p, MARGIN_M, at, SLOT_S)?;
+        let (decision, state) = check_move(&self.policy, &acc.limits, &next, at as i64);
         acc.limits = state;
         if decision != Decision::Deny {
             acc.cell = Some(next);

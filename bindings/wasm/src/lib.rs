@@ -190,11 +190,13 @@ impl Secret {
     }
 }
 
+/// A cell from `gridSnapSticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
+/// `limitsCheckMove`.
 #[wasm_bindgen(getter_with_clone)]
 pub struct StickyCell {
+    pub bytes: Vec<u8>,
     #[wasm_bindgen(js_name = cellRef)]
     pub cell_ref: String,
-    pub slot: u64,
 }
 
 #[wasm_bindgen]
@@ -284,30 +286,28 @@ pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String>
     ))
 }
 
-/// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+/// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored
+/// `bytes` of the previous `StickyCell`, empty for the first position.
 #[wasm_bindgen(js_name = gridSnapSticky)]
-#[allow(clippy::too_many_arguments)]
 pub fn grid_snap_sticky(
     precision_m: f64,
-    prev_cell_ref: &str,
+    prev: &[u8],
     lat: f64,
     lng: f64,
     margin_m: f64,
-    prev_slot: BigInt,
     at_unix_s: BigInt,
     interval_s: f64,
 ) -> Result<StickyCell> {
-    let (cell_ref, slot) = js(bridge::grid_snap_sticky(
+    let (bytes, cell_ref) = js(bridge::grid_snap_sticky(
         whole(precision_m)?,
-        prev_cell_ref,
+        prev,
         lat,
         lng,
         whole(margin_m)?,
-        wide(prev_slot)?,
         wide(at_unix_s)?,
         whole(interval_s)?,
     ))?;
-    Ok(StickyCell { cell_ref, slot })
+    Ok(StickyCell { bytes, cell_ref })
 }
 
 /// Index of the band between two cells. An index equal to the number of limits means: beyond the largest limit.
@@ -320,37 +320,36 @@ pub fn bands_between(limits_m: &[f64], cell_ref_a: &str, cell_ref_b: &str) -> Re
     js(bridge::bands_between(&limits_m, cell_ref_a, cell_ref_b))
 }
 
-/// Checks a new own position. `state` is empty before the first call.
+/// Checks a new own position, the `bytes` of a `StickyCell`. `state` is empty before the first call.
 #[wasm_bindgen(js_name = limitsCheckMove)]
 pub fn limits_check_move(
     config: &LimitConfig,
     state: &[u8],
-    to_cell_ref: &str,
+    to: &[u8],
     at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(bridge::limits_check_move(
         &limit_config(config)?,
         state,
-        to_cell_ref,
+        to,
         wide(at_unix_s)?,
     ))?
     .into())
 }
 
-/// Checks a query for a target (16 bytes) from the own cell.
+/// Checks a query for a target (16 bytes) from the cell that `limitsCheckMove` accepted last. Without one
+/// the decision is deny.
 #[wasm_bindgen(js_name = limitsCheckQuery)]
 pub fn limits_check_query(
     config: &LimitConfig,
     state: &[u8],
     target: &[u8],
-    from_cell_ref: &str,
     at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(bridge::limits_check_query(
         &limit_config(config)?,
         state,
         target,
-        from_cell_ref,
         wide(at_unix_s)?,
     ))?
     .into())

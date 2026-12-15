@@ -103,6 +103,8 @@ In addition, the library adopts a new cell only at fixed points in time. Time is
 
 An observer then learns only that the device crossed the boundary at some point during the last slot. The longer the interval, the further the device can be from the boundary by then. The application sets the interval length, and there is no default value. This rule is also the project's own definition.
 
+`Grid::snap_sticky` returns a `StickyCell`: the cell together with the slot it was decided in. The first position of an account has no previous cell and gives its own cell. Layer 2 accepts only a `StickyCell` as a new position, and a query counts from the cell that layer 2 accepted last. The cell an account shows therefore changes at most once per slot, however often and from however many accounts it is queried, as long as the application passes the stored `StickyCell` back as the previous cell. Layer 2 cannot check that: a call without a previous cell gives a new cell at once. This bounds watching but does not prevent it. In the C ABI and the bindings a `StickyCell` is a stored state, and a bare cell reference is refused. The application can still build such a state itself, so the type keeps an application on the intended path and is no protection against the application.
+
 ## Layer 2: Limits against spoofed positions and query series
 
 Grid and bands limit what a single query reveals. The limits restrict how many queries an attacker can combine. The `limits` module stores nothing itself: the app passes in the previous state and gets back a decision (`allow`, `degrade`, `deny`) and the new state.
@@ -408,7 +410,9 @@ The interfaces have three levels: the Rust API, a stable C ABI for all bindings,
 // grid (layer 1, MGRS)
 Grid::mgrs(precision_m: u32) -> Result<Grid, Error>      // 1000 or 10000, Grid::default() uses 10000
 Grid::snap(&self, p: LatLng) -> Result<Cell, Error>      // merges clipped squares
-Grid::snap_sticky(&self, prev: &Cell, prev_slot: u64, p: LatLng, margin_m: u32, at_unix_s: u64, interval_s: u32) -> Result<(Cell, u64), Error>  // change only in a new time slot and beyond the margin
+Grid::snap_sticky(&self, prev: Option<&StickyCell>, p: LatLng, margin_m: u32, at_unix_s: u64, interval_s: u32) -> Result<StickyCell, Error>  // change only in a new time slot and beyond the margin, None for the first position
+StickyCell::cell(&self) -> &Cell, StickyCell::slot(&self) -> u64
+StickyCell::to_bytes(&self) -> Vec<u8>, StickyCell::from_bytes(bytes: &[u8]) -> Result<StickyCell, Error>
 Cell::reference(&self) -> String        // e.g. "18SUJ2306", the only thing the app stores
 Cell::from_reference(reference: &str) -> Result<Cell, Error>   // only a reference that snap returns, a clipped square is Malformed
 Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
@@ -419,8 +423,8 @@ Bands::between(&self, a: &Cell, b: &Cell) -> Result<Band, Error>   // InvalidCon
 
 // limits: stateless, no default values, the app stores LimitState and SybilState
 LimitPolicy::new(config: LimitConfig) -> Result<LimitPolicy, Error>
-check_move(p: &LimitPolicy, s: &LimitState, to: &Cell, at_unix_s: i64) -> (Decision, LimitState)
-check_query(p: &LimitPolicy, s: &LimitState, target: TargetId, from: &Cell, at_unix_s: i64) -> (Decision, LimitState)
+check_move(p: &LimitPolicy, s: &LimitState, to: &StickyCell, at_unix_s: i64) -> (Decision, LimitState)   // only a cell from snap_sticky
+check_query(p: &LimitPolicy, s: &LimitState, target: TargetId, at_unix_s: i64) -> (Decision, LimitState)   // from the cell check_move accepted last, deny without one
 check_sybil(p: &LimitPolicy, s: &SybilState, account: AccountId, at_unix_s: i64) -> (bool, SybilState)   // one SybilState per target and device or network, true is the signal
 LimitState::to_bytes(&self) -> Vec<u8>, LimitState::from_bytes(bytes: &[u8]) -> Result<LimitState, Error>   // SybilState likewise, empty input is a new state
 
@@ -488,8 +492,8 @@ typedef struct lp_chain lp_chain;           /* opaque, chain key of one directio
 typedef struct lp_secret lp_secret;         /* opaque, a secret key, erased when freed */
 
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
-int32_t lp_grid_snap_sticky(uint32_t precision_m, const char *prev_cell_ref, double lat, double lng,
-                            uint32_t margin_m, uint64_t prev_slot, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *cell_ref_out, uint64_t *slot_out);
+int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t prev_len, double lat, double lng,   /* prev: a StickyCell, empty for the first position */
+                            uint32_t margin_m, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *sticky_out, lp_buffer *cell_ref_out);
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
 
@@ -550,7 +554,7 @@ int32_t lp_release_verify(const uint8_t *checksums, size_t checksums_len,
 void    lp_buffer_free(lp_buffer buf);
 ```
 
-The functions for `limits` follow the same pattern.
+The functions for `limits` follow the same pattern. `lp_limits_check_move` takes a `StickyCell` as bytes, and `lp_limits_check_query` takes no cell.
 
 ### Message format v1
 
@@ -574,10 +578,11 @@ All numbers are big-endian. Messages with keys or signatures start with version,
 | `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
 | `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
 | `ChainKey` | Version `0x02` · type `0x10` · `pair_id` 16 B · direction 1 B · `side_m` u32 · `not_after` u64 · minimum interval u32 · time of the last message per grid 3 × u64 · counter u64 · flag 1 B, 1 once the counter has given its message · chain key 32 B | 100 B |
+| `StickyCell` | Version `0x01` · type `0x11` · slot u64 · cell | 11 B + length of the reference |
 
 `ChainKey` is the only format in version 2. Every other format stays in version 1.
 
-The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In `LimitState` and `SybilState` a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64. The time of arrival in `PetServerState` is a u64.
+The formats from type `0x0B` on never go over the network. The application stores them: `LimitState`, `SybilState`, `StickyCell` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret` and `ChainKey` as secrets on the device. In `LimitState`, `SybilState` and `StickyCell` a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64. The time of arrival in `PetServerState` is a u64.
 
 Both signatures in the `SignedBundle` cover the `PublicBundle` and the two times. The messages of the equality test carry no suite byte. Their values are numbers modulo p and need 33 bits, that is 5 bytes. The receiver rejects values that are not smaller than p.
 

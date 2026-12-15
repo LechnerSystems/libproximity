@@ -26,25 +26,31 @@ assert.equal(vienna, '33UXP04');
 assert.equal(lp.bandsBetween([10000, 25000, 50000, 100000], vienna, graz), 4);
 assert.equal(code(() => lp.gridSnap(91, 0)), 1);
 assert.equal(code(() => lp.bandsBetween([25000, 10000], vienna, graz)), 2);
-const sticky = lp.gridSnapSticky(10000, vienna, 48.2082, 16.3738, 200, 0n, 1700000000n, 600);
-assert.deepEqual([sticky.cellRef, sticky.slot], [vienna, 1700000000n / 600n]);
+const sticky = lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, 1700000000n, 600);
+assert.equal(sticky.cellRef, vienna);
+// In the same slot the cell stays, even far away.
+assert.equal(lp.gridSnapSticky(10000, sticky.bytes, 47.0707, 15.4395, 200, 1700000060n, 600).cellRef, vienna);
+const stickyGraz = lp.gridSnapSticky(10000, new Uint8Array(), 47.0707, 15.4395, 200, 1700000060n, 600);
 // A number outside the range of its parameter is refused. JavaScript would wrap it or cut off the fraction.
 assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, 2 ** 32 + 10000)), 2);
 assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, 1000.9)), 2);
 assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, -4294966296)), 2);
-assert.equal(code(() => lp.gridSnapSticky(10000, vienna, 48.2082, 16.3738, -1, 0n, 1700000000n, 600)), 2);
-assert.equal(code(() => lp.gridSnapSticky(10000, vienna, 48.2082, 16.3738, 200, -1n, 1700000000n, 600)), 2);
+assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, -1, 1700000000n, 600)), 2);
+assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, -1n, 600)), 2);
 assert.equal(code(() => lp.bandsBetween([10000, 2 ** 32 + 25000], vienna, graz)), 2);
 
 // Layer 2
 const config = { maxSpeedMS: 70, lockoutS: 3600, maxCellsPerHour: 6, maxQueryCellsPerTarget: 3, queryWindowS: 86400, maxAccountsPerOrigin: 2, sybilWindowS: 86400 };
-const first = lp.limitsCheckMove(config, new Uint8Array(), vienna, 1700000000n);
+assert.equal(lp.limitsCheckQuery(config, new Uint8Array(), new Uint8Array(16), 0n).decision, lp.Decision.Deny);
+// A bare cell reference is refused (UnsupportedVersion).
+assert.equal(code(() => lp.limitsCheckMove(config, new Uint8Array(), new TextEncoder().encode(vienna), 0n)), 4);
+const first = lp.limitsCheckMove(config, new Uint8Array(), sticky.bytes, 1700000000n);
 assert.equal(first.decision, lp.Decision.Allow);
-assert.equal(lp.limitsCheckMove(config, first.state, graz, 1700000060n).decision, lp.Decision.Deny);
-assert.equal(code(() => lp.limitsCheckMove({ ...config, lockoutS: 0 }, new Uint8Array(), vienna, 0n)), 2);
-assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: -1 }, new Uint8Array(), vienna, 0n)), 2);
-assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: 70.5 }, new Uint8Array(), vienna, 0n)), 2);
-assert.equal(lp.limitsCheckQuery(config, first.state, new Uint8Array(16), vienna, 1700000100n).decision, lp.Decision.Allow);
+assert.equal(lp.limitsCheckMove(config, first.state, stickyGraz.bytes, 1700000060n).decision, lp.Decision.Deny);
+assert.equal(code(() => lp.limitsCheckMove({ ...config, lockoutS: 0 }, new Uint8Array(), sticky.bytes, 0n)), 2);
+assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: -1 }, new Uint8Array(), sticky.bytes, 0n)), 2);
+assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: 70.5 }, new Uint8Array(), sticky.bytes, 0n)), 2);
+assert.equal(lp.limitsCheckQuery(config, first.state, new Uint8Array(16), 1700000100n).decision, lp.Decision.Allow);
 assert.equal(lp.limitsCheckSybil(config, new Uint8Array(), new Uint8Array(16), 1700000000n).signal, false);
 
 // Layer 3

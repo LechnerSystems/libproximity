@@ -96,32 +96,33 @@ pub fn grid_snap(precision_m: u32, lat: f64, lng: f64) -> Result<String> {
     Ok(take_text(out))
 }
 
+/// Returns the bytes to store and pass to `limits_check_move`, and the reference of their cell. `prev` is
+/// empty for the first position.
 pub fn grid_snap_sticky(
     precision_m: u32,
-    prev_cell_ref: &str,
+    prev: &[u8],
     lat: f64,
     lng: f64,
     margin_m: u32,
-    prev_slot: u64,
     at_unix_s: u64,
     interval_s: u32,
-) -> Result<(String, u64)> {
-    let (prev, mut out, mut slot) = (text(prev_cell_ref)?, empty(), 0);
+) -> Result<(Vec<u8>, String)> {
+    let (mut sticky, mut cell_ref) = (empty(), empty());
     check(unsafe {
         lp_grid_snap_sticky(
             precision_m,
             prev.as_ptr(),
+            prev.len(),
             lat,
             lng,
             margin_m,
-            prev_slot,
             at_unix_s,
             interval_s,
-            &mut out,
-            &mut slot,
+            &mut sticky,
+            &mut cell_ref,
         )
     })?;
-    Ok((take_text(out), slot))
+    Ok((take(sticky), take_text(cell_ref)))
 }
 
 pub fn bands_between(limits_m: &[u32], cell_ref_a: &str, cell_ref_b: &str) -> Result<u8> {
@@ -138,20 +139,21 @@ pub fn bands_between(limits_m: &[u32], cell_ref_a: &str, cell_ref_b: &str) -> Re
     Ok(band)
 }
 
-/// Returns the decision (0 allow, 1 degrade, 2 deny) and the new state.
+/// Returns the decision (0 allow, 1 degrade, 2 deny) and the new state. `to` comes from `grid_snap_sticky`.
 pub fn limits_check_move(
     config: &LimitConfig,
     state: &[u8],
-    to_cell_ref: &str,
+    to: &[u8],
     at_unix_s: i64,
 ) -> Result<(u8, Vec<u8>)> {
-    let (to, mut decision, mut out) = (text(to_cell_ref)?, 0, empty());
+    let (mut decision, mut out) = (0, empty());
     check(unsafe {
         lp_limits_check_move(
             config,
             state.as_ptr(),
             state.len(),
             to.as_ptr(),
+            to.len(),
             at_unix_s,
             &mut decision,
             &mut out,
@@ -160,22 +162,21 @@ pub fn limits_check_move(
     Ok((decision, take(out)))
 }
 
-/// Returns the decision (0 allow, 1 degrade, 2 deny) and the new state. `target` has 16 bytes.
+/// Returns the decision (0 allow, 1 degrade, 2 deny) and the new state. `target` has 16 bytes. The query
+/// counts from the cell that `limits_check_move` accepted last.
 pub fn limits_check_query(
     config: &LimitConfig,
     state: &[u8],
     target: &[u8],
-    from_cell_ref: &str,
     at_unix_s: i64,
 ) -> Result<(u8, Vec<u8>)> {
-    let (from, mut decision, mut out) = (text(from_cell_ref)?, 0, empty());
+    let (mut decision, mut out) = (0, empty());
     check(unsafe {
         lp_limits_check_query(
             config,
             state.as_ptr(),
             state.len(),
             fixed::<16>(target)?,
-            from.as_ptr(),
             at_unix_s,
             &mut decision,
             &mut out,
@@ -637,25 +638,30 @@ mod tests {
         assert_eq!(grid_snap(500, 48.2082, 16.3738), Err(2));
         assert_eq!(grid_snap(10_000, 91.0, 0.0), Err(1));
 
-        let (same, slot) = grid_snap_sticky(
+        let (at_vienna, cell_ref) =
+            grid_snap_sticky(10_000, &[], 48.2082, 16.3738, 200, 1_700_000_000, 600).unwrap();
+        assert_eq!(cell_ref, vienna);
+        // A later position in the same slot keeps the cell.
+        let (same, cell_ref) = grid_snap_sticky(
             10_000,
-            &vienna,
-            48.2082,
-            16.3738,
+            &at_vienna,
+            47.0707,
+            15.4395,
             200,
-            0,
-            1_700_000_000,
+            1_700_000_060,
             600,
         )
         .unwrap();
         assert_eq!(
-            (same.as_str(), slot),
-            (vienna.as_str(), 1_700_000_000 / 600)
+            (same.as_slice(), cell_ref.as_str()),
+            (&at_vienna[..], "33UXP04")
         );
         assert_eq!(
-            grid_snap_sticky(10_000, "nonsense", 48.2, 16.3, 200, 0, 0, 600),
-            Err(3)
+            grid_snap_sticky(10_000, b"33UXP04", 48.2, 16.3, 200, 0, 600),
+            Err(4)
         );
+        let (at_graz, _) =
+            grid_snap_sticky(10_000, &[], 47.0707, 15.4395, 200, 1_700_000_060, 600).unwrap();
 
         let graz = grid_snap(10_000, 47.0707, 15.4395).unwrap();
         assert_eq!(
@@ -668,19 +674,27 @@ mod tests {
         );
         assert_eq!(bands_between(&[25_000, 10_000], &vienna, &graz), Err(2));
 
-        let (decision, state) = limits_check_move(&CONFIG, &[], &vienna, 1_700_000_000).unwrap();
+        // No accepted position yet: the query is denied.
+        assert_eq!(limits_check_query(&CONFIG, &[], &[7; 16], 0).unwrap().0, 2);
+        // A bare cell reference is refused.
+        assert_eq!(
+            limits_check_move(&CONFIG, &[], vienna.as_bytes(), 1_700_000_000),
+            Err(4)
+        );
+        let (decision, state) = limits_check_move(&CONFIG, &[], &at_vienna, 1_700_000_000).unwrap();
         assert_eq!(decision, 0);
         // 145 km in one minute.
-        let (decision, state) = limits_check_move(&CONFIG, &state, &graz, 1_700_000_060).unwrap();
+        let (decision, state) =
+            limits_check_move(&CONFIG, &state, &at_graz, 1_700_000_060).unwrap();
         assert_eq!(decision, 2);
         assert_eq!(
-            limits_check_query(&CONFIG, &state, &[7; 16], &vienna, 1_700_000_100)
+            limits_check_query(&CONFIG, &state, &[7; 16], 1_700_000_100)
                 .unwrap()
                 .0,
             0
         );
         assert_eq!(
-            limits_check_query(&CONFIG, &state, &[7; 15], &vienna, 1_700_000_100),
+            limits_check_query(&CONFIG, &state, &[7; 15], 1_700_000_100),
             Err(3)
         );
         assert_eq!(
@@ -690,7 +704,7 @@ mod tests {
                     ..CONFIG
                 },
                 &[],
-                &vienna,
+                &at_vienna,
                 0
             ),
             Err(2)

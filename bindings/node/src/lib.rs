@@ -62,10 +62,12 @@ fn signed(env: &Env, value: &BigInt) -> Result<i64> {
     }
 }
 
+/// A cell from `gridSnapSticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
+/// `limitsCheckMove`.
 #[napi(object)]
 pub struct StickyCell {
+    pub bytes: Buffer,
     pub cell_ref: String,
-    pub slot: BigInt,
 }
 
 /// Thresholds of the limits. There are no default values: every field must be larger than 0.
@@ -306,36 +308,34 @@ pub fn grid_snap(env: &Env, lat: f64, lng: f64, precision_m: Option<f64>) -> Res
     js(env, bridge::grid_snap(precision_m, lat, lng))
 }
 
-/// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+/// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored
+/// `bytes` of the previous `StickyCell`, empty for the first position.
 #[napi]
 pub fn grid_snap_sticky(
     env: &Env,
     precision_m: f64,
-    prev_cell_ref: String,
+    prev: &[u8],
     lat: f64,
     lng: f64,
     margin_m: f64,
-    prev_slot: BigInt,
     at_unix_s: BigInt,
     interval_s: f64,
 ) -> Result<StickyCell> {
-    let (prev_slot, at_unix_s) = (unsigned(env, &prev_slot)?, unsigned(env, &at_unix_s)?);
-    let (cell_ref, slot) = js(
+    let (bytes, cell_ref) = js(
         env,
         bridge::grid_snap_sticky(
             whole(env, precision_m)?,
-            &prev_cell_ref,
+            prev,
             lat,
             lng,
             whole(env, margin_m)?,
-            prev_slot,
-            at_unix_s,
+            unsigned(env, &at_unix_s)?,
             whole(env, interval_s)?,
         ),
     )?;
     Ok(StickyCell {
+        bytes: bytes.into(),
         cell_ref,
-        slot: slot.into(),
     })
 }
 
@@ -357,46 +357,35 @@ pub fn bands_between(
     )
 }
 
-/// Checks a new own position. `state` is empty before the first call.
+/// Checks a new own position, the `bytes` of a `StickyCell`. `state` is empty before the first call.
 #[napi]
 pub fn limits_check_move(
     env: &Env,
     config: LimitConfig,
     state: &[u8],
-    to_cell_ref: String,
+    to: &[u8],
     at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(
         env,
-        bridge::limits_check_move(
-            &config.raw(env)?,
-            state,
-            &to_cell_ref,
-            signed(env, &at_unix_s)?,
-        ),
+        bridge::limits_check_move(&config.raw(env)?, state, to, signed(env, &at_unix_s)?),
     )?
     .into())
 }
 
-/// Checks a query for a target (16 bytes) from the own cell.
+/// Checks a query for a target (16 bytes) from the cell that `limitsCheckMove` accepted last. Without one
+/// the decision is deny.
 #[napi]
 pub fn limits_check_query(
     env: &Env,
     config: LimitConfig,
     state: &[u8],
     target: &[u8],
-    from_cell_ref: String,
     at_unix_s: BigInt,
 ) -> Result<LimitResult> {
     Ok(js(
         env,
-        bridge::limits_check_query(
-            &config.raw(env)?,
-            state,
-            target,
-            &from_cell_ref,
-            signed(env, &at_unix_s)?,
-        ),
+        bridge::limits_check_query(&config.raw(env)?, state, target, signed(env, &at_unix_s)?),
     )?
     .into())
 }

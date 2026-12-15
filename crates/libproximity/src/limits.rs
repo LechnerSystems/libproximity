@@ -10,6 +10,7 @@
 //!
 //! ```
 //! use libproximity::{Decision, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, check_move};
+//! # let (margin_m, slot_s) = (200, 60);
 //!
 //! // There are no default thresholds. Every field must be set.
 //! let policy = LimitPolicy::new(LimitConfig {
@@ -22,8 +23,10 @@
 //!     sybil_window_s: Some(86_400),
 //! })?;
 //! let grid = Grid::default();
-//! let vienna = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
-//! let graz = grid.snap(LatLng { lat: 47.0707, lng: 15.4395 })?;
+//! // Only a cell from `snap_sticky` is accepted. `None`: the account has no position yet.
+//! let (vienna, graz) = (LatLng { lat: 48.2082, lng: 16.3738 }, LatLng { lat: 47.0707, lng: 15.4395 });
+//! let vienna = grid.snap_sticky(None, vienna, margin_m, 1_700_000_000, slot_s)?;
+//! let graz = grid.snap_sticky(Some(&vienna), graz, margin_m, 1_700_000_060, slot_s)?;
 //!
 //! let (decision, state) = check_move(&policy, &LimitState::default(), &vienna, 1_700_000_000);
 //! assert_eq!(decision, Decision::Allow);
@@ -38,7 +41,7 @@
 //! ```
 
 use crate::Error;
-use crate::grid::{Cell, haversine_m};
+use crate::grid::{Cell, StickyCell, haversine_m};
 use crate::wire::{Reader, TYPE_LIMIT_STATE, TYPE_SYBIL_STATE, VERSION};
 
 /// Identifier of a queried account, chosen by the application.
@@ -129,12 +132,26 @@ pub struct SybilState {
 }
 
 /// Checks a new own position. `Deny` means: keep using the previous position.
+///
+/// Takes only a [`StickyCell`], so that an account's cell, and with it what others see, changes at most once
+/// per slot of [`Grid::snap_sticky`](crate::Grid::snap_sticky). That holds only if the application passes the
+/// stored `StickyCell` as `prev` with every later position. A plain cell from `Grid::snap` does not compile:
+///
+/// ```compile_fail
+/// # use libproximity::{Grid, LatLng, LimitState, check_move};
+/// # fn f(policy: &libproximity::LimitPolicy) -> Result<(), libproximity::Error> {
+/// let cell = Grid::default().snap(LatLng { lat: 48.2, lng: 16.37 })?;
+/// check_move(policy, &LimitState::default(), &cell, 0);
+/// # Ok(())
+/// # }
+/// ```
 pub fn check_move(
     p: &LimitPolicy,
     s: &LimitState,
-    to: &Cell,
+    to: &StickyCell,
     at_unix_s: i64,
 ) -> (Decision, LimitState) {
+    let to = to.cell();
     let mut s = s.clone();
     if at_unix_s < s.locked_until {
         return (Decision::Deny, s);
@@ -172,14 +189,18 @@ pub fn check_move(
     )
 }
 
-/// Checks a query of this account on `target`, sent from the own cell `from`.
+/// Checks a query of this account on `target`. The query counts from the cell that [`check_move`] accepted
+/// last. Without an accepted position the query is denied and the state stays as it was.
 pub fn check_query(
     p: &LimitPolicy,
     s: &LimitState,
     target: TargetId,
-    from: &Cell,
     at_unix_s: i64,
 ) -> (Decision, LimitState) {
+    let Some((from, _)) = s.last else {
+        return (Decision::Deny, s.clone());
+    };
+    let from = &from;
     let mut s = s.clone();
     s.queries
         .retain(|&(_, _, t)| at_unix_s - t < p.query_window_s);
@@ -315,13 +336,13 @@ impl SybilState {
     }
 }
 
-fn put_cell(out: &mut Vec<u8>, cell: &Cell) {
+pub(crate) fn put_cell(out: &mut Vec<u8>, cell: &Cell) {
     let reference = cell.reference();
     out.push(reference.len() as u8);
     out.extend(reference.as_bytes());
 }
 
-fn get_cell(r: &mut Reader<'_>) -> Result<Cell, Error> {
+pub(crate) fn get_cell(r: &mut Reader<'_>) -> Result<Cell, Error> {
     let len = usize::from(r.u8()?);
     let reference = core::str::from_utf8(r.take(len)?).map_err(|_| Error::Malformed)?;
     Cell::from_reference(reference)
@@ -345,8 +366,11 @@ mod tests {
         .unwrap()
     }
 
-    fn cell(lat: f64, lng: f64) -> Cell {
-        Grid::default().snap(LatLng { lat, lng }).unwrap()
+    /// The cell of a first position: `snap_sticky` without a previous cell.
+    fn cell(lat: f64, lng: f64) -> StickyCell {
+        Grid::default()
+            .snap_sticky(None, LatLng { lat, lng }, 0, 0, 1)
+            .unwrap()
     }
 
     #[test]
@@ -386,10 +410,11 @@ mod tests {
         let p = policy();
         let vienna = cell(48.2, 16.37);
         let fresh = LimitState::default();
-        assert_eq!(
-            check_move(&p, &fresh, &Cell::broken(), 0),
-            (Decision::Deny, fresh)
-        );
+        let broken = StickyCell {
+            cell: Cell::broken(),
+            slot: 0,
+        };
+        assert_eq!(check_move(&p, &fresh, &broken, 0), (Decision::Deny, fresh));
         let from_broken = LimitState {
             last: Some((Cell::broken(), 0)),
             ..LimitState::default()
@@ -412,7 +437,7 @@ mod tests {
         // 520 km in one minute is not.
         let (d, s) = check_move(&p, &s, &berlin, 1060);
         assert_eq!(d, Decision::Deny);
-        assert_eq!(s.last.unwrap().0, neighbour);
+        assert_eq!(s.last.unwrap().0, *neighbour.cell());
         // During the lockout even a plausible position is ignored.
         assert_eq!(check_move(&p, &s, &vienna, 1060 + 599).0, Decision::Deny);
         assert_eq!(check_move(&p, &s, &vienna, 1060 + 600).0, Decision::Allow);
@@ -445,15 +470,9 @@ mod tests {
             );
         }
         assert_eq!(last, Decision::Degrade);
-        assert_eq!(
-            check_query(&p, &s, [7; 16], &cell(48.2, 16.42), 2900).0,
-            Decision::Degrade
-        );
+        assert_eq!(check_query(&p, &s, [7; 16], 2900).0, Decision::Degrade);
         // An hour after the first cell the count is back at the threshold.
-        assert_eq!(
-            check_query(&p, &s, [7; 16], &cell(48.2, 16.42), 1000 + 3600).0,
-            Decision::Allow
-        );
+        assert_eq!(check_query(&p, &s, [7; 16], 1000 + 3600).0, Decision::Allow);
     }
 
     #[test]
@@ -462,37 +481,53 @@ mod tests {
         let target = [1; 16];
         let mut s = LimitState::default();
         let mut d;
-        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.0), 0);
+        (_, s) = check_move(&p, &s, &cell(48.2, 16.0), 0);
+        (d, s) = check_query(&p, &s, target, 0);
         assert_eq!(d, Decision::Allow);
-        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.0), 10); // same cell again
+        (d, s) = check_query(&p, &s, target, 10); // same cell again
         assert_eq!(d, Decision::Allow);
-        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.2), 20);
+        (_, s) = check_move(&p, &s, &cell(48.2, 16.2), 20);
+        (d, s) = check_query(&p, &s, target, 20);
         assert_eq!(d, Decision::Allow);
-        (d, s) = check_query(&p, &s, target, &cell(48.2, 16.4), 30);
+        (_, s) = check_move(&p, &s, &cell(48.2, 16.4), 30);
+        (d, s) = check_query(&p, &s, target, 30);
         assert_eq!(d, Decision::Deny);
         // Other targets are not affected, and the window ends.
+        assert_eq!(check_query(&p, &s, [2; 16], 40).0, Decision::Allow);
+        assert_eq!(check_query(&p, &s, target, 30 + 86_400).0, Decision::Allow);
+    }
+
+    /// The requester's cell is the one `check_move` accepted, never one the caller passes in.
+    #[test]
+    fn query_without_accepted_position_is_denied() {
+        let p = policy();
+        let fresh = LimitState::default();
         assert_eq!(
-            check_query(&p, &s, [2; 16], &cell(48.2, 16.4), 40).0,
-            Decision::Allow
+            check_query(&p, &fresh, [1; 16], 0),
+            (Decision::Deny, fresh.clone())
         );
-        assert_eq!(
-            check_query(&p, &s, target, &cell(48.2, 16.4), 30 + 86_400).0,
-            Decision::Allow
-        );
+        // A denied first move leaves no position either.
+        let broken = StickyCell {
+            cell: Cell::broken(),
+            slot: 0,
+        };
+        let (_, s) = check_move(&p, &fresh, &broken, 0);
+        assert_eq!(check_query(&p, &s, [1; 16], 1).0, Decision::Deny);
+        let (_, s) = check_move(&p, &s, &cell(48.2, 16.37), 2);
+        assert_eq!(check_query(&p, &s, [1; 16], 3).0, Decision::Allow);
     }
 
     #[test]
     fn full_state_denies_instead_of_forgetting() {
         let p = policy();
-        let from = cell(48.2, 16.0);
-        let mut s = LimitState::default();
+        let (_, mut s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.0), 0);
         for i in 0..MAX_QUERY_ENTRIES as u32 {
             let mut target = [0; 16];
             target[..4].copy_from_slice(&i.to_be_bytes());
-            assert_eq!(check_query(&p, &s, target, &from, 0).0, Decision::Allow);
-            s = check_query(&p, &s, target, &from, 0).1;
+            assert_eq!(check_query(&p, &s, target, 0).0, Decision::Allow);
+            s = check_query(&p, &s, target, 0).1;
         }
-        assert_eq!(check_query(&p, &s, [0xFF; 16], &from, 1).0, Decision::Deny);
+        assert_eq!(check_query(&p, &s, [0xFF; 16], 1).0, Decision::Deny);
     }
 
     #[test]
@@ -525,7 +560,7 @@ mod tests {
     fn states_round_trip() {
         let p = policy();
         let (_, s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.37), 1000);
-        let (_, s) = check_query(&p, &s, [9; 16], &cell(-33.86, 151.21), 1001);
+        let (_, s) = check_query(&p, &s, [9; 16], 1001);
         assert_eq!(LimitState::from_bytes(&s.to_bytes()), Ok(s.clone()));
         assert_eq!(LimitState::from_bytes(&[]), Ok(LimitState::default()));
         let bytes = s.to_bytes();

@@ -39,6 +39,10 @@ public sealed class LibProximityException(ErrorCode code) : Exception($"libproxi
 /// <summary>A cell of the grid. The reference, for example <c>33UXP04</c>, is the only thing the app stores.</summary>
 public readonly record struct Cell(string Reference);
 
+/// <summary>A cell from <see cref="Grid.SnapSticky"/> with its time slot. Store <see cref="Bytes"/>, pass them as the
+/// previous cell of the next position and to <see cref="Limits.CheckMove"/>.</summary>
+public readonly record struct StickyCell(byte[] Bytes, Cell Cell);
+
 /// <summary>A distance band. <see cref="UpperLimitM"/> is null beyond the largest limit.</summary>
 public readonly record struct Band(byte Index, uint? UpperLimitM);
 
@@ -70,16 +74,17 @@ public sealed class Grid
         return new Cell(Native.TakeText(cell));
     }
 
-    /// <summary>Snaps a position, but changes the cell only in a new time slot and beyond the margin.</summary>
-    public unsafe (Cell Cell, ulong Slot) SnapSticky(Cell previous, ulong previousSlot, double lat, double lng, uint marginM, ulong atUnixS, uint intervalS)
+    /// <summary>Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+    /// <paramref name="previous"/> is the stored <see cref="StickyCell.Bytes"/>, empty for the first position.</summary>
+    public unsafe StickyCell SnapSticky(ReadOnlySpan<byte> previous, double lat, double lng, uint marginM, ulong atUnixS, uint intervalS)
     {
+        lp_buffer sticky;
         lp_buffer cell;
-        ulong slot;
-        fixed (byte* reference = Native.Text(previous))
+        fixed (byte* previousPointer = previous)
         {
-            Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, reference, lat, lng, marginM, previousSlot, atUnixS, intervalS, &cell, &slot));
+            Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, previousPointer, (nuint)previous.Length, lat, lng, marginM, atUnixS, intervalS, &sticky, &cell));
         }
-        return (new Cell(Native.TakeText(cell)), slot);
+        return new StickyCell(Native.Take(sticky), new Cell(Native.TakeText(cell)));
     }
 }
 
@@ -133,29 +138,31 @@ public readonly record struct SybilResult(bool Signal, byte[] State);
 /// <summary>The limits of layer 2. They keep no state: the application stores it. An empty state is a new one.</summary>
 public static class Limits
 {
-    /// <summary>Checks a new own position.</summary>
-    public static unsafe LimitResult CheckMove(LimitConfig config, ReadOnlySpan<byte> state, Cell to, long atUnixS)
+    /// <summary>Checks a new own position: the <see cref="StickyCell.Bytes"/> of <see cref="Grid.SnapSticky"/>. A bare
+    /// cell reference is refused.</summary>
+    public static unsafe LimitResult CheckMove(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> to, long atUnixS)
     {
         var raw = Raw(config);
         byte decision;
         lp_buffer next;
-        fixed (byte* statePointer = state, reference = Native.Text(to))
+        fixed (byte* statePointer = state, toPointer = to)
         {
-            Native.Check(NativeMethods.lp_limits_check_move(&raw, statePointer, (nuint)state.Length, reference, atUnixS, &decision, &next));
+            Native.Check(NativeMethods.lp_limits_check_move(&raw, statePointer, (nuint)state.Length, toPointer, (nuint)to.Length, atUnixS, &decision, &next));
         }
         return new LimitResult((Decision)decision, Native.Take(next));
     }
 
-    /// <summary>Checks a query for a target (16 bytes) from the own cell.</summary>
-    public static unsafe LimitResult CheckQuery(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> target, Cell from, long atUnixS)
+    /// <summary>Checks a query for a target (16 bytes) from the cell that <see cref="CheckMove"/> accepted last.
+    /// Without one the decision is <see cref="Decision.Deny"/>.</summary>
+    public static unsafe LimitResult CheckQuery(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> target, long atUnixS)
     {
         Native.RequireLength(target, 16);
         var raw = Raw(config);
         byte decision;
         lp_buffer next;
-        fixed (byte* statePointer = state, targetPointer = target, reference = Native.Text(from))
+        fixed (byte* statePointer = state, targetPointer = target)
         {
-            Native.Check(NativeMethods.lp_limits_check_query(&raw, statePointer, (nuint)state.Length, targetPointer, reference, atUnixS, &decision, &next));
+            Native.Check(NativeMethods.lp_limits_check_query(&raw, statePointer, (nuint)state.Length, targetPointer, atUnixS, &decision, &next));
         }
         return new LimitResult((Decision)decision, Native.Take(next));
     }

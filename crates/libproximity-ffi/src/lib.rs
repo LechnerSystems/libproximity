@@ -44,7 +44,7 @@ use libproximity::pairing::pet::{
 };
 use libproximity::release::{self, ReleaseSignature};
 use libproximity::{
-    Bands, Cell, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, SybilState,
+    Bands, Cell, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell, SybilState,
 };
 use zeroize::Zeroize;
 
@@ -231,33 +231,37 @@ pub unsafe extern "C" fn lp_grid_snap(
     })
 }
 
-/// Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+/// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
+/// `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
+/// `lp_limits_check_move`. `cell_ref_out` is its cell, for example for `lp_bands_between`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_grid_snap_sticky(
     precision_m: u32,
-    prev_cell_ref: *const c_char,
+    prev: *const u8,
+    prev_len: usize,
     lat: f64,
     lng: f64,
     margin_m: u32,
-    prev_slot: u64,
     at_unix_s: u64,
     interval_s: u32,
+    sticky_out: *mut lp_buffer,
     cell_ref_out: *mut lp_buffer,
-    slot_out: *mut u64,
 ) -> i32 {
     run(|| unsafe {
-        required(&[cell_ref_out.cast(), slot_out.cast()])?;
-        let prev = cell(prev_cell_ref)?;
-        let (next, slot) = Grid::mgrs(precision_m)?.snap_sticky(
-            &prev,
-            prev_slot,
+        required(&[sticky_out.cast(), cell_ref_out.cast()])?;
+        let prev = match bytes(prev, prev_len)? {
+            [] => None,
+            prev => Some(StickyCell::from_bytes(prev)?),
+        };
+        let next = Grid::mgrs(precision_m)?.snap_sticky(
+            prev.as_ref(),
             LatLng { lat, lng },
             margin_m,
             at_unix_s,
             interval_s,
         )?;
-        cell_ref_out.write(cell_buffer(&next));
-        slot_out.write(slot);
+        sticky_out.write(buffer(&next.to_bytes()));
+        cell_ref_out.write(cell_buffer(next.cell()));
         Ok(())
     })
 }
@@ -282,13 +286,38 @@ pub unsafe extern "C" fn lp_bands_between(
 // limits: `state` is the state the application stored, empty before the first call. Decision: 0 allow,
 // 1 degrade, 2 deny.
 
-/// Checks a new own position. Store `state_out` in place of `state`.
+/// Checks a new own position, the `sticky_out` of `lp_grid_snap_sticky`. A bare cell reference is refused.
+/// Store `state_out` in place of `state`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_limits_check_move(
     config: *const lp_limit_config,
     state: *const u8,
     state_len: usize,
-    to_cell_ref: *const c_char,
+    to: *const u8,
+    to_len: usize,
+    at_unix_s: i64,
+    decision_out: *mut u8,
+    state_out: *mut lp_buffer,
+) -> i32 {
+    run(|| unsafe {
+        required(&[decision_out.cast(), state_out.cast()])?;
+        let state = LimitState::from_bytes(bytes(state, state_len)?)?;
+        let to = StickyCell::from_bytes(bytes(to, to_len)?)?;
+        let (decision, next) = libproximity::check_move(&policy(config)?, &state, &to, at_unix_s);
+        decision_out.write(decision as u8);
+        state_out.write(buffer(&next.to_bytes()));
+        Ok(())
+    })
+}
+
+/// Checks a query for a target from the cell that `lp_limits_check_move` accepted last. Without one the
+/// decision is deny. Store `state_out` in place of `state`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_limits_check_query(
+    config: *const lp_limit_config,
+    state: *const u8,
+    state_len: usize,
+    target: *const u8,
     at_unix_s: i64,
     decision_out: *mut u8,
     state_out: *mut lp_buffer,
@@ -297,35 +326,7 @@ pub unsafe extern "C" fn lp_limits_check_move(
         required(&[decision_out.cast(), state_out.cast()])?;
         let state = LimitState::from_bytes(bytes(state, state_len)?)?;
         let (decision, next) =
-            libproximity::check_move(&policy(config)?, &state, &cell(to_cell_ref)?, at_unix_s);
-        decision_out.write(decision as u8);
-        state_out.write(buffer(&next.to_bytes()));
-        Ok(())
-    })
-}
-
-/// Checks a query for a target from the own cell. Store `state_out` in place of `state`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_limits_check_query(
-    config: *const lp_limit_config,
-    state: *const u8,
-    state_len: usize,
-    target: *const u8,
-    from_cell_ref: *const c_char,
-    at_unix_s: i64,
-    decision_out: *mut u8,
-    state_out: *mut lp_buffer,
-) -> i32 {
-    run(|| unsafe {
-        required(&[decision_out.cast(), state_out.cast()])?;
-        let state = LimitState::from_bytes(bytes(state, state_len)?)?;
-        let (decision, next) = libproximity::check_query(
-            &policy(config)?,
-            &state,
-            *array(target)?,
-            &cell(from_cell_ref)?,
-            at_unix_s,
-        );
+            libproximity::check_query(&policy(config)?, &state, *array(target)?, at_unix_s);
         decision_out.write(decision as u8);
         state_out.write(buffer(&next.to_bytes()));
         Ok(())

@@ -10,7 +10,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use libproximity::Cell;
+use libproximity::{Cell, StickyCell};
 use libproximity::limits::{LimitState, SybilState};
 use libproximity::pairing::{ake, identity, kem, pet};
 use libproximity::release::ReleaseSignature;
@@ -50,6 +50,11 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(state) = SybilState::from_bytes(input) {
                 let bytes = state.to_bytes();
                 let again = SybilState::from_bytes(&bytes).expect("an encoded state parses");
+                assert_eq!(again.to_bytes(), bytes);
+            }
+            if let Ok(cell) = StickyCell::from_bytes(input) {
+                let bytes = cell.to_bytes();
+                let again = StickyCell::from_bytes(&bytes).expect("an encoded state parses");
                 assert_eq!(again.to_bytes(), bytes);
             }
         }

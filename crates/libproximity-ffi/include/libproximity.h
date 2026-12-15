@@ -55,8 +55,10 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 /* grid and bands */
 
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
-int32_t lp_grid_snap_sticky(uint32_t precision_m, const char *prev_cell_ref, double lat, double lng,
-                            uint32_t margin_m, uint64_t prev_slot, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *cell_ref_out, uint64_t *slot_out);
+/* prev: sticky_out of the previous call, empty for the first position. Store sticky_out and pass it to
+   lp_limits_check_move. cell_ref_out is its cell, for example for lp_bands_between. */
+int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t prev_len, double lat, double lng,
+                            uint32_t margin_m, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *sticky_out, lp_buffer *cell_ref_out);
 /* band_out equal to n means: beyond the largest limit */
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
@@ -73,11 +75,13 @@ typedef struct {
     uint32_t sybil_window_s;
 } lp_limit_config;
 
-/* state: what the application stored, empty before the first call. decision_out: 0 allow, 1 degrade, 2 deny. */
+/* state: what the application stored, empty before the first call. decision_out: 0 allow, 1 degrade, 2 deny.
+   to: sticky_out of lp_grid_snap_sticky, a bare cell reference is refused. A query counts from the cell that
+   lp_limits_check_move accepted last, and is denied without one. */
 int32_t lp_limits_check_move(const lp_limit_config *config, const uint8_t *state, size_t state_len,
-                             const char *to_cell_ref, int64_t at_unix_s, uint8_t *decision_out, lp_buffer *state_out);
+                             const uint8_t *to, size_t to_len, int64_t at_unix_s, uint8_t *decision_out, lp_buffer *state_out);
 int32_t lp_limits_check_query(const lp_limit_config *config, const uint8_t *state, size_t state_len,
-                              const uint8_t target[16], const char *from_cell_ref, int64_t at_unix_s,
+                              const uint8_t target[16], int64_t at_unix_s,
                               uint8_t *decision_out, lp_buffer *state_out);
 /* state: stored per target and device or network */
 int32_t lp_limits_check_sybil(const lp_limit_config *config, const uint8_t *state, size_t state_len,

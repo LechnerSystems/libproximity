@@ -40,16 +40,23 @@ Expect(Code(() => new Bands().Between(a, b)) == ErrorCode.InvalidConfig, "no lim
 Expect(Code(() => new Bands(25000, 10000).Between(a, b)) == ErrorCode.InvalidConfig, "descending limits");
 // A reference with a NUL byte is refused. The C string would end there and name another cell.
 Expect(Code(() => bands.Between(new Cell("33UXP04\0junk"), b)) == ErrorCode.Malformed, "NUL in a reference");
-Expect(Grid.Mgrs(10000).SnapSticky(a, 0, 48.2082, 16.3738, 200, 1_700_000_000, 600) == (a, 1_700_000_000UL / 600), "sticky cell");
+var stickyA = Grid.Mgrs(10000).SnapSticky([], 48.2082, 16.3738, 200, 1_700_000_000, 600);
+var stickyB = Grid.Mgrs(10000).SnapSticky([], 47.0707, 15.4395, 200, 1_700_000_060, 600);
+Expect(stickyA.Cell == a, "sticky cell");
+// In the same slot the cell stays, even far away.
+Expect(Grid.Mgrs(10000).SnapSticky(stickyA.Bytes, 47.0707, 15.4395, 200, 1_700_000_060, 600).Cell == a, "sticky slot");
+Expect(Code(() => grid.SnapSticky("33UXP04"u8, 48.2, 16.3, 200, 0, 600)) == ErrorCode.UnsupportedVersion, "bare reference as previous cell");
 
 // Layer 2
 var config = new LimitConfig(70, 3600, 6, 3, 86_400, 2, 86_400);
-var first = Limits.CheckMove(config, [], a, 1_700_000_000);
+Expect(Limits.CheckQuery(config, [], new byte[16], 0).Decision == Decision.Deny, "query without position");
+var first = Limits.CheckMove(config, [], stickyA.Bytes, 1_700_000_000);
 Expect(first.Decision == Decision.Allow, "first move");
-Expect(Limits.CheckMove(config, first.State, b, 1_700_000_060).Decision == Decision.Deny, "spoofed move");
-Expect(Limits.CheckQuery(config, first.State, new byte[16], a, 1_700_000_100).Decision == Decision.Allow, "query");
-Expect(Code(() => Limits.CheckQuery(config, [], new byte[15], a, 0)) == ErrorCode.Malformed, "target length");
-Expect(Code(() => Limits.CheckMove(config with { LockoutS = 0 }, [], a, 0)) == ErrorCode.InvalidConfig, "missing threshold");
+Expect(Limits.CheckMove(config, first.State, stickyB.Bytes, 1_700_000_060).Decision == Decision.Deny, "spoofed move");
+Expect(Limits.CheckQuery(config, first.State, new byte[16], 1_700_000_100).Decision == Decision.Allow, "query");
+Expect(Code(() => Limits.CheckQuery(config, [], new byte[15], 0)) == ErrorCode.Malformed, "target length");
+Expect(Code(() => Limits.CheckMove(config, [], "33UXP04"u8, 0)) == ErrorCode.UnsupportedVersion, "bare reference");
+Expect(Code(() => Limits.CheckMove(config with { LockoutS = 0 }, [], stickyA.Bytes, 0)) == ErrorCode.InvalidConfig, "missing threshold");
 Expect(!Limits.CheckSybil(config, [], new byte[16], 1_700_000_000).Signal, "sybil signal");
 
 // Layer 3

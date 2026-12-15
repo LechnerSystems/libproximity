@@ -19,7 +19,7 @@ The code has had no external audit. Do not use layer 3 in production before one.
 | You want to | Layer | Runs on | Your app stores |
 | --- | --- | --- | --- |
 | Show people nearby with a coarse distance | 1 | Server | One cell reference per account, for example `33UXP04` |
-| Stop spoofed positions, query series and fake accounts from narrowing down a position | 2, with 1 | Server | One limit state per account, one Sybil state per target and device or network |
+| Stop spoofed positions, query series and fake accounts from narrowing down a position | 2, with 1 | Server | One limit state and one `StickyCell` per account, one Sybil state per target and device or network |
 | Let two people learn whether they are close, without the server learning where they are | 3 | Both devices and the server | On each device its secret keys and the chain keys of each pair. On the server one state per pair and direction |
 
 Grid and bands limit what one query reveals. The limits restrict how many queries an attacker can combine,
@@ -186,7 +186,8 @@ There is no prebuilt C package. Build the library from a release tag with
 ## Usage
 
 Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
-arrays in the message format of the whitepaper (version 1, chain keys version 2), cells as MGRS references. The examples below snap two positions to 10 km
+arrays in the message format of the whitepaper (version 1, chain keys version 2), cells as MGRS references.
+Layer 2 takes a new position only as the stored `StickyCell` of `snap_sticky`, never as a bare reference. The examples below snap two positions to 10 km
 cells and compute the distance band between them. The distance counts between the centres of the two cells,
 so these two neighbouring cells lie in band 1 (up to 25 km).
 
