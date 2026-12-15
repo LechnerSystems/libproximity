@@ -1,6 +1,6 @@
 # libproximity Individual Contributor License Agreement
 
-Version 1.0
+Version 1.1 - 15.12.2026
 
 Thank you for your interest in contributing to libproximity ("We" or "Us"). "We" and "Us" mean Julian
 Lechner.
