@@ -2,10 +2,13 @@
 
 [![Continuous Integration](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml/badge.svg)](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml)
 
-libproximity lets an app show how near two people are without giving away where they are. It snaps
-positions to a fixed grid, answers with distance bands, limits what one account can probe, and offers a
-private proximity test in which the server learns no position. [WHITEPAPER.md](WHITEPAPER.md) describes the
-design and the standards behind it.
+libproximity reduces what a location feature gives away. Layers 1 and 2 run on the server with positions in
+the clear and reveal a fixed cell (10 km or 1 km) to anyone who may query. Layer 3 tells two paired people
+whether they are within a set distance. The server does not learn their positions, provided that both have
+verified each other's key, the operator controls no account they are paired with, and the app does not react
+to a match in a way the server can see. A paired person can always find the other's cell; the library limits
+how fine that cell is and how fast it can be found. [WHITEPAPER.md](WHITEPAPER.md) describes the design and
+the standards behind it.
 
 The library only computes. It has no network or database access, so the app calls it on the server or the
 device and stores all data itself.

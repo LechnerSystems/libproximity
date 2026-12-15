@@ -4,6 +4,20 @@
 
 libproximity is an open-source library in Rust that protects location and proximity features against tracking. It combines a fixed grid with coarse distance bands, limits against spoofed positions, and a private proximity test in which the server sees no coordinates. The grid, the bands and the limits compute on the server with positions in the clear. Only the proximity test hides the location from the server. The key exchange for that test combines ML-KEM-1024 (FIPS 203) with ECDH on the curve P-384, following NIST SP 800-227. The keys are signed with ML-DSA-87 (FIPS 204) and ECDSA P-384 (FIPS 186-5). An attack test suite checks any location API against known attacks.
 
+## Guarantees at a glance
+
+Each statement in this paper that holds only under a condition points back to this table. The sections named in the last column explain the details.
+
+| Attacker | Protected | Protected only if | Not protected |
+| --- | --- | --- | --- |
+| Other users, through layers 1 and 2 | The position within the cell. Spoofed positions and query series gain little within the limits | The application uses `snap_sticky` with every position and sets the limits | The cell the application reveals, and every change of it. Over weeks this shows home and work (Limitations) |
+| Several fake accounts | The same as above for each account | The application acts on the Sybil signal | Accounts that spread their queries get more answers. The signal blocks nothing |
+| Paired peer, through layer 3 | The position finer than the intersection of three hexagons, one sixth of a hexagon | `min_interval_s` sets how fast it learns | That intersection, within hours to a day (Query budget) |
+| Server operator, honest but curious | The positions in the equality test | Both sides checked each other's identity key, both use a native app, the operator controls no account paired with the user, and the application does not react to a match in a way the server sees | Which pairs test and when, when a device is online, the positions of layers 1 and 2, and every web client (Limitations) |
+| Server operator that changes messages | Nothing in the equality test | Not applicable | It can shift A's value and test whether B is at another position. The protocol does not detect this (Limitations) |
+| Server and peer together | Nothing in the equality test | Not applicable | Everything the peer learns, combined with everything the server sees |
+| Active attacker in the network, also with a quantum computer | The keys of the exchange | Each side checked whom the identity key belongs to | A key that was swapped before anyone checked it |
+
 ## Problem
 
 Every app that shows a distance to other people is a measuring device for their position. Someone who spoofs their own GPS position and queries the distance from three points can locate a person by trilateration. Researchers at KU Leuven obtained a nearly exact location this way for 6 of the 15 dating apps they studied (USENIX Security 2024).
