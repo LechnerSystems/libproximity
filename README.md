@@ -1,7 +1,6 @@
 # libproximity
 
 [![Continuous Integration](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml/badge.svg)](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LechnerSystems/libproximity/badge)](https://scorecard.dev/viewer/?uri=github.com/LechnerSystems/libproximity)
 
 libproximity lets an app show how near two people are without giving away where they are. It snaps
 positions to a fixed grid, answers with distance bands, limits what one account can probe, and offers a
