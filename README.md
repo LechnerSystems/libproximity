@@ -46,6 +46,8 @@ gets stored:
 - [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, a key exchange with mutually scanned
   QR codes, registration and the private proximity test of layer 3. Run it with
   `cargo run --example pairing --features pairing -p libproximity`.
+- [examples/reference-server](examples/reference-server): a server for layer 3 on SQLite, with the conditional
+  writes, role checks and restore handling the whitepaper requires. Copy it with the same care as the library.
 
 The whitepaper sections "Binding to accounts", "Server state" and "Query budget" list what the server must
 check around layer 3.
@@ -360,6 +362,7 @@ manager checks it: compare the installed package file with `SHA384SUMS` by hand.
 | `bindings/swift` | Template of the Swift package manifest |
 | `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
 | `fuzz` | Fuzz target for every parser of outside data |
+| `examples/reference-server` | Server for layer 3 on SQLite, with the schema for PostgreSQL (not tested) |
 | `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
 | `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
 | `test-vectors` | Inputs and expected bytes of every layer 3 format, checked by `crates/libproximity/tests/vectors.rs` |

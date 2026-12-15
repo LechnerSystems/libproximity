@@ -1,0 +1,608 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use libproximity::LatLng;
+use libproximity::pairing::PairKey;
+use libproximity::pairing::ake::{self, Purpose};
+use libproximity::pairing::identity::{self, Peer};
+use libproximity::pairing::kem;
+use libproximity::pairing::pet::client::{Client, Outgoing};
+use libproximity::pairing::pet::{PetConfig, ServerBatch};
+use std::path::PathBuf;
+use std::sync::Barrier;
+
+/// A clock in the middle of a UTC day, so the slots of a test stay on one day.
+const AT: u64 = 1_700_000_000;
+const DAY: u32 = 19_675;
+const SCHEDULE: u32 = 300;
+const CONFIG: Config = Config {
+    grace_s: 600,
+    max_age_s: 2 * SCHEDULE,
+};
+const PET: PetConfig = PetConfig {
+    side_m: 4000,
+    radius_m: 1000,
+    margin_m: 500,
+    // One sticky slot per schedule slot, so a move shows in the next answer.
+    slot_s: SCHEDULE,
+    canaries: 2,
+    not_after_unix_s: AT + 86_400,
+    min_interval_s: 60,
+};
+const CLAIMED: PairId = [3; 16];
+const VIENNA: LatLng = LatLng {
+    lat: 48.2082,
+    lng: 16.3738,
+};
+const GRAZ: LatLng = LatLng {
+    lat: 47.0707,
+    lng: 15.4395,
+};
+/// Accounts of x (started the exchange), y and an outsider z.
+const X: i64 = 1;
+const Y: i64 = 2;
+const Z: i64 = 3;
+
+/// A database file of one test, removed at the end.
+struct Db(PathBuf);
+
+impl Db {
+    fn new(name: &str) -> Db {
+        let path = std::env::temp_dir().join(format!(
+            "libproximity-reference-{}-{name}.db",
+            std::process::id()
+        ));
+        let db = Db(path);
+        db.remove();
+        db
+    }
+
+    fn open(&self) -> Server {
+        Server::open(&self.0, CONFIG).unwrap()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        std::fs::read(&self.0).unwrap()
+    }
+
+    fn remove(&self) {
+        for suffix in ["", "-journal"] {
+            let mut path = self.0.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn revision(&self, direction: u8) -> i64 {
+        Connection::open(&self.0)
+            .unwrap()
+            .query_row(
+                "SELECT revision FROM pet_states WHERE direction = ?1",
+                [direction],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// The server key device `seed` shares with the server. Both sides start the ratchet on the same day.
+fn key(seed: u8) -> ServerKey {
+    ServerKey::new(PairKey::from_bytes([seed; 32]), DAY)
+}
+
+/// The key seed of each account.
+fn seed(account: i64) -> u8 {
+    [0x44, 0x22, 0x33][usize::try_from(account - 1).unwrap()]
+}
+
+/// Two devices of a bound pair and the message x sent to bind it.
+struct Pair {
+    x: Client,
+    y: Client,
+    ids: [IdentityKey; 3],
+    first: Vec<u8>,
+}
+
+/// Adds the accounts x, y and z and binds a pair of x and y: with a key exchange and `PairRegistration`s, or
+/// with a key from an existing channel and `PairClaim`s.
+fn pair(server: &mut Server, registration: bool) -> Pair {
+    let parties: Vec<_> = (0..3)
+        .map(|_| {
+            let (id, secret) = identity::generate().unwrap();
+            let (kem_public, kem_secret) = kem::keypair().unwrap();
+            let signed = identity::sign_bundle(&secret, &kem_public, AT, AT + 30 * 86_400).unwrap();
+            (id, signed, kem_secret)
+        })
+        .collect();
+    for (account, (id, _, _)) in (X..=Z).zip(&parties) {
+        server
+            .add_account(account, id.as_bytes(), &key(seed(account)))
+            .unwrap();
+    }
+    let ids = [0, 1, 2].map(|i| parties[i].0.clone());
+    let ((x_id, x_signed, x_kem), (y_id, y_signed, y_kem)) = (&parties[0], &parties[1]);
+    let (pair_id, x_pair, y_pair, messages) = if registration {
+        let (x_peer, y_peer) = (
+            Peer::verified_by_qr(y_id.clone(), &y_id.fingerprint()).unwrap(),
+            Peer::verified_by_qr(x_id.clone(), &x_id.fingerprint()).unwrap(),
+        );
+        let (x_state, init) =
+            ake::start(Purpose::Peer, x_kem, x_signed, x_id, &x_peer, y_signed, AT).unwrap();
+        let (y_state, resp) = ake::respond(
+            Purpose::Peer,
+            y_kem,
+            y_signed,
+            y_id,
+            &y_peer,
+            x_signed,
+            &init,
+            AT,
+        )
+        .unwrap();
+        let (x_pair, pair_id, confirm) = ake::finish(x_state, &resp).unwrap();
+        let (y_pair, _) = ake::confirm(y_state, &confirm).unwrap();
+        let messages = [X, Y].map(|a| {
+            pet::registration(&key(seed(a)), x_id, y_id, &init, &resp)
+                .as_bytes()
+                .to_vec()
+        });
+        (pair_id, x_pair, y_pair, messages)
+    } else {
+        let messages = [X, Y].map(|a| {
+            pet::claim(&key(seed(a)), x_id, y_id, &CLAIMED)
+                .as_bytes()
+                .to_vec()
+        });
+        let k = || PairKey::from_bytes([0x11; 32]);
+        (CLAIMED, k(), k(), messages)
+    };
+    let handle = |server: &mut Server, account, message: &[u8]| {
+        if registration {
+            server.register(account, message, AT)
+        } else {
+            server.claim(account, message, AT)
+        }
+    };
+    assert_eq!(handle(server, X, &messages[0]).unwrap(), None);
+    // The same identity again binds nothing.
+    assert_eq!(handle(server, X, &messages[0]).unwrap(), None);
+    assert_eq!(handle(server, Y, &messages[1]).unwrap(), Some(pair_id));
+    let client = |k: PairKey, started, account| {
+        let chains = pet::chains(k, pair_id, &PET, AT).unwrap();
+        Client::new(chains, started, key(seed(account)), SCHEDULE).unwrap()
+    };
+    Pair {
+        x: client(x_pair, true, X),
+        y: client(y_pair, false, Y),
+        ids,
+        first: messages[0].clone(),
+    }
+}
+
+/// Time of slot `i` of a test, a little after the slot starts.
+fn slot_time(i: u64) -> u64 {
+    (AT / u64::from(SCHEDULE) + 1 + i) * u64::from(SCHEDULE) + 7
+}
+
+/// One slot: both devices upload, then each asks about the peer's batch of the slot before. Returns what x
+/// and y learned; the first slot has no batch of the peer to ask about.
+fn slot(
+    server: &mut Server,
+    pair: &mut Pair,
+    i: u64,
+    x_at: Option<LatLng>,
+    y_at: Option<LatLng>,
+) -> [Option<bool>; 2] {
+    let now = slot_time(i);
+    let out = [
+        pair.x.tick(x_at, now).unwrap(),
+        pair.y.tick(y_at, now).unwrap(),
+    ];
+    for (account, o) in [X, Y].iter().zip(&out) {
+        server
+            .store_responder(*account, o.responder.as_bytes(), now)
+            .unwrap();
+    }
+    let mut learned = [None, None];
+    for ((account, o), (client, result)) in [X, Y]
+        .iter()
+        .zip(&out)
+        .zip([&mut pair.x, &mut pair.y].into_iter().zip(&mut learned))
+    {
+        match server.answer_initiator(*account, o.initiator.as_bytes(), now + 1) {
+            Ok(answer) => {
+                let answer = ServerBatch::from_bytes(&answer).unwrap();
+                client
+                    .process(&answer, |close| *result = Some(close))
+                    .unwrap();
+            }
+            Err(ServerError::Proximity(Error::StaleCounter)) if i == 0 => {}
+            Err(e) => panic!("slot {i}: {e}"),
+        }
+    }
+    learned
+}
+
+/// The messages of the next slot, not sent.
+fn next(pair: &mut Pair, i: u64) -> [Outgoing; 2] {
+    let now = slot_time(i);
+    [
+        pair.x.tick(Some(VIENNA), now).unwrap(),
+        pair.y.tick(Some(VIENNA), now).unwrap(),
+    ]
+}
+
+#[test]
+fn two_clients_learn_match_and_no_match() {
+    let db = Db::new("end-to-end");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, true);
+    // x stays in Vienna, y moves. Each answer compares the asker's position now with the peer's cell of the
+    // slot before.
+    let y_at = [Some(VIENNA), Some(GRAZ), Some(VIENNA), None];
+    let learned: Vec<_> = (0..4)
+        .map(|i| slot(&mut server, &mut pair, i, Some(VIENNA), y_at[i as usize]))
+        .collect();
+    assert_eq!(
+        learned,
+        [
+            [None, None],
+            [Some(true), Some(false)],
+            [Some(false), Some(true)],
+            [Some(true), Some(false)],
+        ]
+    );
+}
+
+#[test]
+fn a_claimed_pair_runs_too() {
+    let db = Db::new("claim");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, false);
+    slot(&mut server, &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    let learned = slot(&mut server, &mut pair, 1, Some(VIENNA), Some(GRAZ));
+    assert_eq!(learned, [Some(true), Some(false)]);
+}
+
+#[test]
+fn parallel_requests_give_one_answer() {
+    let db = Db::new("parallel");
+    let mut pair = pair(&mut db.open(), false);
+    slot(&mut db.open(), &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    let out = next(&mut pair, 1);
+    let mut server = db.open();
+    for (account, o) in [X, Y].iter().zip(&out) {
+        server
+            .store_responder(*account, o.responder.as_bytes(), slot_time(1))
+            .unwrap();
+    }
+    drop(server);
+    // x asks in direction 1.
+    let before = db.revision(1);
+    let question = out[0].initiator.as_bytes();
+    let threads = 8;
+    let barrier = Barrier::new(threads);
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut server = db.open();
+                    barrier.wait();
+                    server.answer_initiator(X, question, slot_time(1) + 1)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let answers: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert_eq!(answers.len(), 1);
+    for r in &results {
+        assert!(
+            matches!(
+                r,
+                Ok(_) | Err(ServerError::Retry | ServerError::Proximity(Error::StaleCounter))
+            ),
+            "{r:?}"
+        );
+    }
+    assert_eq!(db.revision(1), before + 1);
+    let answer = ServerBatch::from_bytes(answers[0]).unwrap();
+    let mut close = None;
+    pair.x.process(&answer, |c| close = Some(c)).unwrap();
+    assert_eq!(close, Some(true));
+}
+
+#[test]
+fn a_lost_race_gives_no_answer() {
+    let db = Db::new("race");
+    let mut pair = pair(&mut db.open(), false);
+    slot(&mut db.open(), &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    let out = next(&mut pair, 1);
+    let now = slot_time(1);
+    let (mut first, mut second) = (db.open(), db.open());
+    // Both requests start from the same revision; only the first write counts.
+    let a = first
+        .prepare_store(Y, out[1].responder.as_bytes(), now)
+        .unwrap();
+    let b = second
+        .prepare_store(Y, out[1].responder.as_bytes(), now)
+        .unwrap();
+    first.commit(a).unwrap();
+    assert!(matches!(second.commit(b), Err(ServerError::Retry)));
+    let question = out[0].initiator.as_bytes();
+    let (answer, a) = first.prepare_answer(X, question, now + 1).unwrap();
+    let (_, b) = second.prepare_answer(X, question, now + 1).unwrap();
+    second.commit(b).unwrap();
+    // The answer of the request that lost is never sent.
+    assert!(matches!(first.commit(a), Err(ServerError::Retry)));
+    let mut close = None;
+    pair.x
+        .process(&ServerBatch::from_bytes(&answer).unwrap(), |c| {
+            close = Some(c)
+        })
+        .unwrap();
+    assert_eq!(close, Some(true));
+}
+
+#[test]
+fn a_restore_retires_the_pairs_bound_before() {
+    let db = Db::new("restore");
+    let backup = Db::new("restore-backup");
+    let mut pair = pair(&mut db.open(), false);
+    slot(&mut db.open(), &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    // Backup while no connection is open.
+    std::fs::copy(&db.0, &backup.0).unwrap();
+    // y's batch of slot 0 is answered after the backup.
+    slot(&mut db.open(), &mut pair, 1, Some(VIENNA), Some(VIENNA));
+    std::fs::copy(&backup.0, &db.0).unwrap();
+    let mut server = db.open();
+    // The restored state still holds y's batch of slot 0: x could get a second answer for it.
+    assert_eq!(server.raise_epoch().unwrap(), 2);
+    let before = db.bytes();
+    let out = next(&mut pair, 2);
+    let now = slot_time(2);
+    assert!(matches!(
+        server.store_responder(X, out[0].responder.as_bytes(), now),
+        Err(ServerError::Retired)
+    ));
+    assert!(matches!(
+        server.answer_initiator(X, out[0].initiator.as_bytes(), now),
+        Err(ServerError::Retired)
+    ));
+    // The pair_id is never bound again, neither by the old messages nor by new ones.
+    let claim = |a: i64| pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], &CLAIMED);
+    assert!(matches!(
+        server.claim(X, &pair.first, now),
+        Err(ServerError::Proximity(Error::AuthFailed))
+    ));
+    assert!(matches!(
+        server.claim(Y, claim(Y).as_bytes(), now),
+        Err(ServerError::Proximity(Error::AuthFailed))
+    ));
+    assert_eq!(db.bytes(), before);
+    // A new pair of the same accounts binds under the new epoch.
+    let fresh = |a: i64| pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], &[8; 16]);
+    assert_eq!(server.claim(X, fresh(X).as_bytes(), now).unwrap(), None);
+    assert_eq!(
+        server.claim(Y, fresh(Y).as_bytes(), now).unwrap(),
+        Some([8; 16])
+    );
+}
+
+#[test]
+fn the_server_keys_follow_the_clock_across_midnight() {
+    let db = Db::new("midnight");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, false);
+    let midnight = (u64::from(DAY) + 1) * 86_400;
+    let first_after = (0..).find(|&i| slot_time(i) > midnight).unwrap();
+    for i in 0..first_after {
+        slot(&mut server, &mut pair, i, Some(VIENNA), Some(VIENNA));
+    }
+    let now = slot_time(first_after);
+    let out = next(&mut pair, first_after);
+    // y's pending batch was made with the key of yesterday. Without grace that key is gone at midnight.
+    let mut strict = Server::open(
+        &db.0,
+        Config {
+            grace_s: 0,
+            ..CONFIG
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        strict.answer_initiator(X, out[0].initiator.as_bytes(), now + 1),
+        Err(ServerError::Proximity(Error::Expired))
+    ));
+    drop(strict);
+    for (account, o) in [X, Y].iter().zip(&out) {
+        server
+            .store_responder(*account, o.responder.as_bytes(), now)
+            .unwrap();
+    }
+    for ((account, o), client) in [X, Y].iter().zip(&out).zip([&mut pair.x, &mut pair.y]) {
+        let answer = server
+            .answer_initiator(*account, o.initiator.as_bytes(), now + 1)
+            .unwrap();
+        let mut close = None;
+        client
+            .process(&ServerBatch::from_bytes(&answer).unwrap(), |c| {
+                close = Some(c)
+            })
+            .unwrap();
+        assert_eq!(close, Some(true));
+    }
+    // The advanced keys were stored, so the key of the day before left the database.
+    let days: Vec<u32> = Connection::open(&db.0)
+        .unwrap()
+        .prepare("SELECT key_day FROM accounts WHERE account_id IN (1, 2)")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(days, [DAY + 1, DAY + 1]);
+}
+
+#[test]
+fn settings_out_of_range_are_refused() {
+    let db = Db::new("config");
+    for config in [
+        Config {
+            grace_s: MAX_GRACE_S + 1,
+            ..CONFIG
+        },
+        Config {
+            max_age_s: 0,
+            ..CONFIG
+        },
+    ] {
+        assert!(matches!(
+            Server::open(&db.0, config),
+            Err(ServerError::InvalidConfig)
+        ));
+    }
+}
+
+#[test]
+fn only_the_bound_roles_are_accepted() {
+    let db = Db::new("roles");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, false);
+    let out = next(&mut pair, 0);
+    let now = slot_time(0);
+    let before = db.bytes();
+    // x responds in direction 0 and asks in direction 1; y the other way round; z holds no role.
+    for account in [Y, Z] {
+        assert!(matches!(
+            server.store_responder(account, out[0].responder.as_bytes(), now),
+            Err(ServerError::Forbidden)
+        ));
+        assert!(matches!(
+            server.answer_initiator(account, out[0].initiator.as_bytes(), now),
+            Err(ServerError::Forbidden)
+        ));
+    }
+    assert!(matches!(
+        server.store_responder(X, out[1].responder.as_bytes(), now),
+        Err(ServerError::Forbidden)
+    ));
+    assert!(matches!(
+        server.store_responder(99, out[0].responder.as_bytes(), now),
+        Err(ServerError::UnknownAccount)
+    ));
+    // z is not named in the claim of another pair of x and y.
+    let other = pet::claim(&key(seed(Z)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    assert!(matches!(
+        server.claim(Z, other.as_bytes(), now),
+        Err(ServerError::Proximity(Error::AuthFailed))
+    ));
+    assert_eq!(db.bytes(), before);
+    server
+        .store_responder(X, out[0].responder.as_bytes(), now)
+        .unwrap();
+}
+
+#[test]
+fn a_wrong_tag_changes_nothing() {
+    let db = Db::new("auth");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, false);
+    slot(&mut server, &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    let out = next(&mut pair, 1);
+    let now = slot_time(1);
+    let flip = |bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        *bytes.last_mut().unwrap() ^= 1;
+        bytes
+    };
+    let before = db.bytes();
+    let refused = |r: Result<(), ServerError>| {
+        assert!(
+            matches!(r, Err(ServerError::Proximity(Error::AuthFailed))),
+            "{r:?}"
+        )
+    };
+    refused(server.store_responder(Y, &flip(out[1].responder.as_bytes()), now));
+    refused(
+        server
+            .answer_initiator(X, &flip(out[0].initiator.as_bytes()), now)
+            .map(drop),
+    );
+    let other = pet::claim(&key(seed(X)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    refused(server.claim(X, &flip(other.as_bytes()), now).map(drop));
+    // A message tagged with another account's key.
+    let foreign = pet::claim(&key(seed(Y)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    refused(server.claim(X, foreign.as_bytes(), now).map(drop));
+    assert_eq!(db.bytes(), before);
+}
+
+/// xorshift64, enough to vary the inputs of a test.
+fn random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn every_handler_survives_bad_input() {
+    let db = Db::new("robust");
+    let mut server = db.open();
+    let mut pair = pair(&mut server, true);
+    slot(&mut server, &mut pair, 0, Some(VIENNA), Some(VIENNA));
+    let out = next(&mut pair, 1);
+    let claim = pet::claim(&key(seed(X)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    let valid: Vec<Vec<u8>> = vec![
+        out[0].responder.as_bytes().to_vec(),
+        out[0].initiator.as_bytes().to_vec(),
+        out[1].responder.as_bytes().to_vec(),
+        out[1].initiator.as_bytes().to_vec(),
+        claim.as_bytes().to_vec(),
+        pair.first.clone(),
+        pair.ids[2].as_bytes().to_vec(),
+    ];
+    let mut rng = 0x9E37_79B9_7F4A_7C15;
+    let mut inputs: Vec<Vec<u8>> = Vec::new();
+    for bytes in &valid {
+        let len = bytes.len();
+        // Truncated at a sample of lengths, never complete.
+        for cut in (0..len).step_by(len / 64 + 1) {
+            inputs.push(bytes[..cut].to_vec());
+        }
+        // One bit flipped at a sample of positions, and one byte appended.
+        for _ in 0..64 {
+            let mut flipped = bytes.clone();
+            flipped[random(&mut rng) as usize % len] ^= 1 << (random(&mut rng) % 8);
+            inputs.push(flipped);
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        inputs.push(longer);
+    }
+    for _ in 0..256 {
+        let len = random(&mut rng) as usize % 300;
+        inputs.push((0..len).map(|_| random(&mut rng) as u8).collect());
+    }
+    let before = db.bytes();
+    let now = slot_time(1);
+    for (i, input) in inputs.iter().enumerate() {
+        let account = [X, Y, Z][i % 3];
+        assert!(server.register(account, input, now).is_err());
+        assert!(server.claim(account, input, now).is_err());
+        assert!(server.store_responder(account, input, now).is_err());
+        assert!(server.answer_initiator(account, input, now).is_err());
+        // An existing id, so a flip that still parses as an identity key cannot add an account either.
+        assert!(server.add_account(account, input, &key(1)).is_err());
+    }
+    assert_eq!(db.bytes(), before);
+}
