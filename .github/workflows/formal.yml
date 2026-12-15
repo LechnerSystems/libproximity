@@ -1,0 +1,65 @@
+# Checks the Tamarin model of the key exchange (formal/ake.spthy) when the exchange or the model changes.
+# The model is symbolic: a green run says nothing about the Rust code (see the header of the model).
+name: Formal model
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/libproximity/src/pairing/ake.rs
+      - formal/**
+      - .github/workflows/formal.yml
+  pull_request:
+    paths:
+      - crates/libproximity/src/pairing/ake.rs
+      - formal/**
+      - .github/workflows/formal.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TAMARIN_VERSION: 1.12.0
+  # SHA-256 of tamarin-prover-1.12.0-linux64-ubuntu.tar.gz, from the digest GitHub lists for the release asset.
+  TAMARIN_SHA256: 201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tamarin:
+    name: Tamarin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Tamarin and Maude
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends maude graphviz
+          archive="tamarin-prover-$TAMARIN_VERSION-linux64-ubuntu.tar.gz"
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/tamarin-prover/tamarin-prover/releases/download/$TAMARIN_VERSION/$archive"
+          echo "$TAMARIN_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/tamarin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/tamarin"
+          bin=$(dirname "$(find "$RUNNER_TEMP/tamarin" -type f -name tamarin-prover | head -n 1)")
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Prove every lemma
+        run: |
+          tamarin-prover --version
+          tamarin-prover --prove formal/ake.spthy | tee "$RUNNER_TEMP/proof.txt"
+          # Tamarin exits with 0 even when a lemma is falsified, so the summary decides.
+          if grep -E "(falsified|analysis incomplete)" "$RUNNER_TEMP/proof.txt"; then
+            echo "::error::A lemma of formal/ake.spthy does not hold or was not proved."
+            exit 1
+          fi
+          grep -q "verified" "$RUNNER_TEMP/proof.txt"
