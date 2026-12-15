@@ -6,9 +6,10 @@ Thank you for your interest in contributing to libproximity ("We" or "Us"). "We"
 Lechner.
 
 This contributor agreement ("Agreement") documents the rights granted by contributors to Us. To make this
-document effective, accept it with your GitHub account through CLA Assistant, which asks you to do so on
-your first pull request. This is a legally binding document, so please read it carefully before agreeing to
-it.
+document effective, accept it by adding a row with your GitHub login, your name, the version of this
+Agreement and the date to CLA-SIGNATURES.md, in a commit of your own in your first pull request.
+CONTRIBUTING.md describes the step. This is a legally binding document, so please read it carefully before
+agreeing to it.
 
 ## 1. Definitions
 
@@ -140,4 +141,5 @@ Harmony (https://www.harmonyagreements.org), licensed under the Creative Commons
 License (https://creativecommons.org/licenses/by/3.0/). Changes to the template: the placeholders are filled
 in for libproximity, Outbound License Option Five is chosen, the sentences on Media and on more than one
 project are left out, an employee confirms the written approval of the employer in Section 3(c), the
-clause on governing law is left out, and acceptance through CLA Assistant replaces the signature block.
+clause on governing law is left out, and a row in CLA-SIGNATURES.md, added by the contributor in a commit of
+their own, replaces the signature block.

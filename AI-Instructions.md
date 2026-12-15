@@ -11,7 +11,7 @@ It adds the rules that agents tend to miss. It does not repeat the project docum
 | [RELEASING.md](RELEASING.md) | How the maintainer starts a release, marks breaking changes and sets up the release signature |
 | [WHITEPAPER.md](WHITEPAPER.md) | The design. The code follows it, not the other way round |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Issue first, checks before a pull request, commit format, license notice for new files |
-| [CLA.md](CLA.md) | The contributor license agreement every author accepts before a merge |
+| [CLA.md](CLA.md) | The contributor license agreement every author accepts before a merge, with a row in [CLA-SIGNATURES.md](CLA-SIGNATURES.md) |
 | [SECURITY.md](SECURITY.md) | How vulnerabilities are reported and what is in scope |
 | [LICENSE](LICENSE) | Mozilla Public License 2.0 |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Contributor Covenant 2.1 for issues, discussions and reviews |
@@ -136,6 +136,9 @@ license and notices. Do not reproduce code or text of others from memory.
   hand on `main`. `fuzz.yml` fuzzes for an hour every week. `scorecard.yml` rates the supply chain with
   OpenSSF Scorecard; the Scorecard API rejects its results if that workflow gets top-level `env` or
   `defaults`, or a step outside its list of approved actions.
+- `cla.yml` runs `.github/check-cla.sh` on `pull_request_target`: every commit author needs a row in
+  `CLA-SIGNATURES.md`. It runs the script of the base branch and must never check out or run code of the pull
+  request. Never add a row for someone else.
 - `.github/CODEOWNERS` names the maintainer as reviewer of every change.
 - Pin every action to a full commit SHA with the version as a comment. Pin installed tools with
   `--locked --version`.
