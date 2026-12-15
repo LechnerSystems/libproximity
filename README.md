@@ -1,5 +1,8 @@
 # libproximity
 
+[![Continuous Integration](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml/badge.svg)](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/LechnerSystems/libproximity/badge)](https://scorecard.dev/viewer/?uri=github.com/LechnerSystems/libproximity)
+
 libproximity lets an app show how near two people are without giving away where they are. It snaps
 positions to a fixed grid, answers with distance bands, limits what one account can probe, and offers a
 private proximity test in which the server learns no position. [WHITEPAPER.md](WHITEPAPER.md) describes the
@@ -12,7 +15,17 @@ The API documentation of the latest release is at https://lechnersystems.github.
 
 The code has had no external audit. Do not use layer 3 in production before one.
 
-## Layers
+## Which layers you need
+
+| You want to | Layer | Runs on | Your app stores |
+| --- | --- | --- | --- |
+| Show people nearby with a coarse distance | 1 | Server | One cell reference per account, for example `33UXP04` |
+| Stop spoofed positions, query series and fake accounts from narrowing down a position | 2, with 1 | Server | One limit state per account, one Sybil state per target and device or network |
+| Let two people learn whether they are close, without the server learning where they are | 3 | Both devices and the server | On each device its secret keys and the chain keys of each pair. On the server one state per pair and direction |
+
+Grid and bands limit what one query reveals. The limits restrict how many queries an attacker can combine,
+for example by moving the own position step by step around a target. Layer 3 uses hexagonal grids of its own
+and does not need layer 1.
 
 | Layer | Module | What it does |
 | --- | --- | --- |
@@ -23,12 +36,142 @@ The code has had no external audit. Do not use layer 3 in production before one.
 
 Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 
-## Rust
+Two programs show the layers the way an application uses them, with comments on what runs where and what
+gets stored:
+
+- [examples/nearby.rs](crates/libproximity/examples/nearby.rs): position updates and a "who is nearby" query
+  with layers 1 and 2. Run it with `cargo run --example nearby -p libproximity`.
+- [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, key exchange and the private
+  proximity test of layer 3. Run it with `cargo run --example pairing --features pairing -p libproximity`.
+
+The whitepaper sections "Binding to accounts", "Server state" and "Query budget" list what the server must
+check around layer 3.
+
+## Installation
+
+Each release is built from one commit, and all its packages carry the same version. Replace `<version>`
+below with the version of a [release](https://github.com/LechnerSystems/libproximity/releases), for example
+`0.1.263450827`.
+
+The NuGet, Maven and npm packages lie in GitHub Packages, which asks for a token on every install, also for
+public packages. Create a personal access token (classic) with the scope `read:packages` and put it in the
+environment variable `GITHUB_TOKEN`. Do not write the token into a file of your project.
+
+| Platform | Package | Requires |
+| --- | --- | --- |
+| Rust | `libproximity` | Rust 1.90 or newer |
+| .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android, iOS and Mac Catalyst |
+| Android | Maven `at.lechner-systems:libproximity` | Android 7.0 (API 24) or newer |
+| iOS, Mac Catalyst, macOS | Swift package `LibProximity` | iOS 13, Mac Catalyst 14, macOS 11 |
+| Node.js | npm `@lechnersystems/libproximity` | Node.js 20 or newer. Runs on Linux x64 and arm64 with glibc 2.17 or newer, macOS and Windows x64 |
+| Browser | npm `@lechnersystems/libproximity-wasm` | A browser with WebAssembly |
+| C | `libproximity.h` | Built from source |
+
+### Rust
+
+The crate is not on crates.io. Depend on the release tag:
 
 ```toml
 [dependencies]
-libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v<version>" } # replace with the tag of a release
+libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v<version>" }
+# with layer 3, add: features = ["pairing"]
 ```
+
+The `.crate` file of each release is also attached to the GitHub release.
+
+### .NET
+
+Put a `nuget.config` next to the solution. NuGet reads `%GITHUB_TOKEN%` from the environment on
+every platform:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="lechnersystems" value="https://nuget.pkg.github.com/LechnerSystems/index.json" />
+  </packageSources>
+  <packageSourceCredentials>
+    <lechnersystems>
+      <add key="Username" value="YOUR_GITHUB_USER_NAME" />
+      <add key="ClearTextPassword" value="%GITHUB_TOKEN%" />
+    </lechnersystems>
+  </packageSourceCredentials>
+</configuration>
+```
+
+```sh
+dotnet add package LibProximity --version <version>
+```
+
+### Android
+
+In `settings.gradle.kts`:
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://maven.pkg.github.com/lechnersystems/libproximity")
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                password = System.getenv("GITHUB_TOKEN")
+            }
+        }
+    }
+}
+```
+
+Set `GITHUB_ACTOR` to your GitHub user name. In the `build.gradle.kts` of the app module:
+
+```kotlin
+dependencies {
+    implementation("at.lechner-systems:libproximity:<version>")
+}
+```
+
+### Swift
+
+The package lies in the commit of the release tag, together with its `.xcframework`. In Xcode,
+add the package `https://github.com/LechnerSystems/libproximity`, or in `Package.swift`:
+
+```swift
+.package(url: "https://github.com/LechnerSystems/libproximity", .upToNextMinor(from: "<version>"))
+```
+
+### Node.js and browser
+
+Put an `.npmrc` next to `package.json`. npm reads `${GITHUB_TOKEN}` from the
+environment:
+
+```ini
+@lechnersystems:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+```sh
+npm install @lechnersystems/libproximity@<version>        # Node.js
+npm install @lechnersystems/libproximity-wasm@<version>   # browser
+```
+
+### C
+
+There is no prebuilt C package. Build the library from a release tag with
+`cargo build --release -p libproximity-ffi`. It contains all three layers. Link against `libproximity.so`,
+`libproximity.dylib`, `proximity.dll` or the static `libproximity.a` in `target/release`, and include
+[libproximity.h](crates/libproximity-ffi/include/libproximity.h).
+
+## Usage
+
+Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
+arrays in the message format v1, cells as MGRS references. The examples below snap two positions to 10 km
+cells and compute the distance band between them. The distance counts between the centres of the two cells,
+so these two neighbouring cells lie in band 1 (up to 25 km).
+
+Errors carry a code of the error model (WHITEPAPER.md, "Error model"), the same number in every language.
+
+### Rust
 
 ```rust
 use libproximity::{Bands, Grid, LatLng};
@@ -38,42 +181,12 @@ let a = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
 let b = grid.snap(LatLng { lat: 48.1920, lng: 16.3150 })?;
 
 let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
-let band = bands.between(&a, &b)?;
+let band = bands.between(&a, &b)?; // band.index == 1
 ```
 
-The app stores only `a.reference()`, for example `33UXP04`.
+The app stores only `a.reference()`, here `33UXP04`. Errors are `libproximity::Error`.
 
-To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
-call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
-sample application that passes and a leaky one that fails. Run the suite only against your own systems or
-with the operator's permission.
-
-## Packages
-
-Each release is built from one commit. NuGet, Maven and npm packages go to GitHub Packages, which asks for
-a GitHub token on every install, also for public packages. The crate file is attached to the GitHub
-release. The Swift package lies in the commit of the release tag with its `.xcframework`, so it also
-resolves from a private repository.
-
-| Platform | Package | Source |
-| --- | --- | --- |
-| Rust | `libproximity` | Git dependency on the release tag, or the `.crate` file of the release |
-| .NET and MAUI | NuGet `LibProximity` | `https://nuget.pkg.github.com/LechnerSystems/index.json` |
-| Android | Maven `at.lechner-systems:libproximity` | `https://maven.pkg.github.com/lechnersystems/libproximity` |
-| iOS, Mac Catalyst and macOS | Swift package `LibProximity` | This repository at the release tag |
-| Node.js | npm `@lechnersystems/libproximity` | `https://npm.pkg.github.com` |
-| Browser | npm `@lechnersystems/libproximity-wasm` | `https://npm.pkg.github.com` |
-| C | `libproximity.h` | [crates/libproximity-ffi/include](crates/libproximity-ffi/include/libproximity.h) |
-
-Every file of a GitHub release carries a signed build provenance that names the workflow run and the
-commit it was built from. Check a downloaded file with
-`gh attestation verify <file> --repo LechnerSystems/libproximity`.
-
-The Linux libraries of the NuGet and the Node.js package run on x64 and arm64 with glibc 2.17 or newer.
-The NuGet package also carries the libraries for Android, iOS and Mac Catalyst.
-
-Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
-arrays in the message format v1, cells as MGRS references.
+### C#
 
 ```csharp
 using LibProximity;
@@ -83,90 +196,112 @@ var a = grid.Snap(48.2082, 16.3738);
 var b = grid.Snap(48.1920, 16.3150);
 
 var bands = new Bands(10000, 25000, 50000, 100000);
-var band = bands.Between(a, b);
+var band = bands.Between(a, b); // band.Index == 1
 ```
 
-## Repository layout
+Errors throw `LibProximityException` with the property `Code`. Secrets, key exchange states and chains are
+`IDisposable`.
 
-| Path | Content |
-| --- | --- |
-| `crates/libproximity` | The Rust crate |
-| `crates/libproximity-ffi` | C ABI, header, and the generator for the C# P/Invoke file |
-| `bindings/dotnet` | .NET wrapper and a smoke test |
-| `bindings/uniffi` | Kotlin and Swift bindings |
-| `bindings/android` | Gradle project of the AAR |
-| `bindings/swift` | Template of the Swift package manifest |
-| `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
+### Kotlin
 
-## Building and testing
+```kotlin
+import at.lechnersystems.libproximity.*
+
+val a = gridSnap(48.2082, 16.3738) // "33UXP04", 10 km squares by default
+val b = gridSnap(48.1920, 16.3150)
+val band = bandsBetween(listOf(10_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
+```
+
+Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`.
+
+### Swift
+
+```swift
+import LibProximity
+
+let a = try gridSnap(lat: 48.2082, lng: 16.3738) // "33UXP04", 10 km squares by default
+let b = try gridSnap(lat: 48.1920, lng: 16.3150)
+let band = try bandsBetween(limitsM: [10_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
+```
+
+Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`.
+
+### Node.js
+
+```js
+const lp = require('@lechnersystems/libproximity');
+
+const a = lp.gridSnap(48.2082, 16.3738); // '33UXP04', 10 km squares by default
+const b = lp.gridSnap(48.1920, 16.3150);
+const band = lp.bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+```
+
+### Browser
+
+```js
+import init, { gridSnap, bandsBetween } from '@lechnersystems/libproximity-wasm';
+
+await init(); // loads the WebAssembly module, once before the first call
+const a = gridSnap(48.2082, 16.3738);
+const b = gridSnap(48.1920, 16.3150);
+const band = bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+```
+
+In both JavaScript packages an error is an `Error` with the property `code`. Counters and times are
+`BigInt`.
+
+### C
+
+```c
+#include "libproximity.h"
+
+lp_buffer a = {0}, b = {0};
+const uint32_t limits[] = {10000, 25000, 50000, 100000};
+uint8_t band = 0;
+if (lp_grid_snap(10000, 48.2082, 16.3738, &a) == 0 && lp_grid_snap(10000, 48.1920, 16.3150, &b) == 0) {
+    /* a.ptr holds the NUL-terminated reference "33UXP04" */
+    lp_bands_between(limits, 4, (const char *)a.ptr, (const char *)b.ptr, &band); /* band == 1 */
+}
+lp_buffer_free(a);
+lp_buffer_free(b);
+```
+
+Every function returns 0 or an error code. Free each `lp_buffer` with `lp_buffer_free` and each handle with
+its `_free` function.
+
+The smoke tests call every function of their language, layers 2 and 3 included:
+[C#](bindings/dotnet/Smoke/Program.cs), [Node.js and browser](bindings/js-smoke.cjs),
+[C](crates/libproximity-ffi/tests/smoke.c).
+
+To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
+call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
+sample application that passes and a leaky one that fails. Run the suite only against your own systems or
+with the operator's permission.
+
+## Versions
+
+A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. The patch number is the time of the
+released commit in UTC: two digits of the year, the day of the year, hour and minute.
+
+A breaking change raises the minor while the major is 0, and the major after that. Breaking are a changed
+public API in any language, a changed C ABI, and a changed message or storage format. A patch number never
+carries a breaking change, so accept updates of the patch number only: for example `~0.1.263450827` in npm,
+`[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift.
+
+A changed message or storage format also gets a new version byte.
+
+## Verifying a release
+
+Every file of a GitHub release carries a signed build provenance that names the workflow run and the
+commit it was built from:
 
 ```sh
-cargo test --all-features                                    # core, C ABI and uniffi crate
-cargo build -p libproximity-ffi --features csharp            # regenerate the C# P/Invoke file
-dotnet run --project bindings/dotnet/Smoke -p:NativeLib=<absolute path of the built C library>
-wasm-pack build bindings/wasm --target nodejs --out-dir pkg && node bindings/js-smoke.cjs bindings/wasm/pkg/libproximity_wasm.js
-cd bindings/node && npm ci && npm run build && npm test
+gh attestation verify <file> --repo LechnerSystems/libproximity
 ```
 
-`cargo test` at the repository root leaves out the Node.js and browser crates. Build those with `-p`.
-
-## Releases
-
-A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. Major and minor are the first two parts
-of `version` in `Cargo.toml` and are raised by hand. The patch number is the time of the released commit in
-UTC: two digits of the year, the day of the year, hour and minute. All packages of a release carry the same
-version. `sh .github/version.sh` prints the version of the commit that is checked out.
-
-To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`. To raise major
-or minor first, change `version` in `Cargo.toml` (keep `.0` as its last part), run `cargo build` so that
-`Cargo.lock` follows, and merge both files.
-
-A breaking change raises the minor while the major is 0, and the major after that. A dependency on `^0.1`
-accepts every `0.1.x`, so a patch number must never carry one. Breaking are a changed public API in any
-language, a changed C ABI, and a changed message or storage format. A changed format also gets a new
-version byte and new labels, and the tests with known answers fail until it does. Mark the commit with `!`
-before the colon of its subject or with a `BREAKING CHANGE:` footer. The workflow stops if such a commit
-lies after the last release and major and minor are still the same (`.github/check-breaking.sh`). It also
-compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
-breaking changes in a commit without a mark, for example a changed number of parameters or a new variant of
-an enum. It does not compare the types of parameters and return values, and it does not cover the C ABI,
-the other languages or the formats.
-
-The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, creates
-the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to one commit
-on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
-`.xcframework`.
-
-If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
-first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same commit stops when
-its Swift binary differs from the one in the tag. In that case release a newer commit.
-
-### Release signature
-
-Every release carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it
-up once:
-
-```sh
-cargo run --example release --features pairing -p libproximity -- keygen <folder>/release-key.pub <folder>/release-key.secret
-```
-
-Use a folder outside the repository, so the secret key cannot end up in a commit. Keep a copy of
-`release-key.secret` in a password manager or on encrypted offline storage: a lost key means a new one,
-and users have to learn to trust it first. Copy `release-key.pub` to the repository root, commit it and
-publish its SHA-256 hash in a second place that does not depend on this repository. Create
-the environment `release` in the repository settings and give it required reviewers. Under "Deployment
-branches and tags", allow only the branch `main`, so that a workflow on another branch cannot ask for the
-key. Turn off "Allow administrators to bypass configured protection rules". Store the content of
-`release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, and delete the file. Do not store
-the key as a repository secret: every job could read it without a review.
-
-With one maintainer the reviewer is the person who starts the release, so the review is a second look by
-the same person. Someone with administrator rights on the repository can change these rules.
-
-The release job stops before it tags or publishes anything if the secret or `release-key.pub` is missing,
-or if the signature does not verify against `release-key.pub`.
-
-To check a release:
+Every release also carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`, made
+with the key in [release-key.pub](release-key.pub). Before you trust that key, compare its SHA-256 hash with
+a copy you got from outside this repository. To check a release, run in a clone of this repository:
 
 ```sh
 cargo run --example release --features pairing -p libproximity -- verify SHA384SUMS SHA384SUMS.sig release-key.pub
@@ -177,6 +312,42 @@ The signature covers `SHA384SUMS`, which lists the package files attached to the
 manager checks it: compare the installed package file with `SHA384SUMS` by hand. The Swift package takes the
 `.xcframework` from the commit of the release tag and not from the release. To check it, unpack
 `LibProximityFFI.xcframework.zip` from the release and compare it with the files in the tag commit.
+
+## Repository layout
+
+| Path | Content |
+| --- | --- |
+| `crates/libproximity` | The Rust crate, with the example programs in `examples/` |
+| `crates/libproximity-ffi` | C ABI, header, and the generator for the C# P/Invoke file |
+| `bindings/dotnet` | .NET wrapper and a smoke test |
+| `bindings/uniffi` | Kotlin and Swift bindings |
+| `bindings/android` | Gradle project of the AAR |
+| `bindings/swift` | Template of the Swift package manifest |
+| `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
+| `fuzz` | Fuzz target for every parser of outside data |
+
+## Building and testing
+
+The toolchain is pinned in `rust-toolchain.toml`. The oldest supported Rust version is 1.90.
+
+```sh
+cargo test --all-features                                    # core, C ABI and uniffi crate
+cargo build -p libproximity-ffi --features csharp            # regenerate the C# P/Invoke file
+dotnet run --project bindings/dotnet/Smoke -p:NativeLib=<absolute path of the built C library>
+wasm-pack build bindings/wasm --target nodejs --out-dir pkg && node bindings/js-smoke.cjs bindings/wasm/pkg/libproximity_wasm.js
+cd bindings/node && npm ci && npm run build && npm test
+```
+
+`cargo test` at the repository root leaves out the Node.js and browser crates. Build those with `-p`.
+[CONTRIBUTING.md](CONTRIBUTING.md) lists every check a pull request must pass, and
+[RELEASING.md](RELEASING.md) describes how a release is made.
+
+## Contributing and security
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Every change starts with an issue,
+and every author accepts the [Contributor License Agreement](CLA.md). Report vulnerabilities as
+[SECURITY.md](SECURITY.md) describes, never in a public issue. The [Code of Conduct](CODE_OF_CONDUCT.md)
+applies to issues, discussions and reviews.
 
 ## License
 

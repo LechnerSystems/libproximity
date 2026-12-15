@@ -7,6 +7,35 @@
 //!
 //! The module stores nothing. The application passes in the previous state and gets back a decision
 //! and the new state. Reactions are meant to be quiet: apply them without an error message.
+//!
+//! ```
+//! use libproximity::{Decision, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, check_move};
+//!
+//! // There are no default thresholds. Every field must be set.
+//! let policy = LimitPolicy::new(LimitConfig {
+//!     max_speed_m_s: Some(70),
+//!     lockout_s: Some(3600),
+//!     max_cells_per_hour: Some(6),
+//!     max_query_cells_per_target: Some(3),
+//!     query_window_s: Some(86_400),
+//!     max_accounts_per_origin: Some(2),
+//!     sybil_window_s: Some(86_400),
+//! })?;
+//! let grid = Grid::default();
+//! let vienna = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
+//! let graz = grid.snap(LatLng { lat: 47.0707, lng: 15.4395 })?;
+//!
+//! let (decision, state) = check_move(&policy, &LimitState::default(), &vienna, 1_700_000_000);
+//! assert_eq!(decision, Decision::Allow);
+//! // The application stores the state as bytes and passes it in with the next call.
+//! let stored = state.to_bytes();
+//!
+//! // 145 km in one minute: the move is denied and the account locked for `lockout_s`.
+//! let state = LimitState::from_bytes(&stored)?;
+//! let (decision, _) = check_move(&policy, &state, &graz, 1_700_000_060);
+//! assert_eq!(decision, Decision::Deny);
+//! # Ok::<(), libproximity::Error>(())
+//! ```
 
 use crate::Error;
 use crate::grid::{Cell, haversine_m};

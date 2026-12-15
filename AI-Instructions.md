@@ -7,7 +7,8 @@ It adds the rules that agents tend to miss. It does not repeat the project docum
 
 | File | What it settles |
 | --- | --- |
-| [README.md](README.md) | What the library does, layers, packages, repository layout, build and test commands, releases |
+| [README.md](README.md) | What the library does, which layers an app needs, installation and usage per language, versions, repository layout, build and test commands |
+| [RELEASING.md](RELEASING.md) | How the maintainer starts a release, marks breaking changes and sets up the release signature |
 | [WHITEPAPER.md](WHITEPAPER.md) | The design. The code follows it, not the other way round |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Issue first, checks before a pull request, commit format, license notice for new files |
 | [CLA.md](CLA.md) | The contributor license agreement every author accepts before a merge |
@@ -86,6 +87,9 @@ undefined behaviour in the unsafe code of the C ABI. CI uses the nightly date in
 `.github/workflows/build.yml`.
 
 - The core crate warns on missing documentation. Every public item gets a doc comment.
+- `crates/libproximity/examples/nearby.rs` and `pairing.rs` show the layers as an application uses them and
+  assert their results. CI only compiles them. Run both when you change a layer, and keep them and the usage
+  examples of the README in step with the API.
 - `fuzz/fuzz_targets/parse.rs` feeds every parser of outside data. A new message type, stored state or other
   `from_bytes` gets a branch there. cargo-fuzz does not run on Windows with the GNU toolchain.
 
@@ -146,9 +150,10 @@ license and notices. Do not reproduce code or text of others from memory.
 
 ## Releases and breaking changes
 
-The README section "Releases" defines the version scheme and what counts as breaking. Mark a breaking
-commit with `!` before the colon or a `BREAKING CHANGE:` footer. `.github/check-breaking.sh` and
-`cargo-semver-checks` stop a release that breaks without a raised minor or major version.
+The README section "Versions" defines the version scheme and what counts as breaking. RELEASING.md describes
+the release run. Mark a breaking commit with `!` before the colon or a `BREAKING CHANGE:` footer.
+`.github/check-breaking.sh` and `cargo-semver-checks` stop a release that breaks without a raised minor or
+major version.
 
 ## Git
 

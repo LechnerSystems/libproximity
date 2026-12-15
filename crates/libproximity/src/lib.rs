@@ -7,6 +7,28 @@
 //!
 //! The crate only computes. It has no network or database access: the application calls it
 //! on the server or the device and stores data itself. See `WHITEPAPER.md` for the design.
+//!
+//! Layer 1 snaps a position to a fixed cell and turns the distance between two cells into a band:
+//!
+//! ```
+//! use libproximity::{Bands, Grid, LatLng};
+//!
+//! let grid = Grid::default(); // 10 km squares, Grid::mgrs(1000) for 1 km
+//! let a = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
+//! let b = grid.snap(LatLng { lat: 48.1920, lng: 16.3150 })?;
+//! // The application stores only the reference of the cell, never the position.
+//! assert_eq!(a.reference(), "33UXP04");
+//!
+//! let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // upper limits in metres
+//! // The distance counts between the centres of the two cells, here neighbouring squares.
+//! let band = bands.between(&a, &b)?;
+//! assert_eq!((band.index, band.upper_limit_m), (1, Some(25_000)));
+//! # Ok::<(), libproximity::Error>(())
+//! ```
+//!
+//! [`limits`] adds the checks against spoofed positions and query series, and `pairing` (Cargo feature
+//! `pairing`) the private proximity test. The programs in `examples/` show both as an application uses
+//! them: `nearby.rs` for layers 1 and 2, `pairing.rs` for layer 3.
 
 #![warn(missing_docs)]
 

@@ -1,0 +1,65 @@
+# Releasing
+
+This file is for the maintainer. The README section "Versions" describes the version scheme and what
+counts as breaking, and "Verifying a release" how users check a release.
+
+## Starting a release
+
+To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main` and approve
+the job `Release` when it waits for the review of the environment `release`.
+
+Major and minor are the first two parts of `version` in `Cargo.toml` and are raised by hand. The workflow
+sets the patch number from the time of the commit. `sh .github/version.sh` prints the version of the commit
+that is checked out.
+
+To raise major or minor first, change `version` in `Cargo.toml` (keep `.0` as its last part), run
+`cargo build` so that `Cargo.lock` follows, and merge both files.
+
+## Breaking changes
+
+A changed message or storage format gets a new version byte and new labels, and the tests with known answers
+fail until it does. Mark a breaking commit with `!` before the colon of its subject or with a
+`BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and major and
+minor are still the same (`.github/check-breaking.sh`).
+
+It also compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
+breaking changes in a commit without a mark, for example a changed number of parameters or a new variant of
+an enum. It does not compare the types of parameters and return values, and it does not cover the C ABI,
+the other languages or the formats.
+
+## What the workflow does
+
+The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, signs
+them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to
+one commit on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
+`.xcframework`. After the release, a second job publishes the API documentation to GitHub Pages.
+
+If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
+first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same
+commit stops when its Swift binary differs from the one in the tag. In that case release a newer commit.
+
+## Release signature
+
+Every release carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it
+up once:
+
+```sh
+cargo run --example release --features pairing -p libproximity -- keygen <folder>/release-key.pub <folder>/release-key.secret
+```
+
+1. Use a folder outside the repository, so the secret key cannot end up in a commit.
+2. Keep a copy of `release-key.secret` in a password manager or on encrypted offline storage. A lost key
+   means a new one, and users have to learn to trust it first.
+3. Copy `release-key.pub` to the repository root, commit it, and publish its SHA-256 hash in a second place
+   that does not depend on this repository.
+4. Create the environment `release` in the repository settings and give it required reviewers. Under
+   "Deployment branches and tags", allow only the branch `main`, so that a workflow on another branch
+   cannot ask for the key. Turn off "Allow administrators to bypass configured protection rules".
+5. Store the content of `release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, then delete
+   the file. Do not store the key as a repository secret: every job could read it without a review.
+
+With one maintainer the reviewer is the person who starts the release, so the review is a second look by
+the same person. Someone with administrator rights on the repository can change these rules.
+
+The release job stops before it tags or publishes anything if the secret or `release-key.pub` is missing,
+or if the signature does not verify against `release-key.pub`.

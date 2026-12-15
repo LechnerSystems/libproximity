@@ -6,6 +6,27 @@
 //! Layer 3: signatures, authenticated hybrid key exchange and the private equality test.
 //!
 //! Suite `0x01`: ECDH and ECDSA on P-384, ML-KEM-1024, ML-DSA-87, SHA3-256, HMAC-SHA-256.
+//!
+//! Each party has an identity key and a KEM key that the identity key signs. The other party checks the
+//! signature before the key exchange:
+//!
+//! ```
+//! use libproximity::pairing::{identity, kem};
+//!
+//! let now = 1_700_000_000;
+//! let (id, id_secret) = identity::generate()?;
+//! let (kem_public, _kem_secret) = kem::keypair()?;
+//! let signed = identity::sign_bundle(&id_secret, &kem_public, now, now + 30 * 86_400)?;
+//!
+//! // The peer has `id` from a channel it trusts, or compares `id.fingerprint()` with the owner.
+//! assert!(identity::verify_bundle(&id, &signed, now).is_ok());
+//! assert!(identity::verify_bundle(&id, &signed, now + 31 * 86_400).is_err());
+//! # Ok::<(), libproximity::Error>(())
+//! ```
+//!
+//! [`ake`] turns two such parties into a shared pair key, and [`pet`] runs the private equality test with
+//! it. `examples/pairing.rs` in the repository goes through the whole flow, with both devices and the
+//! server.
 
 pub mod ake;
 pub mod identity;
