@@ -58,7 +58,8 @@ pub(crate) const ECDSA_SIG_LEN: usize = 96;
 pub(crate) const HEADER_LEN: usize = 3;
 
 /// A 256-bit symmetric key: the pair key `k_AB` or the key a client shares with the server.
-/// Erased when dropped. It leaves the library only through [`PairKey::export`].
+/// Erased when dropped. It leaves the library only through [`PairKey::export`]. A clone is erased on its own.
+#[derive(Clone)]
 pub struct PairKey(Zeroizing<[u8; 32]>);
 
 impl PairKey {

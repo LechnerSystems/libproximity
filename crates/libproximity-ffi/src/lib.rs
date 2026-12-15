@@ -737,8 +737,9 @@ pub unsafe extern "C" fn lp_pet_chains(
             Some(_) => return Err(Error::InvalidKey),
             None => return Err(Error::Malformed),
         };
-        // A copy goes into the chains, so the handle keeps the key if they cannot start.
-        let copy = PairKey::from_bytes(*slot.as_ref().ok_or(Error::Malformed)?.export());
+        // A clone goes into the chains, so the handle keeps the key if they cannot start. The clone avoids
+        // the plain `[u8; 32]` copy that `export` and `from_bytes` would leave on the stack.
+        let copy = slot.as_ref().ok_or(Error::Malformed)?.clone();
         let (dir0, dir1) = pet::chains(
             copy,
             pair_id,
