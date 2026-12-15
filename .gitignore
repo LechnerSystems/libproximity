@@ -40,3 +40,6 @@ fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/
+
+# Secret release key: it belongs in the environment "release" and a backup, never in the repository
+*.secret
