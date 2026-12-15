@@ -1,0 +1,534 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A client that runs both directions of one pair on a fixed schedule (RFC 0001, 2.11).
+//!
+//! [`Client`] owns the chain in which this device responds, the chain in which it asks, and its
+//! [`ServerKey`]. Time is cut into slots of `schedule_s` seconds aligned to Unix time. In every slot the
+//! client sends exactly one [`ResponderBatch`] and one [`InitiatorBatch`] of fixed sizes, whether or not
+//! there is a position, whether or not it changed, and whatever the last answer was. Without a position B
+//! sends `NOWHERE` and A a batch of padding only.
+//!
+//! The counter of a run follows from the slot: in slot `t` the client responds at counter
+//! `t - t0 + 2` and asks at `t - t0 + 1`, the counter at which the peer responded in the slot before. `t0` is
+//! the slot of `not_after_unix_s - MAX_CHAIN_LIFETIME_S`, so both devices must use the same
+//! `not_after_unix_s` and the same `schedule_s`. A missed slot therefore never shifts the counters of the
+//! two devices against each other. The server answers a batch of A only while the matching batch of B is
+//! pending, so its `max_age_s` must be at least `2 · schedule_s`.
+//!
+//! # Reacting to a match
+//!
+//! [`Client::process`] hands the result to a callback and to nothing else. Whatever the application does
+//! with it must not be visible to the server or the network: the batches already have the same size and
+//! timing in every case, and the application can undo that in one line.
+//!
+//! Correct: the result stays on the device. A local notification, and nothing else.
+//!
+//! ```ignore
+//! client.process(&answer, |close| {
+//!     if close {
+//!         notify_locally("A friend is nearby");
+//!     }
+//! })?;
+//! ```
+//!
+//! Incorrect: a request that only a match sends. The server, and anyone who watches the connection, learns
+//! the result from the request alone, and with it that the two people are close.
+//!
+//! ```ignore
+//! client.process(&answer, |close| {
+//!     if close {
+//!         api.post("/nearby", &friend_id); // reveals every match to the server
+//!     }
+//! })?;
+//! ```
+//!
+//! The same holds for anything that depends on the result: fetching a profile picture, a log line that
+//! leaves the device, a change of the next upload time.
+
+use super::server_key::ServerKey;
+use super::{
+    ChainKey, FORMAT_VERSION, InitiatorBatch, MAX_CHAIN_LIFETIME_S, MAX_STEPS, ResponderBatch,
+    ServerBatch, finish, initiator_batch, responder_batch,
+};
+use crate::Error;
+use crate::grid::LatLng;
+use crate::wire::Reader;
+use zeroize::Zeroizing;
+
+/// Type byte of an exported [`Client`].
+const TYPE_CLIENT: u8 = 0x18;
+
+/// The messages of one slot. Every slot gives exactly these two, of the same sizes.
+#[derive(Debug)]
+pub struct Outgoing {
+    /// The batch in which this device responds, for the run of this slot.
+    pub responder: ResponderBatch,
+    /// The batch in which this device asks, for the run the peer responded to in the slot before.
+    pub initiator: InitiatorBatch,
+}
+
+/// Both chains of one pair and the device's server key, driven by a fixed schedule. Erased when dropped.
+pub struct Client {
+    /// The chain in which this device responds (B).
+    respond: ChainKey,
+    /// The chain in which this device asks (A).
+    ask: ChainKey,
+    key: ServerKey,
+    schedule_s: u32,
+}
+
+impl core::fmt::Debug for Client {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Client(schedule {} s)", self.schedule_s)
+    }
+}
+
+/// A copy of a chain, so a slot can fail without changing the stored chains.
+fn copy(chain: &ChainKey) -> Result<ChainKey, Error> {
+    ChainKey::from_bytes(&chain.export())
+}
+
+impl Client {
+    /// Takes the two chains of [`super::chains`] and the device's server key.
+    ///
+    /// `started_exchange` is `true` on the device that sent the `InitMsg` of the pair's key exchange: it
+    /// responds in direction `0x00` and asks in `0x01`; the other device the other way round. `schedule_s` is
+    /// the slot length, the same on both devices.
+    ///
+    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, if `schedule_s`
+    /// is shorter than the minimum interval of the responding chain, or if it is so short that a chain's
+    /// lifetime holds more slots than one step of a chain may skip (`schedule_s` below 3).
+    pub fn new(
+        chains: (ChainKey, ChainKey),
+        started_exchange: bool,
+        key: ServerKey,
+        schedule_s: u32,
+    ) -> Result<Client, Error> {
+        let (respond, ask) = if started_exchange {
+            chains
+        } else {
+            (chains.1, chains.0)
+        };
+        Client::checked(respond, ask, key, schedule_s)
+    }
+
+    fn checked(
+        respond: ChainKey,
+        ask: ChainKey,
+        key: ServerKey,
+        schedule_s: u32,
+    ) -> Result<Client, Error> {
+        let settings = |c: &ChainKey| {
+            (
+                c.pair_id,
+                c.side_m,
+                c.radius_m,
+                c.margin_m,
+                c.k,
+                c.c,
+                c.not_after,
+            )
+        };
+        let same_pair = settings(&respond) == settings(&ask) && respond.direction != ask.direction;
+        if !same_pair
+            || schedule_s < respond.min_interval_s
+            || MAX_CHAIN_LIFETIME_S / u64::from(schedule_s.max(1)) + 3 > MAX_STEPS
+        {
+            return Err(Error::InvalidConfig);
+        }
+        Ok(Client {
+            respond,
+            ask,
+            key,
+            schedule_s,
+        })
+    }
+
+    /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
+    pub fn tampered(&self) -> bool {
+        self.respond.tampered || self.ask.tampered
+    }
+
+    /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: the start of the slot
+    /// after the last one, or later if the minimum interval of the chain has not passed yet. A slot is
+    /// delayed then, never skipped.
+    pub fn next_tick_unix_s(&self) -> u64 {
+        let s = u64::from(self.schedule_s);
+        let last = self.respond.last_sent;
+        (last / s)
+            .saturating_add(1)
+            .saturating_mul(s)
+            .max(last.saturating_add(u64::from(self.respond.min_interval_s)))
+    }
+
+    /// The batches of the slot of `now_unix_s`. `p` is the own position, `None` without one; the batches have
+    /// the same sizes either way. Send both, every slot, whatever the position and the last result.
+    ///
+    /// The call is all or nothing: on an error the client stays as it was. Store [`Client::export`] before
+    /// the batches are sent, so a restart cannot give the same counters twice.
+    ///
+    /// Fails with `RunTampered` once a canary failed, with `TooSoon` before [`Client::next_tick_unix_s`]
+    /// (also for a second call in the same slot and for a clock that went back), with `Expired` after the end
+    /// of the chains (the devices then run a new key exchange), and with the errors of [`responder_batch`] and
+    /// [`initiator_batch`] for an invalid position.
+    pub fn tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error> {
+        if self.tampered() {
+            return Err(Error::RunTampered);
+        }
+        let s = u64::from(self.schedule_s);
+        let slot = now_unix_s / s;
+        if slot <= self.respond.last_sent / s {
+            return Err(Error::TooSoon);
+        }
+        let first_slot = self.respond.not_after.saturating_sub(MAX_CHAIN_LIFETIME_S) / s;
+        let counter = slot
+            .checked_sub(first_slot)
+            .and_then(|d| d.checked_add(2))
+            .ok_or(Error::TooSoon)?;
+        // Work on copies and keep them only if both batches succeed, so a failed slot changes nothing.
+        let (mut respond, mut ask) = (copy(&self.respond)?, copy(&self.ask)?);
+        let mut key = ServerKey::from_bytes(&self.key.export())?;
+        key.advance(now_unix_s, 0)?;
+        respond.advance(counter)?;
+        let responder = responder_batch(&mut respond, &key, p, now_unix_s)?;
+        ask.advance(counter - 1)?;
+        let initiator = initiator_batch(&mut ask, &key, p, now_unix_s)?;
+        (self.respond, self.ask, self.key) = (respond, ask, key);
+        Ok(Outgoing {
+            responder,
+            initiator,
+        })
+    }
+
+    /// Reads the server's answer to the own [`InitiatorBatch`] completely, then hands the result to
+    /// `on_result` and to nothing else. `on_result` runs only on success, once. See the module documentation
+    /// for what it may do.
+    ///
+    /// Fails with `RunTampered` if a canary failed: the client stops and refuses every later slot, also
+    /// after an export and import. The devices then need a new key exchange. An answer for an earlier slot
+    /// gives `StaleCounter` and one for another pair `Malformed`; the client goes on then.
+    pub fn process(&mut self, m: &ServerBatch, on_result: impl FnOnce(bool)) -> Result<(), Error> {
+        let close = finish(&mut self.ask, m)?;
+        on_result(close);
+        Ok(())
+    }
+
+    /// Explicit export for the device's key store: version `0x02`, type `0x18`, `schedule_s` u32, the chain
+    /// in which the device responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the
+    /// export of the server key. 265 or 305 bytes.
+    ///
+    /// It holds keys and the last cell of the device, which is location data. Store it like a key, on the
+    /// device only and excluded from backups.
+    pub fn export(&self) -> Zeroizing<Vec<u8>> {
+        // Sized up front, so no reallocation leaves key bytes behind.
+        let mut out = Zeroizing::new(Vec::with_capacity(6 + 2 * ChainKey::LEN + 79));
+        out.extend([FORMAT_VERSION, TYPE_CLIENT]);
+        out.extend(self.schedule_s.to_be_bytes());
+        out.extend(&self.respond.export()[..]);
+        out.extend(&self.ask.export()[..]);
+        out.extend(&self.key.export()[..]);
+        out
+    }
+
+    /// Reads an exported client. The checks of [`Client::new`] apply.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Client, Error> {
+        let mut r = Reader::header_of_version(bytes, FORMAT_VERSION, None, TYPE_CLIENT)?;
+        let schedule_s = r.u32()?;
+        let respond = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
+        let ask = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
+        let key = ServerKey::from_bytes(r.rest)?;
+        Client::checked(respond, ask, key, schedule_s).map_err(|_| Error::Malformed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        Batch, PairKey, PetConfig, PetServerState, SERVER, add, chains, server_eval, server_store,
+    };
+    use super::*;
+
+    const PAIR: [u8; 16] = [3; 16];
+    /// A clock in the middle of a UTC day, so the slots of a test stay on one day.
+    const AT: u64 = 1_700_000_000;
+    const DAY: u32 = 19_675;
+    const SCHEDULE: u32 = 300;
+    const CONFIG: PetConfig = PetConfig {
+        side_m: 4000,
+        radius_m: 1000,
+        margin_m: 500,
+        slot_s: 600,
+        canaries: 2,
+        not_after_unix_s: AT + 86_400,
+        min_interval_s: 60,
+    };
+    const VIENNA: LatLng = LatLng {
+        lat: 48.2082,
+        lng: 16.3738,
+    };
+    const GRAZ: LatLng = LatLng {
+        lat: 47.0707,
+        lng: 15.4395,
+    };
+
+    /// The server key a device and the server share.
+    fn server_key(seed: u8) -> ServerKey {
+        ServerKey::new(PairKey::from_bytes([seed; 32]), DAY)
+    }
+
+    /// The two devices of a pair: `x` started the exchange, `y` responded.
+    fn pair() -> (Client, Client) {
+        let chains = || chains(PairKey::from_bytes([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
+        (
+            Client::new(chains(), true, server_key(0x44), SCHEDULE).unwrap(),
+            Client::new(chains(), false, server_key(0x22), SCHEDULE).unwrap(),
+        )
+    }
+
+    /// Time of slot `i` of a test, a little after the slot starts.
+    fn slot_time(i: u64) -> u64 {
+        (AT / u64::from(SCHEDULE) + 1 + i) * u64::from(SCHEDULE) + 7
+    }
+
+    /// Type byte, length and counter of a message.
+    type Shape = (u8, usize, u64);
+
+    /// The server between the two devices, with one state per direction.
+    struct Server {
+        states: [PetServerState; 2],
+        keys: [ServerKey; 2],
+    }
+
+    impl Server {
+        fn new() -> Server {
+            Server {
+                states: Default::default(),
+                keys: [server_key(0x44), server_key(0x22)],
+            }
+        }
+
+        /// Stores B's batch from device `from` (0 for x, 1 for y).
+        fn store(&mut self, from: usize, out: &Outgoing, at: u64) {
+            let b = &out.responder;
+            let d = usize::from(b.direction());
+            self.states[d] = server_store(&self.keys[from], &self.states[d], b, at).unwrap();
+        }
+
+        /// Answers A's batch from device `from`, if B's run is pending.
+        fn answer(&mut self, from: usize, out: &Outgoing, at: u64) -> Option<ServerBatch> {
+            let a = &out.initiator;
+            let d = usize::from(a.direction());
+            let (answer, state) = server_eval(
+                &self.keys[from],
+                &self.keys[1 - from],
+                &self.states[d],
+                a,
+                at,
+                2 * SCHEDULE,
+            )
+            .ok()?;
+            self.states[d] = state;
+            Some(answer)
+        }
+    }
+
+    /// Runs `slots` slots with the positions of x and y. Returns the shapes of everything x and y sent and
+    /// the results x received.
+    fn run(x_at: Option<LatLng>, y_at: Option<LatLng>, slots: u64) -> (Vec<Shape>, Vec<bool>) {
+        let (mut x, mut y) = pair();
+        let mut server = Server::new();
+        let (mut shapes, mut results) = (Vec::new(), Vec::new());
+        for i in 0..slots {
+            let now = slot_time(i);
+            let (from_x, from_y) = (x.tick(x_at, now).unwrap(), y.tick(y_at, now).unwrap());
+            for out in [&from_x, &from_y] {
+                shapes.push(shape(out.responder.as_bytes(), out.responder.counter()));
+                shapes.push(shape(out.initiator.as_bytes(), out.initiator.counter()));
+            }
+            server.store(0, &from_x, now);
+            server.store(1, &from_y, now);
+            if let Some(answer) = server.answer(0, &from_x, now + 1) {
+                x.process(&answer, |close| results.push(close)).unwrap();
+            }
+            if let Some(answer) = server.answer(1, &from_y, now + 1) {
+                y.process(&answer, |_| ()).unwrap();
+            }
+        }
+        (shapes, results)
+    }
+
+    fn shape(bytes: &[u8], counter: u64) -> Shape {
+        (bytes[1], bytes.len(), counter)
+    }
+
+    #[test]
+    fn every_case_sends_the_same_messages() {
+        let cases = [
+            (Some(VIENNA), Some(VIENNA)), // match
+            (Some(VIENNA), Some(GRAZ)),   // no match
+            (Some(GRAZ), None),           // y without a position
+            (None, None),                 // neither has one
+        ];
+        let runs: Vec<_> = cases.iter().map(|&(x, y)| run(x, y, 4)).collect();
+        for (shapes, _) in &runs[1..] {
+            assert_eq!(shapes, &runs[0].0);
+        }
+        // Types and sizes for n = K + C = 6: B 80 + 5n, A 64 + 5n.
+        assert_eq!((runs[0].0[0].0, runs[0].0[0].1), (0x12, 110));
+        assert_eq!((runs[0].0[1].0, runs[0].0[1].1), (0x13, 94));
+        // The first slot has no run of the peer to ask about, every later one gives an answer.
+        assert_eq!(runs[0].1, [true, true, true]);
+        for (_, results) in &runs[1..] {
+            assert_eq!(results, &[false, false, false]);
+        }
+    }
+
+    #[test]
+    fn a_second_call_in_a_slot_is_refused() {
+        let (mut x, _) = pair();
+        let now = slot_time(0);
+        x.tick(Some(VIENNA), now).unwrap();
+        let before = x.export();
+        assert_eq!(x.tick(Some(VIENNA), now + 1).unwrap_err(), Error::TooSoon);
+        assert_eq!(x.tick(None, now - 10).unwrap_err(), Error::TooSoon);
+        assert_eq!(x.export(), before);
+        assert!(x.next_tick_unix_s() > now);
+        // An invalid position changes nothing either.
+        let nowhere = LatLng {
+            lat: f64::NAN,
+            lng: 0.0,
+        };
+        assert!(x.tick(Some(nowhere), slot_time(1)).is_err());
+        assert_eq!(x.export(), before);
+        assert!(x.tick(None, slot_time(1)).is_ok());
+    }
+
+    #[test]
+    fn a_slot_after_the_end_changes_nothing() {
+        let (mut x, _) = pair();
+        x.tick(None, slot_time(0)).unwrap();
+        let before = x.export();
+        let late = CONFIG.not_after_unix_s + 86_400;
+        assert_eq!(x.tick(None, late).unwrap_err(), Error::Expired);
+        // The server key did not move to the later day either.
+        assert_eq!(x.export(), before);
+        assert!(x.tick(None, slot_time(1)).is_ok());
+    }
+
+    #[test]
+    fn the_schedule_crosses_midnight() {
+        let (mut x, mut y) = pair();
+        let mut server = Server::new();
+        let midnight = (u64::from(DAY) + 1) * 86_400;
+        let mut results = Vec::new();
+        for (i, now) in (0..3)
+            .map(|i| midnight - u64::from(SCHEDULE) + 7 + i * u64::from(SCHEDULE))
+            .enumerate()
+        {
+            for key in &mut server.keys {
+                key.advance(now, 600).unwrap();
+            }
+            let (from_x, from_y) = (
+                x.tick(Some(VIENNA), now).unwrap(),
+                y.tick(Some(VIENNA), now).unwrap(),
+            );
+            let day = if i == 0 { DAY } else { DAY + 1 };
+            assert_eq!((from_x.responder.day(), from_x.initiator.day()), (day, day));
+            server.store(0, &from_x, now);
+            server.store(1, &from_y, now);
+            if let Some(answer) = server.answer(0, &from_x, now + 1) {
+                x.process(&answer, |close| results.push(close)).unwrap();
+            }
+        }
+        // The first answer after midnight is for B's batch of the day before, within the grace.
+        assert_eq!(results, [true, true]);
+    }
+
+    #[test]
+    fn a_tampered_answer_stops_the_client() {
+        let (mut x, mut y) = pair();
+        let mut server = Server::new();
+        let mut answer = None;
+        for i in 0..2 {
+            let now = slot_time(i);
+            let (from_x, from_y) = (x.tick(None, now).unwrap(), y.tick(None, now).unwrap());
+            server.store(0, &from_x, now);
+            server.store(1, &from_y, now);
+            answer = server.answer(0, &from_x, now + 1);
+        }
+        // A server that shifts every entry always hits a canary.
+        let honest = answer.unwrap().0;
+        let shifted = honest.values.iter().map(|&v| add(v, 1)).collect();
+        let shifted = ServerBatch(Batch::build(
+            &SERVER,
+            honest.header,
+            0,
+            [0; 16],
+            shifted,
+            None,
+        ));
+        let mut called = false;
+        assert_eq!(
+            x.process(&shifted, |_| called = true).unwrap_err(),
+            Error::RunTampered
+        );
+        assert!(!called && x.tampered());
+        assert_eq!(x.tick(None, slot_time(2)).unwrap_err(), Error::RunTampered);
+        let stored = Client::from_bytes(&x.export()).unwrap();
+        assert!(stored.tampered());
+    }
+
+    #[test]
+    fn an_imported_client_continues_the_schedule() {
+        let (mut x, mut y) = pair();
+        let mut server = Server::new();
+        let mut results = Vec::new();
+        for i in 0..4 {
+            let now = slot_time(i);
+            if i == 2 {
+                let bytes = x.export();
+                assert_eq!(bytes.len(), 265);
+                x = Client::from_bytes(&bytes).unwrap();
+                assert_eq!(x.export(), bytes);
+                // The restored client knows that this slot is still open and the last one is used.
+                assert_eq!(x.next_tick_unix_s(), now - 7);
+            }
+            let (from_x, from_y) = (
+                x.tick(Some(VIENNA), now).unwrap(),
+                y.tick(Some(VIENNA), now).unwrap(),
+            );
+            server.store(0, &from_x, now);
+            server.store(1, &from_y, now);
+            if let Some(answer) = server.answer(0, &from_x, now + 1) {
+                x.process(&answer, |close| results.push(close)).unwrap();
+            }
+        }
+        assert_eq!(results, [true, true, true]);
+    }
+
+    #[test]
+    fn a_stored_client_is_checked() {
+        let (x, _) = pair();
+        let bytes = x.export().to_vec();
+        assert_eq!(&bytes[..2], &[0x02, 0x18]);
+        let mut slow = bytes.clone();
+        slow[2..6].copy_from_slice(&1u32.to_be_bytes());
+        assert_eq!(Client::from_bytes(&slow).unwrap_err(), Error::Malformed);
+        // Two chains of the same direction.
+        let mut same = bytes.clone();
+        same[6 + 110..6 + 220].copy_from_slice(&bytes[6..6 + 110]);
+        assert_eq!(Client::from_bytes(&same).unwrap_err(), Error::Malformed);
+        assert!(Client::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        let mut other = bytes;
+        other[1] = 0x10;
+        assert_eq!(Client::from_bytes(&other).unwrap_err(), Error::Malformed);
+        let (respond, ask) = chains(PairKey::from_bytes([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
+        assert_eq!(
+            Client::new((respond, ask), true, server_key(1), 30).unwrap_err(),
+            Error::InvalidConfig
+        );
+    }
+}

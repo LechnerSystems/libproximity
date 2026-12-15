@@ -23,10 +23,10 @@ The code has had no external audit. Do not use layer 3 in production before one.
 | --- | --- | --- | --- |
 | Show people nearby with a coarse distance | 1 | Server | One cell reference per account, for example `33UXP04` |
 | Stop spoofed positions, query series and fake accounts from narrowing down a position | 2, with 1 | Server | One limit state and one `StickyCell` per account, one Sybil state per target and device or network |
-| Let two people learn whether they are close, without the server learning where they are | 3 | Both devices and the server | On each device its secret keys and the chain keys of each pair. On the server one state per pair and direction |
+| Let two people learn whether they are close, without the server learning where they are | 3 | Both devices and the server | On each device its secret keys, its server key and one `Client` state per pair. On the server one server key per account, the pair bindings and one state per pair and direction |
 
 Grid and bands limit what one query reveals. The limits restrict how many queries an attacker can combine,
-for example by moving the own position step by step around a target. Layer 3 uses hexagonal grids of its own
+for example by moving the own position step by step around a target. Layer 3 uses a hexagonal grid of its own
 and does not need layer 1.
 
 | Layer | Module | What it does |
@@ -43,25 +43,32 @@ gets stored:
 
 - [examples/nearby.rs](crates/libproximity/examples/nearby.rs): position updates and a "who is nearby" query
   with layers 1 and 2. Run it with `cargo run --example nearby -p libproximity`.
-- [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, key exchange and the private
-  proximity test of layer 3. Run it with `cargo run --example pairing --features pairing -p libproximity`.
+- [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, a key exchange with mutually scanned
+  QR codes, registration and the private proximity test of layer 3. Run it with
+  `cargo run --example pairing --features pairing -p libproximity`.
 
 The whitepaper sections "Binding to accounts", "Server state" and "Query budget" list what the server must
 check around layer 3.
 
 ### Using layer 3 safely
 
-A peer that someone pairs with can test any cell, one guess per message, and finds that person's cell in
-hours to a day. Someone who sees a cell over weeks learns home and work. No cryptography removes either, so
-the app decides who may see whom:
+A peer that someone pairs with can test any cell, a few guesses per run, and finds that person's cell, a
+hexagon of the side length the app sets, within hours. Someone who sees a cell over weeks learns home and
+work. No cryptography removes either, so the app decides who may see whom:
 
 - Show a distance or a match only between two people who both agreed to it.
-- Before pairing, check the other person's identity key: in person by scanning a QR code of
-  `IdentityKey::fingerprint`, at a distance by comparing the 60 digits of `identity::safety_number`. Keep the
-  checked key and stop the pairing if it changes.
-- Start the chains with an end at most 30 days ahead and a minimum interval between two messages per grid.
-  When a chain ends, run a new key exchange and delete the old chains only after it is confirmed.
-- Upload on a fixed schedule, never because the position changed.
+- Before pairing, check the other person's identity key: in person with `Peer::verified_by_qr` and a scanned
+  QR code of `IdentityKey::fingerprint`, at a distance with `Peer::verified_by_digits` and the 30 digits the
+  other screen shows (`identity::own_digits`). `ChainKey::peer_verified` tells the app whether that happened.
+  Keep the key with `identity::check_pin`; after `KeyChanged` only a new check continues the pairing.
+- Start the chains with an end at most 30 days ahead. When a chain ends, run a new key exchange and delete the
+  old chains only after it is confirmed.
+- Let `pet::client::Client` upload: it sends the same messages in every slot, with or without a position and
+  with or without a match. React to a match only on the device, never with a request the server can see.
+- Show a match as "nearby", never as "less than the radius away": it can mean up to the radius plus the
+  margin plus twice the side length.
+- `RunTampered` means the server or the peer changed a run. Stop the pairing and offer a new one with a check
+  of the keys, without blaming either side.
 - Store chains and secret keys on the device only: in the iOS keychain with
   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, on Android encrypted with a key from the Android
   Keystore and excluded from backups. After a change of device the two pair again.
@@ -179,6 +186,9 @@ npm install @lechnersystems/libproximity@<version>        # Node.js
 npm install @lechnersystems/libproximity-wasm@<version>   # browser
 ```
 
+The browser package has layers 1 and 2 only. In a web page the server delivers the code, so layer 3 could not
+protect against that server there.
+
 ### C
 
 There is no prebuilt C package. Build the library from a release tag with
@@ -224,8 +234,8 @@ var bands = new Bands(10000, 25000, 50000, 100000);
 var band = bands.Between(a, b); // band.Index == 1
 ```
 
-Errors throw `LibProximityException` with the property `Code`. Secrets, key exchange states and chains are
-`IDisposable`.
+Errors throw `LibProximityException` with the property `Code`. Secrets, server keys, key exchange states and
+chains are `IDisposable`.
 
 ### Kotlin
 
@@ -350,6 +360,10 @@ manager checks it: compare the installed package file with `SHA384SUMS` by hand.
 | `bindings/swift` | Template of the Swift package manifest |
 | `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
 | `fuzz` | Fuzz target for every parser of outside data |
+| `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
+| `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
+| `test-vectors` | Inputs and expected bytes of every layer 3 format, checked by `crates/libproximity/tests/vectors.rs` |
+| `PROOFS.md` | Security arguments for the parts of the design that are the project's own |
 
 ## Building and testing
 

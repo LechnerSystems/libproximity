@@ -1,0 +1,154 @@
+# Test vectors
+
+Known answers for the formats and computations of layer 3 in its second version (RFC 0001), plus the layer 2
+formats it depends on. An independent implementation can check its outputs against them.
+
+`crates/libproximity/tests/vectors.rs` reads every file in `v2/` and checks that the library reproduces it
+byte for byte:
+
+```sh
+cargo test -p libproximity --features pairing --test vectors
+```
+
+The test fails on a file it does not know and on a missing or extra field, so nothing in these files goes
+unchecked.
+
+## Conventions
+
+- Byte strings are lowercase hex. Integers are JSON numbers and are encoded big-endian in the formats.
+- Positions are decimal strings (`"48.2082"`), because the files contain no floating-point numbers.
+- Times are Unix seconds. The clock of every run is 1,700,000,000, which falls on UTC day 19,675.
+- In the run files, `direction` is 0: the device that started the key exchange responds (B), the other one
+  asks (A).
+
+## Fixed inputs
+
+The library draws some values at random. The files fix them or record them as described here:
+
+| Value | In the library | In the files |
+| --- | --- | --- |
+| Pair key `k_AB` | from the key exchange | `0x11` × 32 |
+| `pair_id` | from the key exchange | `0x03` × 16, except in `ake.json` |
+| `k_C` of A and of B | from the exchange with the server | `0x44` × 32 and `0x22` × 32 |
+| Salt of B's batch | random | `0x05` × 16 in `batch_run.json`; recorded from one library run in `position_run.json` |
+| Identity secrets | random | P-384 scalar `0x01` × 48 with ML-DSA seed `0x02` × 32, and `0x03` × 48 with `0x04` × 32 |
+| KEM key and messages of the key exchange | random | recorded from one library run |
+| ML-DSA signatures | hedged, random | left out: only the ECDSA part is fixed |
+
+## Sources
+
+Each value has one of three sources:
+
+- Python: computed outside the library from the formulas of RFC 0001 and the whitepaper with Python's
+  `hashlib` and `hmac`, and equal to the library's output.
+- Library: produced only by the library, so a record and not an independent check. These values need
+  P-384, ML-DSA-87, ML-KEM-1024 or the hexagon and MGRS geometry, which the Python computation did not
+  implement, or they are random. The Python script is not part of the repository.
+- Formula: the library function is private, so the test checks the file against the formula instead.
+
+## Files
+
+### `chain.json`: chain keys, `ChainKey` (version 3), `Client` (version 2)
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `k_ab`, `pair_id`, `config`, `now_unix_s` | inputs of `chains` | input |
+| `k` | `K` for these settings (`PetConfig::max_candidates`) | Library |
+| `c0_dir0`, `c0_dir1` | `c_0` of both directions | Python |
+| `c1_dir0`, `c2_dir0` | `c_1`, `c_2` of direction 0 | Python |
+| `export_dir0_counter0`, `export_dir1_counter0` | exports at counter 0. Counter 0 belongs to no run, so the spent flag is set | Python |
+| `export_dir0_counter1`, `export_dir0_counter2` | exports after `advance` | Python |
+| `client` | export (type `0x18`) of the device that started the exchange: slot length, both chains at counter 0, its `ServerKey` | Python |
+
+### `server_key.json`: daily ratchet, `ServerKey` (version 2)
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `k_c`, `day0` | inputs of `ServerKey::new` | input |
+| `key_day0`, `export_day0` | day key and export on `day0` | Python |
+| `client_advance` | a client at midnight, without grace: key and export of the next day | Python |
+| `server_advance` | the server 10 s after midnight with 600 s of grace: the previous key stays until 00:10 | Python |
+
+### `batch_run.json`: one run with cell values given directly
+
+B's value is 7 and A's candidates are 7 and 9, so the result is a match. The library makes B's batch only
+with a random salt and A's batch only from a position. So this test does not create these two batches. It
+passes them to `server_store` and `server_eval`, whose tag checks pass only with the library's day keys, and
+then to `finish` on the library's chain. The unit test `formats_have_known_answers` in
+`crates/libproximity/src/pairing/pet/tests.rs` creates the same bytes through the private functions.
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `k_ab`, `pair_id`, `config`, `chain_start_unix_s`, `direction`, `counter`, `k_c_initiator`, `k_c_responder`, `day`, `salt`, `responder_value`, `candidates`, `at_unix_s`, `max_age_s` | inputs | input |
+| `intermediate` | canary entries, masks `[k1, k2]`, blinding factors `r`, A's value `a` per entry before masking, and `z = m + k2` (0 means equal). The library does not expose them; the test checks that they agree with the batches | Python |
+| `responder_batch`, `initiator_batch` | B's and A's batch | Python |
+| `state_after_store`, `server_batch`, `state_after_eval` | server state after B's batch, answer, state after the answer | Python |
+| `result`, `initiator_chain_after` | what `finish` returns and A's chain afterwards | Python |
+
+### `position_run.json`: one run from two positions
+
+The same settings and keys, at counter 1, through `responder_batch` and `initiator_batch`. B's salt is
+random, so `recorded_responder_batch` is one batch the library made. The test creates a new batch and
+checks that it equals the recorded one up to the salt and that B's chain afterwards is the same. It then
+replays the recorded batch.
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `responder_position`, `initiator_position` and the inputs of `batch_run.json` | inputs | input |
+| `recorded_responder_batch` | B's batch with a random salt. Python recomputes it from the salt and B's cell | Library |
+| `intermediate.salt`, `intermediate.responder_cell` | salt from the batch, B's sticky cell from its chain export (bytes 57 to 60) | Library |
+| other `intermediate` fields | as in `batch_run.json`; the cell numbers in `a` come from the library | Python |
+| `responder_chain_after` | B's chain with its last cell, given that cell | Python |
+| `initiator_batch` | A's batch. Python checks layout, masks and tag; the candidate cells come from the library | Library |
+| `state_after_store`, `server_batch`, `state_after_eval`, `result`, `initiator_chain_after` | as in `batch_run.json` | Python |
+
+### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 2)
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `kdf` | `KC_Key` and `k_AB` from fixed `K`, `K_A`, `K_B` and transcript hash. The same values as the test `key_derivation_has_a_known_answer` in `ake.rs` | Formula, Python |
+| `initiator_identity_secret`, `responder_identity_secret` | fixed identity secrets | input |
+| `initiator_identity_key`, `responder_identity_key` | public keys of these secrets | Library |
+| `initiator_fingerprint`, `responder_fingerprint` | SHA-384 of the identity keys | Python |
+| `init_msg`, `resp_msg` | messages of one key exchange of purpose `Peer` between the two identities | Library |
+| `transcript` | transcript hash. The test checks it against the formula; the library exposes only its first 16 bytes | Python, Formula |
+| `pair_id` | first 16 bytes of the transcript hash, as `PairRegistration::pair_id` computes it | Python |
+| `k_c`, `day` | the server key that tags both messages | input |
+| `registration`, `claim` | `PairRegistration` and `PairClaim` of the initiator for this exchange | Python |
+
+### `signatures.json`: ECDSA input of `SignedBundle` and `ReleaseSignature` (version 2)
+
+Version 2 signs `len(context) u8 ‖ context ‖ message` with ECDSA. The test checks the recorded ECDSA
+signature against `ecdsa_input` with the P-384 key, which shows that the library signs exactly this input.
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `identity_secret` | signing key (the initiator's in `ake.json`) | input |
+| `bundle.public_bundle` | a KEM key | Library |
+| `bundle.not_before_unix_s`, `bundle.not_after_unix_s` | validity | input |
+| `bundle.context`, `bundle.ecdsa_input` | context and ECDSA input | Python |
+| `bundle.signed_prefix` | the `SignedBundle` up to its signatures | Python |
+| `bundle.ecdsa_signature` | deterministic ECDSA signature (FIPS 186-5, section 6.3.2) | Library |
+| `bundle.id` | `SignedBundle::id`, SHA-384 of `signed_prefix` | Python |
+| `release.checksums` | the signed checksum file | input |
+| `release.context`, `release.ecdsa_input`, `release.header` | context, ECDSA input, version, suite and type | Python |
+| `release.ecdsa_signature` | deterministic ECDSA signature | Library |
+
+### `formats.json`: `StickyCell` (version 1) and `LimitState` (version 2)
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `sticky_cell` inputs | grid, position, margin, time and slot length of `snap_sticky` | input |
+| `sticky_cell.reference` | MGRS reference of the cell | Library |
+| `sticky_cell.slot`, `sticky_cell.bytes` | slot and encoding, given the reference | Python |
+| `limit_state` inputs | settings, one `check_move` with the sticky cell and one `check_query` | input |
+| `limit_state.move_decision`, `limit_state.query_decision` | decisions | Library |
+| `limit_state.bytes` | the state after both calls, given the reference | Python |
+
+## Not covered
+
+- The library has no public way to make B's batch with a given salt or A's batch from given cell values, so
+  no file shows it creating these batches from fixed inputs.
+- The key derivation of the key exchange is private, and every public path through the exchange draws KEM
+  randomness. `kdf` is checked against the formula only.
+- ML-DSA signatures are hedged and so have no fixed value.

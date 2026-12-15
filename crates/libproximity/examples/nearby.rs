@@ -40,6 +40,7 @@ fn main() -> Result<(), Error> {
         query_window_s: Some(86_400),
         max_accounts_per_origin: Some(2),
         sybil_window_s: Some(86_400),
+        cold_start_s: None, // optional: coarser answers for new accounts
     })?;
 
     let mut now: i64 = 1_700_000_000; // the server's clock, in seconds

@@ -5,8 +5,8 @@
 
 //! Kotlin and Swift bindings. Every function goes through the C ABI of `libproximity-ffi`.
 //!
-//! Public keys, messages and stored states are byte arrays in the message format v1. Cells are MGRS
-//! references. Secret keys are `Secret` objects: their bytes stay inside the library unless the
+//! Public keys, messages and stored states are byte arrays in the message format of the whitepaper. Cells
+//! are MGRS references. Secret keys are `Secret` objects: their bytes stay inside the library unless the
 //! application exports them.
 
 // The parameter lists are the ones of the C ABI.
@@ -18,7 +18,7 @@ use proximity::bridge;
 
 uniffi::setup_scaffolding!();
 
-/// The error model of libproximity. The order follows the error codes 1 to 13.
+/// The error model of libproximity. The order follows the error codes 1 to 16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error)]
 pub enum ProximityError {
     InvalidCoordinate,
@@ -34,6 +34,9 @@ pub enum ProximityError {
     Expired,
     Internal,
     TooSoon,
+    KeyChanged,
+    AuthFailed,
+    RunTampered,
 }
 
 impl std::fmt::Display for ProximityError {
@@ -47,7 +50,7 @@ impl std::error::Error for ProximityError {}
 impl From<i32> for ProximityError {
     fn from(code: i32) -> Self {
         use ProximityError::*;
-        const ALL: [ProximityError; 13] = [
+        const ALL: [ProximityError; 16] = [
             InvalidCoordinate,
             InvalidConfig,
             Malformed,
@@ -61,6 +64,9 @@ impl From<i32> for ProximityError {
             Expired,
             Internal,
             TooSoon,
+            KeyChanged,
+            AuthFailed,
+            RunTampered,
         ];
         // The C ABI returns no other codes. `Malformed` is the answer to anything unreadable.
         ALL.get((code - 1) as usize).copied().unwrap_or(Malformed)
@@ -84,7 +90,9 @@ pub struct StickyCell {
     pub cell_ref: String,
 }
 
-/// Thresholds of the limits. There are no default values: every field must be larger than 0.
+/// Thresholds of the limits. There are no default values: every field must be larger than 0, except the
+/// optional `cold_start_s`. Within `cold_start_s` of the first accepted position a query is at most degraded;
+/// 0 turns that off.
 #[derive(uniffi::Record)]
 pub struct LimitConfig {
     pub max_speed_m_s: u32,
@@ -94,6 +102,8 @@ pub struct LimitConfig {
     pub query_window_s: u32,
     pub max_accounts_per_origin: u32,
     pub sybil_window_s: u32,
+    #[uniffi(default = 0)]
+    pub cold_start_s: u32,
 }
 
 impl LimitConfig {
@@ -106,6 +116,7 @@ impl LimitConfig {
             query_window_s: self.query_window_s,
             max_accounts_per_origin: self.max_accounts_per_origin,
             sybil_window_s: self.sybil_window_s,
+            cold_start_s: self.cold_start_s,
         }
     }
 }
@@ -155,14 +166,33 @@ fn secret(secret: bridge::Secret) -> Arc<Secret> {
     Arc::new(Secret(Mutex::new(secret)))
 }
 
+/// Calls `f` with the content of two secrets, which may be the same object. Locks in address order, so two
+/// calls with the secrets in opposite order cannot block each other.
+fn both<T>(a: &Secret, b: &Secret, f: impl FnOnce(&bridge::Secret, &bridge::Secret) -> T) -> T {
+    if std::ptr::eq(a, b) {
+        let guard = lock(&a.0);
+        return f(&guard, &guard);
+    }
+    let a_first = std::ptr::from_ref(a) < std::ptr::from_ref(b);
+    let (first, second) = if a_first { (a, b) } else { (b, a) };
+    let (first, second) = (lock(&first.0), lock(&second.0));
+    if a_first {
+        f(&first, &second)
+    } else {
+        f(&second, &first)
+    }
+}
+
 #[derive(Clone, Copy, uniffi::Enum)]
 pub enum SecretKind {
     /// The secret of an identity key.
     Identity,
     /// The secret of a KEM key pair.
     Kem,
-    /// A pair key or a server key, 32 bytes.
+    /// A key from a key exchange or another channel, 32 bytes.
     Key,
+    /// The daily server key of the equality test, from `pet_server_key_new`.
+    ServerKey,
 }
 
 /// What a key exchange is for. Both sides must name the same purpose.
@@ -170,25 +200,61 @@ pub enum SecretKind {
 pub enum Purpose {
     /// Two parties agree on a pair key.
     Peer,
-    /// A client and the server agree on the server key of the equality test.
+    /// A client and the server agree on the key behind the server key of the equality test.
     Server,
 }
 
-/// The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the identity key
-/// and signed bundle of the peer.
+/// The peer of a key exchange: its identity key and how it was checked. The agreed key and the chains made
+/// from it are verified only if the peer is. A proof that does not match the key fails with `KeyChanged`.
+#[derive(uniffi::Enum)]
+pub enum Peer {
+    /// The key as the server delivered it.
+    Unverified { identity_key: Vec<u8> },
+    /// The key checked against the 48-byte fingerprint scanned from the peer's QR code.
+    VerifiedByQr {
+        identity_key: Vec<u8>,
+        scanned_fingerprint: Vec<u8>,
+    },
+    /// The key checked against the 30 digits typed from the peer's screen. Spaces are ignored.
+    VerifiedByDigits {
+        identity_key: Vec<u8>,
+        typed: String,
+    },
+}
+
+impl Peer {
+    /// The kind, the identity key and the proof as the bridge takes them.
+    fn raw(&self) -> (u8, &[u8], &[u8]) {
+        match self {
+            Peer::Unverified { identity_key } => (bridge::PEER_UNVERIFIED, identity_key, &[]),
+            Peer::VerifiedByQr {
+                identity_key,
+                scanned_fingerprint,
+            } => (bridge::PEER_QR, identity_key, scanned_fingerprint),
+            Peer::VerifiedByDigits {
+                identity_key,
+                typed,
+            } => (bridge::PEER_DIGITS, identity_key, typed.as_bytes()),
+        }
+    }
+}
+
+/// The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the peer and its
+/// signed bundle.
 #[derive(uniffi::Record)]
 pub struct AkeParties {
     pub purpose: Purpose,
     pub own_secret: Arc<Secret>,
     pub own_signed: Vec<u8>,
     pub own_id: Vec<u8>,
-    pub peer_id: Vec<u8>,
+    pub peer: Peer,
     pub peer_signed: Vec<u8>,
 }
 
 impl AkeParties {
     /// Calls `f` with the parties as the bridge takes them.
     fn with<T>(&self, f: impl FnOnce(&bridge::AkeParties) -> T) -> T {
+        let (peer_kind, peer_id, peer_proof) = self.peer.raw();
         f(&bridge::AkeParties {
             purpose: match self.purpose {
                 Purpose::Peer => bridge::PURPOSE_PEER,
@@ -197,7 +263,9 @@ impl AkeParties {
             own_secret: &lock(&self.own_secret.0),
             own_signed: &self.own_signed,
             own_id: &self.own_id,
-            peer_id: &self.peer_id,
+            peer_kind,
+            peer_id,
+            peer_proof,
             peer_signed: &self.peer_signed,
         })
     }
@@ -224,7 +292,7 @@ impl From<(bridge::AkeState, Vec<u8>)> for AkeStep {
 
 #[derive(uniffi::Record)]
 pub struct AkeResult {
-    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     pub pair_key: Arc<Secret>,
     /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
     pub pair_id: Vec<u8>,
@@ -233,10 +301,39 @@ pub struct AkeResult {
 
 #[derive(uniffi::Record)]
 pub struct Pair {
-    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     pub pair_key: Arc<Secret>,
     /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
     pub pair_id: Vec<u8>,
+}
+
+/// Settings of the chains of a pair. There are no default values. `side_m`, `radius_m`, `margin_m` and
+/// `canaries` must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
+/// chains give no batch after `not_after_unix_s`, at most 30 days after the start, and B sends at most one
+/// batch every `min_interval_s` seconds.
+#[derive(Clone, uniffi::Record)]
+pub struct PetConfig {
+    pub side_m: u32,
+    pub radius_m: u32,
+    pub margin_m: u32,
+    pub slot_s: u32,
+    pub canaries: u8,
+    pub not_after_unix_s: u64,
+    pub min_interval_s: u32,
+}
+
+impl PetConfig {
+    fn raw(&self) -> bridge::PetConfig {
+        bridge::PetConfig {
+            side_m: self.side_m,
+            radius_m: self.radius_m,
+            margin_m: self.margin_m,
+            slot_s: self.slot_s,
+            canaries: self.canaries,
+            not_after_unix_s: self.not_after_unix_s,
+            min_interval_s: self.min_interval_s,
+        }
+    }
 }
 
 /// Chain key of one direction.
@@ -249,10 +346,46 @@ pub struct Chains {
     pub dir1: Arc<Chain>,
 }
 
+/// What a chain reports about itself. `entries` is `K + C`. `peer_verified`: the key exchange ran with a
+/// verified peer. `tampered`: a canary failed, every later call fails with `RunTampered`, and the parties
+/// need a new key exchange.
+#[derive(uniffi::Record)]
+pub struct ChainStatus {
+    pub counter: u64,
+    pub direction: u8,
+    pub not_after_unix_s: u64,
+    pub entries: u8,
+    pub peer_verified: bool,
+    pub tampered: bool,
+}
+
+/// A position in degrees.
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct Position {
+    pub lat: f64,
+    pub lng: f64,
+}
+
 #[derive(uniffi::Record)]
 pub struct ServerAnswer {
-    pub message: Vec<u8>,
+    pub batch: Vec<u8>,
     pub state: Vec<u8>,
+}
+
+/// An earlier registration or claim that the server stored, with the identity key of its sender.
+#[derive(uniffi::Record)]
+pub struct EarlierRequest {
+    pub message: Vec<u8>,
+    pub sender_id: Vec<u8>,
+}
+
+/// A pair bound to two identities, given by the 48-byte fingerprints of their identity keys. In direction 0
+/// the initiator of the key exchange responds, in direction 1 the responder.
+#[derive(uniffi::Record)]
+pub struct PairBinding {
+    pub pair_id: Vec<u8>,
+    pub initiator: Vec<u8>,
+    pub responder: Vec<u8>,
 }
 
 /// Snaps a position to its cell. `precision_m` is 1000 or 10000.
@@ -335,6 +468,7 @@ impl Secret {
             SecretKind::Identity => bridge::SECRET_IDENTITY,
             SecretKind::Kem => bridge::SECRET_KEM,
             SecretKind::Key => bridge::SECRET_KEY,
+            SecretKind::ServerKey => bridge::SECRET_SERVER_KEY,
         };
         Ok(secret(bridge::Secret::import(kind, &mut bytes)?))
     }
@@ -343,6 +477,25 @@ impl Secret {
     pub fn export(&self) -> Result<Vec<u8>> {
         Ok(lock(&self.0).export()?)
     }
+
+    /// Server key: moves it to the UTC day of `now_unix_s`. `grace_s` is the time after midnight for which the
+    /// key of the previous day stays, at most 3600; a client passes 0.
+    pub fn advance_server_key(&self, now_unix_s: u64, grace_s: u32) -> Result<()> {
+        Ok(lock(&self.0).advance_server_key(now_unix_s, grace_s)?)
+    }
+
+    /// Server key: UTC day of the current key.
+    pub fn server_key_day(&self) -> Result<u32> {
+        Ok(lock(&self.0).server_key_day()?)
+    }
+}
+
+/// Starts the daily server key from the key of an exchange of purpose `Server` and takes that key out of
+/// `k_c`, which is used up. `day0` is the UTC day of the exchange, the same on client and server. On an error
+/// `k_c` keeps the key.
+#[uniffi::export]
+pub fn pet_server_key_new(k_c: Arc<Secret>, day0: u32) -> Result<Arc<Secret>> {
+    Ok(secret(bridge::pet_server_key(&mut lock(&k_c.0), day0)?))
 }
 
 #[uniffi::export]
@@ -382,17 +535,31 @@ pub fn identity_verify_bundle(
     )?)
 }
 
-/// SHA-384 of the identity key. Two people compare it over a channel the server does not control.
+/// SHA-384 of the identity key: the content of the QR code that the peer scans.
 #[uniffi::export]
 pub fn identity_fingerprint(id_public: Vec<u8>) -> Result<Vec<u8>> {
     Ok(bridge::identity_fingerprint(&id_public)?.to_vec())
 }
 
-/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. Two people compare it
-/// at a distance to detect a swapped key.
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. For display only: it never
+/// makes a peer verified.
 #[uniffi::export]
 pub fn identity_safety_number(own: Vec<u8>, peer: Vec<u8>) -> Result<String> {
     Ok(bridge::identity_safety_number(&own, &peer)?)
+}
+
+/// The 30-digit block of the own identity key, for display on the own screen. The peer types it into
+/// `Peer::VerifiedByDigits`.
+#[uniffi::export]
+pub fn identity_own_digits(own: Vec<u8>) -> Result<String> {
+    Ok(bridge::identity_own_digits(&own)?)
+}
+
+/// Checks a peer's identity key against the fingerprint pinned at an earlier exchange and returns the
+/// fingerprint to store. Without a pin the key is pinned now. `KeyChanged` if the key differs from the pin.
+#[uniffi::export]
+pub fn identity_check_pin(pinned: Option<Vec<u8>>, peer: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::identity_check_pin(pinned.as_deref(), &peer)?.to_vec())
 }
 
 #[uniffi::export]
@@ -440,31 +607,32 @@ impl AkeState {
     }
 }
 
+/// `K`, the largest number of candidate cells of the settings. A batch has `K + canaries` entries.
+#[uniffi::export]
+pub fn pet_max_candidates(config: PetConfig) -> Result<u8> {
+    Ok(bridge::pet_max_candidates(&config.raw())?)
+}
+
 /// Starts one chain per direction and takes the pair key out of `pair_key`, which is used up. `pair_id`
-/// has 16 bytes and comes from the key exchange. Both sides use the same `side_m`, at least 1000. The chains
-/// give no message after `not_after_unix_s`, at most 30 days after `now_unix_s`. B sends at most one message
-/// per grid every `min_interval_s` seconds, not 0. On an error the pair key stays in its object.
+/// has 16 bytes and comes from the key exchange. `dir0` is for runs in which the side that started the key
+/// exchange responds. On an error the pair key stays in its object.
 #[uniffi::export]
 pub fn pet_chains(
     pair_key: Arc<Secret>,
     pair_id: Vec<u8>,
-    side_m: u32,
-    not_after_unix_s: u64,
-    min_interval_s: u32,
+    config: PetConfig,
     now_unix_s: u64,
 ) -> Result<Chains> {
-    let (dir0, dir1) = bridge::pet_chains(
-        &mut lock(&pair_key.0),
-        &pair_id,
-        side_m,
-        not_after_unix_s,
-        min_interval_s,
-        now_unix_s,
-    )?;
+    let (dir0, dir1) =
+        bridge::pet_chains(&mut lock(&pair_key.0), &pair_id, &config.raw(), now_unix_s)?;
     Ok(Chains {
         dir0: Arc::new(Chain(Mutex::new(dir0))),
         dir1: Arc::new(Chain(Mutex::new(dir1))),
     })
+}
+
+fn position(position: Option<Position>) -> Option<(f64, f64)> {
+    position.map(|p| (p.lat, p.lng))
 }
 
 #[uniffi::export]
@@ -475,80 +643,104 @@ impl Chain {
         Ok(Arc::new(Chain(Mutex::new(bridge::Chain::import(&bytes)?))))
     }
 
-    /// Exports the chain so a device can keep it across restarts. Store the bytes like a key.
+    /// Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes like
+    /// a key, on the device only.
     pub fn export(&self) -> Result<Vec<u8>> {
         Ok(lock(&self.0).export()?)
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
-    /// does nothing as long as that counter has not given its message.
+    /// does nothing as long as that counter has not given its batch.
     pub fn advance(&self, to_ctr: u64) -> Result<()> {
         Ok(lock(&self.0).advance(to_ctr)?)
     }
 
-    /// B. Masks the own position, the chain computes its cell. `now_unix_s` is the clock of this device. The
-    /// call moves the chain to the next counter and erases the chain key of this run, so the message cannot be
-    /// created again: keep it until it is sent. `Expired` after the end of the chain, `TooSoon` within the
-    /// minimum interval of the grid.
-    pub fn responder_msg(
+    /// What the chain reports about itself.
+    pub fn status(&self) -> Result<ChainStatus> {
+        let s = lock(&self.0).status()?;
+        Ok(ChainStatus {
+            counter: s.counter,
+            direction: s.direction,
+            not_after_unix_s: s.not_after_unix_s,
+            entries: s.entries,
+            peer_verified: s.peer_verified,
+            tampered: s.tampered,
+        })
+    }
+
+    /// B. Masks the own sticky cell of `position`, or without one a value that matches nothing. `server_key`
+    /// is B's server key of today. Upload on a fixed schedule, never because the position changed. The call
+    /// moves the chain to the next counter, so the batch cannot be created again: keep it until it is sent.
+    /// `Expired` after the end of the chain, `TooSoon` within the minimum interval.
+    pub fn responder_batch(
         &self,
         server_key: Arc<Secret>,
-        grid: u8,
-        lat: f64,
-        lng: f64,
+        position: Option<Position>,
         now_unix_s: u64,
     ) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).responder_msg(&lock(&server_key.0), grid, lat, lng, now_unix_s)?)
+        Ok(lock(&self.0).responder_batch(
+            &lock(&server_key.0),
+            self::position(position),
+            now_unix_s,
+        )?)
     }
 
-    /// A. Masks the own position. A counter gives one message: a second call at the same counter fails with
-    /// `StaleCounter`. The chain stays at this counter until `finish` has read the answer. `Expired` after
-    /// the end of the chain.
-    pub fn initiator_msg(&self, grid: u8, lat: f64, lng: f64, now_unix_s: u64) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).initiator_msg(grid, lat, lng, now_unix_s)?)
+    /// A. Masks every cell near `position`, or without one padding only. Advance the chain to B's counter
+    /// first. A counter gives one batch: a second call fails with `StaleCounter`.
+    pub fn initiator_batch(
+        &self,
+        server_key: Arc<Secret>,
+        position: Option<Position>,
+        now_unix_s: u64,
+    ) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).initiator_batch(
+            &lock(&server_key.0),
+            self::position(position),
+            now_unix_s,
+        )?)
     }
 
-    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
-    /// counter and erases the chain key of this run.
-    pub fn finish(&self, grid: u8, server_message: Vec<u8>) -> Result<bool> {
-        Ok(lock(&self.0).finish(grid, &server_message)?)
+    /// A: true if one of A's candidate cells equals B's cell. A result moves the chain to the next counter.
+    /// `RunTampered` if a canary failed; the chain then refuses every call, store its export too.
+    pub fn finish(&self, server_batch: Vec<u8>) -> Result<bool> {
+        Ok(lock(&self.0).finish(&server_batch)?)
     }
 }
 
-/// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
-/// `at_unix_s` is the server's clock.
+/// Server: keeps a batch from B and returns the new state. `b_key` is the server key of the account that
+/// holds B's role, advanced to `at_unix_s`, the server's clock. `state` is empty before the first batch.
 #[uniffi::export]
 pub fn pet_server_store(
+    b_key: Arc<Secret>,
     state: Vec<u8>,
-    responder_message: Vec<u8>,
+    responder_batch: Vec<u8>,
     at_unix_s: u64,
 ) -> Result<Vec<u8>> {
     Ok(bridge::pet_server_store(
+        &lock(&b_key.0),
         &state,
-        &responder_message,
+        &responder_batch,
         at_unix_s,
     )?)
 }
 
-/// Server: answers a message from A. A message from B that arrived more than `max_age_s` seconds before
-/// `at_unix_s` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
-/// state still has the revision of `state` (`pet_server_revision`).
+/// Server: answers a batch from A. `a_key` and `b_key` are the server keys of the two accounts. A batch from
+/// B that arrived more than `max_age_s` seconds before `at_unix_s` fails with `Expired`. Save the new state
+/// before the answer goes out, and only if the stored state still has the revision of `state`
+/// (`pet_server_revision`).
 #[uniffi::export]
 pub fn pet_server_eval(
-    server_key: Arc<Secret>,
+    a_key: Arc<Secret>,
+    b_key: Arc<Secret>,
     state: Vec<u8>,
-    initiator_message: Vec<u8>,
+    initiator_batch: Vec<u8>,
     at_unix_s: u64,
     max_age_s: u32,
 ) -> Result<ServerAnswer> {
-    let (message, state) = bridge::pet_server_eval(
-        &lock(&server_key.0),
-        &state,
-        &initiator_message,
-        at_unix_s,
-        max_age_s,
-    )?;
-    Ok(ServerAnswer { message, state })
+    let (batch, state) = both(&a_key, &b_key, |a, b| {
+        bridge::pet_server_eval(a, b, &state, &initiator_batch, at_unix_s, max_age_s)
+    })?;
+    Ok(ServerAnswer { batch, state })
 }
 
 /// Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored
@@ -556,6 +748,112 @@ pub fn pet_server_eval(
 #[uniffi::export]
 pub fn pet_server_revision(state: Vec<u8>) -> Result<u64> {
     Ok(bridge::pet_server_revision(&state)?)
+}
+
+/// Server: the counters of the batches from B that A can still answer. The server tells A these.
+#[uniffi::export]
+pub fn pet_server_pending(state: Vec<u8>) -> Result<Vec<u64>> {
+    Ok(bridge::pet_server_pending(&state)?)
+}
+
+/// Client: the registration after a key exchange of purpose `Peer`. `initiator_id` sent `init_message`,
+/// `responder_id` sent `resp_message`. `server_key` is this client's server key of today.
+#[uniffi::export]
+pub fn pet_registration(
+    server_key: Arc<Secret>,
+    initiator_id: Vec<u8>,
+    responder_id: Vec<u8>,
+    init_message: Vec<u8>,
+    resp_message: Vec<u8>,
+) -> Result<Vec<u8>> {
+    Ok(bridge::pet_registration(
+        &lock(&server_key.0),
+        &initiator_id,
+        &responder_id,
+        &init_message,
+        &resp_message,
+    )?)
+}
+
+/// Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
+/// and responder.
+#[uniffi::export]
+pub fn pet_claim(
+    server_key: Arc<Secret>,
+    initiator_id: Vec<u8>,
+    responder_id: Vec<u8>,
+    pair_id: Vec<u8>,
+) -> Result<Vec<u8>> {
+    Ok(bridge::pet_claim(
+        &lock(&server_key.0),
+        &initiator_id,
+        &responder_id,
+        &pair_id,
+    )?)
+}
+
+/// Server: the `pair_id` under which to store a registration and look up an earlier one.
+#[uniffi::export]
+pub fn pet_registration_pair_id(registration: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::pet_registration_pair_id(&registration)?.to_vec())
+}
+
+/// Server: the `pair_id` a claim names.
+#[uniffi::export]
+pub fn pet_claim_pair_id(claim: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::pet_claim_pair_id(&claim)?.to_vec())
+}
+
+fn binding(binding: Option<bridge::PairBinding>) -> Option<PairBinding> {
+    binding.map(|b| PairBinding {
+        pair_id: b.pair_id.to_vec(),
+        initiator: b.initiator.to_vec(),
+        responder: b.responder.to_vec(),
+    })
+}
+
+/// Server: handles a registration from the account with the identity key `sender_id` and the server key
+/// `server_key`. Without `earlier` it returns nothing: store the registration and its sender under
+/// `pet_registration_pair_id`. With the stored registration of that pair it returns the binding once two
+/// different named identities sent the same content. `AuthFailed` for a wrong tag, a sender the registration
+/// does not name, or a pair that `already_bound` says is bound.
+#[uniffi::export]
+pub fn pet_server_register(
+    server_key: Arc<Secret>,
+    sender_id: Vec<u8>,
+    registration: Vec<u8>,
+    at_unix_s: u64,
+    earlier: Option<EarlierRequest>,
+    already_bound: bool,
+) -> Result<Option<PairBinding>> {
+    Ok(binding(bridge::pet_server_register(
+        &lock(&server_key.0),
+        &sender_id,
+        &registration,
+        at_unix_s,
+        earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..])),
+        already_bound,
+    )?))
+}
+
+/// Server: `pet_server_register` for a claim.
+#[uniffi::export]
+pub fn pet_server_claim(
+    server_key: Arc<Secret>,
+    sender_id: Vec<u8>,
+    claim: Vec<u8>,
+    at_unix_s: u64,
+    earlier: Option<EarlierRequest>,
+    already_bound: bool,
+) -> Result<Option<PairBinding>> {
+    Ok(binding(bridge::pet_server_claim(
+        &lock(&server_key.0),
+        &sender_id,
+        &claim,
+        at_unix_s,
+        earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..])),
+        already_bound,
+    )?))
 }
 
 /// Verifies the signature file of a release over its checksum file.
@@ -578,10 +876,27 @@ mod tests {
         assert_eq!(ProximityError::from(11), ProximityError::Expired);
         assert_eq!(ProximityError::from(12), ProximityError::Internal);
         assert_eq!(ProximityError::from(13), ProximityError::TooSoon);
+        assert_eq!(ProximityError::from(14), ProximityError::KeyChanged);
+        assert_eq!(ProximityError::from(15), ProximityError::AuthFailed);
+        assert_eq!(ProximityError::from(16), ProximityError::RunTampered);
+        assert_eq!(ProximityError::from(17), ProximityError::Malformed);
         assert_eq!(
             grid_snap(91.0, 0.0, 10_000),
             Err(ProximityError::InvalidCoordinate)
         );
         assert_eq!(grid_snap(48.2082, 16.3738, 10_000).unwrap(), "33UXP04");
+    }
+
+    /// The same secret as both server keys must not lock its mutex twice.
+    #[test]
+    fn one_secret_for_both_keys_does_not_block() {
+        let key = |byte| {
+            let k_c = Secret::from_bytes(SecretKind::Key, vec![byte; 32]).unwrap();
+            pet_server_key_new(k_c, 19_675).unwrap()
+        };
+        let (a, b) = (key(1), key(2));
+        for (x, y) in [(&a, &a), (&a, &b), (&b, &a)] {
+            assert!(pet_server_eval(x.clone(), y.clone(), vec![], vec![1], 0, 600).is_err());
+        }
     }
 }

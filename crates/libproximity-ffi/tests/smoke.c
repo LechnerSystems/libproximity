@@ -3,11 +3,40 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-/* Checks that the header matches the library: cc smoke.c -I../include -L<target dir> -lproximity */
+/* Checks that the header matches the library: cc smoke.c -I../include -L<target dir> -lproximity
+   The exit code names the check that failed. */
 #include <stdio.h>
 #include <string.h>
 
 #include "libproximity.h"
+
+#define NOW 1700000000ULL
+
+typedef struct {
+    lp_buffer id, signed_bundle;
+    lp_secret *kem;
+} side;
+
+static int make_side(side *s) {
+    lp_buffer kem_public = {0};
+    lp_secret *id_secret = NULL;
+    if (lp_identity_generate(&s->id, &id_secret) != 0 || lp_kem_keypair(&kem_public, &s->kem) != 0) return 1;
+    int code = lp_identity_sign_bundle(id_secret, kem_public.ptr, kem_public.len, NOW - 10, NOW + 10, &s->signed_bundle);
+    lp_secret_free(id_secret);
+    lp_buffer_free(kem_public);
+    return code;
+}
+
+/* A server key from fixed bytes. A real one comes from a key exchange of purpose LP_PURPOSE_SERVER. */
+static lp_secret *server_key(uint8_t fill) {
+    uint8_t bytes[32];
+    lp_secret *k_c = NULL, *key = NULL;
+    memset(bytes, fill, sizeof bytes);
+    if (lp_secret_import(LP_SECRET_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
+    if (lp_pet_server_key_new(k_c, (uint32_t)(NOW / 86400), &key) != 0) key = NULL;
+    lp_secret_free(k_c);
+    return key;
+}
 
 int main(void) {
     lp_buffer a = {0}, b = {0};
@@ -18,37 +47,154 @@ int main(void) {
     uint8_t band = 0;
     if (lp_bands_between(limits, 4, (const char *)a.ptr, (const char *)b.ptr, &band) != 0 || band != 4) return 3;
     if (lp_grid_snap(10000, 91.0, 0.0, &a) != 1) return 4;
+    lp_buffer_free(a);
+    lp_buffer_free(b);
 
     /* Layer 2 takes only the bytes of lp_grid_snap_sticky, never a bare reference. */
-    const lp_limit_config config = {70, 3600, 6, 3, 86400, 2, 86400};
-    lp_buffer sticky = {0}, ref = {0}, state = {0};
+    const lp_limit_config config = {70, 3600, 6, 3, 86400, 2, 86400, 0};
+    const lp_limit_config cold = {70, 3600, 6, 3, 86400, 2, 86400, 3600};
+    lp_buffer sticky = {0}, ref = {0}, state = {0}, queried = {0};
     uint8_t decision = 0;
-    if (lp_grid_snap_sticky(10000, NULL, 0, 48.2082, 16.3738, 200, 1700000000, 600, &sticky, &ref) != 0) return 9;
+    if (lp_grid_snap_sticky(10000, NULL, 0, 48.2082, 16.3738, 200, NOW, 600, &sticky, &ref) != 0) return 9;
     if (strcmp((const char *)ref.ptr, "33UXP04") != 0) return 10;
-    if (lp_limits_check_move(&config, NULL, 0, ref.ptr, ref.len, 1700000000, &decision, &state) != 4) return 11;
-    if (lp_limits_check_move(&config, NULL, 0, sticky.ptr, sticky.len, 1700000000, &decision, &state) != 0 || decision != 0) return 12;
+    if (lp_limits_check_move(&config, NULL, 0, ref.ptr, ref.len, NOW, &decision, &state) != 4) return 11;
+    if (lp_limits_check_move(&config, NULL, 0, sticky.ptr, sticky.len, NOW, &decision, &state) != 0 || decision != 0) return 12;
     const uint8_t target[16] = {0};
-    lp_buffer queried = {0};
-    if (lp_limits_check_query(&config, state.ptr, state.len, target, 1700000100, &decision, &queried) != 0 || decision != 0) return 13;
+    if (lp_limits_check_query(&config, state.ptr, state.len, target, NOW + 100, &decision, &queried) != 0 || decision != 0) return 13;
+    lp_buffer_free(queried);
+    /* Within the cold start a new account gets degraded answers. */
+    if (lp_limits_check_query(&cold, state.ptr, state.len, target, NOW + 100, &decision, &queried) != 0 || decision != 1) return 14;
+    lp_buffer_free(queried);
     lp_buffer_free(sticky);
     lp_buffer_free(ref);
     lp_buffer_free(state);
-    lp_buffer_free(queried);
 
+    /* A secret leaves the library only through an export, and the export can be loaded again. */
     lp_buffer pub = {0}, exported = {0};
     lp_secret *sec = NULL, *again = NULL;
     if (lp_kem_keypair(&pub, &sec) != 0 || pub.len != 1668) return 5;
-    /* A secret leaves the library only through an export, and the export can be loaded again. */
     if (lp_secret_export(sec, &exported) != 0) return 6;
     if (lp_secret_import(LP_SECRET_KEM, exported.ptr, exported.len, &again) != 0) return 7;
     if (lp_secret_import(LP_SECRET_IDENTITY, exported.ptr, exported.len, &again) == 0) return 8;
-
-    lp_buffer_free(a);
-    lp_buffer_free(b);
     lp_buffer_free(pub);
     lp_buffer_free(exported);
     lp_secret_free(sec);
     lp_secret_free(again);
+
+    /* Layer 3. Alice scans Bob's QR code, Bob types Alice's digits, and a pinned key that changed is refused. */
+    side alice = {0}, bob = {0};
+    if (make_side(&alice) != 0 || make_side(&bob) != 0) return 20;
+    uint8_t alice_print[48], bob_print[48], pinned[48];
+    lp_buffer digits = {0};
+    if (lp_identity_fingerprint(alice.id.ptr, alice.id.len, alice_print) != 0) return 21;
+    if (lp_identity_fingerprint(bob.id.ptr, bob.id.len, bob_print) != 0) return 21;
+    if (lp_identity_own_digits(alice.id.ptr, alice.id.len, &digits) != 0 || strlen((const char *)digits.ptr) != 30) return 22;
+    if (lp_identity_check_pin(false, NULL, bob.id.ptr, bob.id.len, pinned) != 0 || memcmp(pinned, bob_print, 48) != 0) return 23;
+    if (lp_identity_check_pin(true, alice_print, bob.id.ptr, bob.id.len, pinned) != 14) return 24;
+
+    lp_ake_state *alice_state = NULL, *bob_state = NULL;
+    lp_buffer init = {0}, resp = {0}, confirm = {0};
+    lp_secret *alice_key = NULL, *bob_key = NULL;
+    uint8_t pair_id[16], bob_pair_id[16];
+    if (lp_ake_start(LP_PURPOSE_PEER, alice.kem, alice.signed_bundle.ptr, alice.signed_bundle.len, alice.id.ptr, alice.id.len,
+                     LP_PEER_QR, bob.id.ptr, bob.id.len, alice_print, 48, bob.signed_bundle.ptr, bob.signed_bundle.len,
+                     NOW, &alice_state, &init) != 14) return 25;
+    if (lp_ake_start(LP_PURPOSE_PEER, alice.kem, alice.signed_bundle.ptr, alice.signed_bundle.len, alice.id.ptr, alice.id.len,
+                     LP_PEER_QR, bob.id.ptr, bob.id.len, bob_print, 48, bob.signed_bundle.ptr, bob.signed_bundle.len,
+                     NOW, &alice_state, &init) != 0) return 26;
+    if (lp_ake_respond(LP_PURPOSE_PEER, bob.kem, bob.signed_bundle.ptr, bob.signed_bundle.len, bob.id.ptr, bob.id.len,
+                       LP_PEER_DIGITS, alice.id.ptr, alice.id.len, digits.ptr, digits.len - 1,
+                       alice.signed_bundle.ptr, alice.signed_bundle.len, init.ptr, init.len, NOW, &bob_state, &resp) != 0) return 27;
+    if (lp_ake_finish(alice_state, resp.ptr, resp.len, &alice_key, pair_id, &confirm) != 0) return 28;
+    if (lp_ake_confirm(bob_state, confirm.ptr, confirm.len, &bob_key, bob_pair_id) != 0) return 29;
+    if (memcmp(pair_id, bob_pair_id, 16) != 0) return 30;
+
+    /* Both register the pair. The server binds it once both identities sent the same registration. */
+    lp_secret *alice_srv = server_key(1), *bob_srv = server_key(2);
+    if (alice_srv == NULL || bob_srv == NULL) return 31;
+    lp_buffer from_alice = {0}, from_bob = {0};
+    if (lp_pet_registration(alice_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, init.ptr, init.len, resp.ptr, resp.len, &from_alice) != 0) return 32;
+    if (lp_pet_registration(bob_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, init.ptr, init.len, resp.ptr, resp.len, &from_bob) != 0) return 32;
+    uint8_t named[16], bound_pair[16], initiator[48], responder[48];
+    bool bound = true;
+    if (lp_pet_registration_pair_id(from_alice.ptr, from_alice.len, named) != 0 || memcmp(named, pair_id, 16) != 0) return 33;
+    if (lp_pet_server_register(alice_srv, alice.id.ptr, alice.id.len, from_alice.ptr, from_alice.len, NOW, false, NULL, 0, NULL, 0, false,
+                               &bound, bound_pair, initiator, responder) != 0 || bound) return 34;
+    if (lp_pet_server_register(bob_srv, bob.id.ptr, bob.id.len, from_bob.ptr, from_bob.len, NOW, true, from_alice.ptr, from_alice.len,
+                               alice.id.ptr, alice.id.len, false, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
+    if (memcmp(bound_pair, pair_id, 16) != 0 || memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 36;
+
+    /* Alice started the exchange, so Bob responds in direction 1 and Alice asks. */
+    lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 60};
+    if (lp_pet_max_candidates(&pet, &pet.canaries) != 0 || pet.canaries == 0) return 40;
+    lp_chain *alice_dir0 = NULL, *alice_chain = NULL, *bob_dir0 = NULL, *bob_chain = NULL;
+    if (lp_pet_chains(alice_key, pair_id, &pet, NOW, &alice_dir0, &alice_chain) != 0) return 41;
+    if (lp_pet_chains(bob_key, pair_id, &pet, NOW, &bob_dir0, &bob_chain) != 0) return 41;
+    uint64_t counter = 0, not_after = 0;
+    uint8_t direction = 0, entries = 0;
+    bool verified = false, tampered = true;
+    if (lp_pet_chain_status(alice_chain, &counter, &direction, &not_after, &entries, &verified, &tampered) != 0) return 42;
+    if (direction != 1 || entries != 2 * pet.canaries || !verified || tampered) return 43;
+
+    lp_buffer from_b = {0}, from_a = {0}, answer = {0}, pending = {0};
+    lp_buffer server = {0}, next = {0};
+    bool close = false;
+    if (lp_pet_chain_advance(bob_chain, 1) != 0) return 44;
+    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 60, &from_b) != 0) return 45;
+    /* A batch whose tag does not match is refused. */
+    from_b.ptr[from_b.len - 1] ^= 1;
+    if (lp_pet_server_store(bob_srv, NULL, 0, from_b.ptr, from_b.len, NOW + 60, &server) != 15) return 46;
+    from_b.ptr[from_b.len - 1] ^= 1;
+    if (lp_pet_server_store(bob_srv, NULL, 0, from_b.ptr, from_b.len, NOW + 60, &server) != 0) return 47;
+    if (lp_pet_server_pending(server.ptr, server.len, &pending) != 0 || pending.len != 8 || pending.ptr[7] != 1) return 48;
+    if (lp_pet_chain_advance(alice_chain, 1) != 0) return 49;
+    if (lp_pet_initiator_batch(alice_chain, alice_srv, true, 48.2100, 16.3770, NOW + 60, &from_a) != 0) return 50;
+    if (lp_pet_server_eval(alice_srv, bob_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 60, 600, &answer, &next) != 0) return 51;
+    if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 0 || !close) return 52;
+    lp_buffer_free(from_b);
+    lp_buffer_free(from_a);
+    lp_buffer_free(answer);
+    lp_buffer_free(server);
+
+    /* A server that changes every entry of its answer is caught by the canaries. */
+    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 120, &from_b) != 0) return 53;
+    if (lp_pet_server_store(bob_srv, next.ptr, next.len, from_b.ptr, from_b.len, NOW + 120, &server) != 0) return 54;
+    if (lp_pet_initiator_batch(alice_chain, alice_srv, false, 0, 0, NOW + 120, &from_a) != 0) return 55;
+    lp_buffer_free(next);
+    if (lp_pet_server_eval(alice_srv, bob_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 120, 600, &answer, &next) != 0) return 56;
+    /* The values start after 28 bytes and have 5 bytes each. */
+    for (size_t i = 28 + 4; i < answer.len; i += 5) answer.ptr[i] ^= 1;
+    if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 16) return 57;
+    if (lp_pet_chain_status(alice_chain, &counter, &direction, &not_after, &entries, &verified, &tampered) != 0 || !tampered) return 58;
+
+    lp_buffer_free(from_b);
+    lp_buffer_free(from_a);
+    lp_buffer_free(answer);
+    lp_buffer_free(server);
+    lp_buffer_free(next);
+    lp_buffer_free(pending);
+    lp_buffer_free(from_alice);
+    lp_buffer_free(from_bob);
+    lp_buffer_free(init);
+    lp_buffer_free(resp);
+    lp_buffer_free(confirm);
+    lp_buffer_free(digits);
+    lp_buffer_free(alice.id);
+    lp_buffer_free(alice.signed_bundle);
+    lp_buffer_free(bob.id);
+    lp_buffer_free(bob.signed_bundle);
+    lp_pet_chain_free(alice_dir0);
+    lp_pet_chain_free(alice_chain);
+    lp_pet_chain_free(bob_dir0);
+    lp_pet_chain_free(bob_chain);
+    lp_ake_state_free(alice_state);
+    lp_ake_state_free(bob_state);
+    lp_secret_free(alice_key);
+    lp_secret_free(bob_key);
+    lp_secret_free(alice_srv);
+    lp_secret_free(bob_srv);
+    lp_secret_free(alice.kem);
+    lp_secret_free(bob.kem);
     puts("ok");
     return 0;
 }

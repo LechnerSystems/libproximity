@@ -6,21 +6,19 @@
 //! Release signature: ECDSA P-384 and ML-DSA-87 over the SHA-384 checksums of all package files.
 
 use crate::Error;
-use crate::pairing::identity::{self, IdentityKey, IdentitySecret};
+use crate::pairing::identity::{self, IdentityKey, IdentitySecret, signed_message};
 use crate::pairing::{ECDSA_SIG_LEN, HEADER_LEN, MLDSA_SIG_LEN};
-use crate::wire::{SUITE, message};
 
-/// Context of the ML-DSA signature and prefix of the ECDSA message. It differs from the context of
-/// signed KEM keys, so a release key and an identity key never sign the same input.
-const RELEASE_CONTEXT: &[u8] = b"libproximity/v1/release";
+/// Context of the hybrid signature. It differs from the context of signed KEM keys, so a release key and
+/// an identity key never sign the same input.
+const RELEASE_CONTEXT: &[u8] = b"libproximity/v2/release";
 
-message!(
-    /// The signature file of a release.
+signed_message!(
+    /// The signature file of a release, format version 2. Signatures of earlier tags stay verifiable with
+    /// the tool of that tag.
     ReleaseSignature,
     HEADER_LEN + ECDSA_SIG_LEN + MLDSA_SIG_LEN,
-    Some(SUITE),
-    0x0A,
-    |_| Ok(())
+    0x0A
 );
 
 /// Verifies the signature file of a release. `checksums` is the checksum file as published.
@@ -50,7 +48,7 @@ mod tests {
         let checksums = b"0a1b...  libproximity-0.1.0.crate\n";
         let signature = sign(checksums, &secret).unwrap();
         assert_eq!(signature.as_bytes().len(), 4726);
-        assert_eq!(&signature.as_bytes()[..3], &[0x01, 0x01, 0x0A]);
+        assert_eq!(&signature.as_bytes()[..3], &[0x02, 0x01, 0x0A]);
         assert_eq!(
             verify(
                 checksums,
@@ -67,6 +65,14 @@ mod tests {
         assert_eq!(
             verify(checksums, &signature, &other_key),
             Err(Error::SignatureInvalid)
+        );
+
+        // A receiver accepts only version 2.
+        let mut v1 = signature.as_bytes().to_vec();
+        v1[0] = 0x01;
+        assert_eq!(
+            ReleaseSignature::from_bytes(&v1).unwrap_err(),
+            Error::UnsupportedVersion
         );
     }
 }

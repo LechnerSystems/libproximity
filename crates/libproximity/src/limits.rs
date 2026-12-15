@@ -21,6 +21,7 @@
 //!     query_window_s: Some(86_400),
 //!     max_accounts_per_origin: Some(2),
 //!     sybil_window_s: Some(86_400),
+//!     cold_start_s: None, // optional
 //! })?;
 //! let grid = Grid::default();
 //! // Only a cell from `snap_sticky` is accepted. `None`: the account has no position yet.
@@ -43,6 +44,9 @@
 use crate::Error;
 use crate::grid::{Cell, StickyCell, haversine_m};
 use crate::wire::{Reader, TYPE_LIMIT_STATE, TYPE_SYBIL_STATE, VERSION};
+
+/// Format version of [`LimitState`]. Version 2 added the time of the first accepted position.
+const LIMIT_STATE_VERSION: u8 = 0x02;
 
 /// Identifier of a queried account, chosen by the application.
 pub type TargetId = [u8; 16];
@@ -67,7 +71,8 @@ pub enum Decision {
     Deny = 2,
 }
 
-/// Thresholds of the rules. There are no default values: every field must be set and non-zero.
+/// Thresholds of the rules. There are no default values: every field must be set and non-zero, except the
+/// optional `cold_start_s`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LimitConfig {
     /// Speed between two accepted positions above which a move counts as spoofed, in metres per second.
@@ -84,6 +89,10 @@ pub struct LimitConfig {
     pub max_accounts_per_origin: Option<u32>,
     /// Window for `max_accounts_per_origin`, in seconds.
     pub sybil_window_s: Option<u32>,
+    /// Optional. Queries of an account return `Degrade` until its first accepted position is this many
+    /// seconds old. It gives honest new users coarser answers at first and slows an attacker only if it
+    /// does not create its accounts early. `None` or 0 turns it off.
+    pub cold_start_s: Option<u32>,
 }
 
 /// A validated configuration.
@@ -96,6 +105,7 @@ pub struct LimitPolicy {
     query_window_s: i64,
     max_accounts_per_origin: usize,
     sybil_window_s: i64,
+    cold_start_s: i64,
 }
 
 impl LimitPolicy {
@@ -110,6 +120,7 @@ impl LimitPolicy {
             query_window_s: i64::from(set(config.query_window_s)?),
             max_accounts_per_origin: set(config.max_accounts_per_origin)? as usize,
             sybil_window_s: i64::from(set(config.sybil_window_s)?),
+            cold_start_s: i64::from(config.cold_start_s.unwrap_or(0)),
         })
     }
 }
@@ -118,6 +129,8 @@ impl LimitPolicy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LimitState {
     locked_until: i64,
+    /// Time of the first accepted position, for `cold_start_s`.
+    first_accepted: Option<i64>,
     last: Option<(Cell, i64)>,
     /// Different own cells of the last hour with the time of the last visit.
     cells: Vec<(Cell, i64)>,
@@ -174,6 +187,7 @@ pub fn check_move(
         }
     }
     s.last = Some((*to, at_unix_s));
+    s.first_accepted.get_or_insert(at_unix_s);
     s.cells.retain(|&(c, t)| c != *to && at_unix_s - t < HOUR_S);
     s.cells.push((*to, at_unix_s));
     // One entry above the threshold is enough to know that it is exceeded.
@@ -221,8 +235,11 @@ pub fn check_query(
         .iter()
         .filter(|&&(_, t)| at_unix_s - t < HOUR_S)
         .count();
+    let cold = p.cold_start_s > 0
+        && s.first_accepted
+            .is_none_or(|first| at_unix_s - first < p.cold_start_s);
     (
-        if recent_cells > p.max_cells_per_hour {
+        if recent_cells > p.max_cells_per_hour || cold {
             Decision::Degrade
         } else {
             Decision::Allow
@@ -252,11 +269,19 @@ pub fn check_sybil(
 }
 
 impl LimitState {
-    /// Format v1: version, type `0x0B`, lockout end i64, last position (flag, cell, time), cells (u16 count, each cell and time),
-    /// queries (u16 count, each target 16 B, cell and time). A cell is a length byte and its MGRS reference.
+    /// Format v2: version `0x02`, type `0x0B`, lockout end i64, first accepted position (flag, time), last
+    /// position (flag, cell, time), cells (u16 count, each cell and time), queries (u16 count, each target
+    /// 16 B, cell and time). A cell is a length byte and its MGRS reference.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = vec![VERSION, TYPE_LIMIT_STATE];
+        let mut out = vec![LIMIT_STATE_VERSION, TYPE_LIMIT_STATE];
         out.extend(self.locked_until.to_be_bytes());
+        match self.first_accepted {
+            Some(t) => {
+                out.push(1);
+                out.extend(t.to_be_bytes());
+            }
+            None => out.push(0),
+        }
         match &self.last {
             Some((cell, t)) => {
                 out.push(1);
@@ -284,8 +309,13 @@ impl LimitState {
         if bytes.is_empty() {
             return Ok(LimitState::default());
         }
-        let mut r = Reader::header(bytes, None, TYPE_LIMIT_STATE)?;
+        let mut r = Reader::header_of_version(bytes, LIMIT_STATE_VERSION, None, TYPE_LIMIT_STATE)?;
         let locked_until = r.i64()?;
+        let first_accepted = match r.u8()? {
+            0 => None,
+            1 => Some(r.i64()?),
+            _ => return Err(Error::Malformed),
+        };
         let last = match r.u8()? {
             0 => None,
             1 => Some((get_cell(&mut r)?, r.i64()?)),
@@ -302,6 +332,7 @@ impl LimitState {
         r.end()?;
         Ok(LimitState {
             locked_until,
+            first_accepted,
             last,
             cells,
             queries,
@@ -353,8 +384,8 @@ mod tests {
     use super::*;
     use crate::grid::{Grid, LatLng};
 
-    fn policy() -> LimitPolicy {
-        LimitPolicy::new(LimitConfig {
+    fn config() -> LimitConfig {
+        LimitConfig {
             max_speed_m_s: Some(70),
             lockout_s: Some(600),
             max_cells_per_hour: Some(3),
@@ -362,8 +393,12 @@ mod tests {
             query_window_s: Some(86_400),
             max_accounts_per_origin: Some(2),
             sybil_window_s: Some(3600),
-        })
-        .unwrap()
+            cold_start_s: None,
+        }
+    }
+
+    fn policy() -> LimitPolicy {
+        LimitPolicy::new(config()).unwrap()
     }
 
     /// The cell of a first position: `snap_sticky` without a previous cell.
@@ -383,6 +418,7 @@ mod tests {
             query_window_s: Some(86_400),
             max_accounts_per_origin: Some(2),
             sybil_window_s: Some(3600),
+            cold_start_s: None,
         };
         assert!(LimitPolicy::new(full).is_ok());
         assert_eq!(
@@ -531,6 +567,35 @@ mod tests {
     }
 
     #[test]
+    fn cold_start_degrades_new_accounts() {
+        let p = LimitPolicy::new(LimitConfig {
+            cold_start_s: Some(3600),
+            ..config()
+        })
+        .unwrap();
+        let (_, s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.37), 1000);
+        assert_eq!(check_query(&p, &s, [1; 16], 1000).0, Decision::Degrade);
+        assert_eq!(
+            check_query(&p, &s, [1; 16], 1000 + 3599).0,
+            Decision::Degrade
+        );
+        assert_eq!(check_query(&p, &s, [1; 16], 1000 + 3600).0, Decision::Allow);
+        // The first position counts, not the last one.
+        let (_, s) = check_move(&p, &s, &cell(48.2, 16.5), 1000 + 3000);
+        assert_eq!(check_query(&p, &s, [1; 16], 1000 + 3600).0, Decision::Allow);
+        // Off by default.
+        let (_, s) = check_move(&policy(), &LimitState::default(), &cell(48.2, 16.37), 1000);
+        assert_eq!(check_query(&policy(), &s, [1; 16], 1000).0, Decision::Allow);
+    }
+
+    #[test]
+    fn version_1_state_is_refused() {
+        let mut v1 = vec![0x01, 0x0B];
+        v1.extend([0; 8 + 1 + 2 + 2]);
+        assert_eq!(LimitState::from_bytes(&v1), Err(Error::UnsupportedVersion));
+    }
+
+    #[test]
     fn sybil_signals_without_blocking() {
         let p = policy();
         let mut s = SybilState::default();
@@ -549,9 +614,9 @@ mod tests {
     /// The empty states of format version 1. If this fails, the format changed and needs a new version byte.
     #[test]
     fn empty_states_have_known_bytes() {
-        // Version, type, lockout end i64, no last position, no cells, no queries.
-        let mut limit = vec![0x01, 0x0B];
-        limit.extend([0; 8 + 1 + 2 + 2]);
+        // Version 2, type, lockout end i64, no first position, no last position, no cells, no queries.
+        let mut limit = vec![0x02, 0x0B];
+        limit.extend([0; 8 + 1 + 1 + 2 + 2]);
         assert_eq!(LimitState::default().to_bytes(), limit);
         assert_eq!(SybilState::default().to_bytes(), [0x01, 0x0C, 0, 0]);
     }
@@ -569,12 +634,16 @@ mod tests {
             Err(Error::Malformed)
         );
         assert_eq!(
-            LimitState::from_bytes(&[2, TYPE_LIMIT_STATE]),
+            LimitState::from_bytes(&[3, TYPE_LIMIT_STATE]),
             Err(Error::UnsupportedVersion)
         );
 
         let (_, sybil) = check_sybil(&p, &SybilState::default(), [4; 16], 5);
         assert_eq!(SybilState::from_bytes(&sybil.to_bytes()), Ok(sybil));
-        assert_eq!(SybilState::from_bytes(&s.to_bytes()), Err(Error::Malformed));
+        // A limit state has another version and type than a Sybil state.
+        assert_eq!(
+            SybilState::from_bytes(&s.to_bytes()),
+            Err(Error::UnsupportedVersion)
+        );
     }
 }

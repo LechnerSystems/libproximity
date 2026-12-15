@@ -5,9 +5,9 @@
 
 //! Node.js binding. Every function goes through the C ABI of `libproximity-ffi`.
 //!
-//! Public keys, messages and stored states are `Buffer`s in the message format v1. Cells are MGRS
-//! references. Secret keys are `Secret` objects: their bytes stay in the memory of the library unless the
-//! application exports them.
+//! Public keys, messages and stored states are `Buffer`s in the message format of the whitepaper. Cells are
+//! MGRS references. Secret keys are `Secret` objects: their bytes stay in the memory of the library unless
+//! the application exports them.
 //!
 //! 64-bit numbers are `bigint`. A number that is not a whole number in the range of its parameter throws
 //! `InvalidConfig`. A failure throws an `Error` whose `code` is the number from the error model.
@@ -70,7 +70,9 @@ pub struct StickyCell {
     pub cell_ref: String,
 }
 
-/// Thresholds of the limits. There are no default values: every field must be larger than 0.
+/// Thresholds of the limits. There are no default values: every field must be larger than 0, except the
+/// optional `coldStartS`. Within `coldStartS` of the first accepted position a query is at most degraded;
+/// 0 or a missing value turns that off.
 #[napi(object)]
 pub struct LimitConfig {
     pub max_speed_m_s: f64,
@@ -80,6 +82,7 @@ pub struct LimitConfig {
     pub query_window_s: f64,
     pub max_accounts_per_origin: f64,
     pub sybil_window_s: f64,
+    pub cold_start_s: Option<f64>,
 }
 
 impl LimitConfig {
@@ -92,6 +95,7 @@ impl LimitConfig {
             query_window_s: whole(env, self.query_window_s)?,
             max_accounts_per_origin: whole(env, self.max_accounts_per_origin)?,
             sybil_window_s: whole(env, self.sybil_window_s)?,
+            cold_start_s: whole(env, self.cold_start_s.unwrap_or(0.0))?,
         })
     }
 }
@@ -137,8 +141,10 @@ pub enum SecretKind {
     Identity = 1,
     /// The secret of a KEM key pair.
     Kem = 2,
-    /// A pair key or a server key, 32 bytes.
+    /// A key from a key exchange or another channel, 32 bytes.
     Key = 3,
+    /// The daily server key of the equality test, from `petServerKeyNew`.
+    ServerKey = 4,
 }
 
 /// What a key exchange is for. Both sides must name the same purpose.
@@ -146,8 +152,19 @@ pub enum SecretKind {
 pub enum Purpose {
     /// Two parties agree on a pair key.
     Peer = 1,
-    /// A client and the server agree on the server key of the equality test.
+    /// A client and the server agree on the key behind the server key of the equality test.
     Server = 2,
+}
+
+/// How the identity key of the peer of a key exchange was checked.
+#[napi]
+pub enum PeerCheck {
+    /// Not at all: the key as the server delivered it. No proof.
+    Unverified = 1,
+    /// The proof is the 48-byte fingerprint scanned from the peer's QR code.
+    Qr = 2,
+    /// The proof is the 30-digit block typed from the peer's screen, as UTF-8 bytes. Spaces are ignored.
+    Digits = 3,
 }
 
 /// A secret key in the memory of the library. Objects that came from one call share one key, which is
@@ -169,6 +186,16 @@ impl Secret {
     }
 }
 
+/// Calls `f` with the content of two secrets, which may be the same object.
+fn both<T>(a: &Secret, b: &Secret, f: impl FnOnce(&bridge::Secret, &bridge::Secret) -> T) -> T {
+    if Arc::ptr_eq(&a.0, &b.0) {
+        let guard = a.get();
+        f(&guard, &guard)
+    } else {
+        f(&a.get(), &b.get())
+    }
+}
+
 #[napi]
 impl Secret {
     /// Loads an exported secret and overwrites `bytes`, a `Buffer`, with zeros. `kind` is a value of
@@ -187,6 +214,29 @@ impl Secret {
     pub fn export(&self, env: &Env) -> Result<Buffer> {
         Ok(js(env, self.get().export())?.into())
     }
+
+    /// Server key: moves it to the UTC day of `nowUnixS`. `graceS` is the time after midnight for which the
+    /// key of the previous day stays, at most 3600; a client passes 0.
+    #[napi]
+    pub fn advance_server_key(&self, env: &Env, now_unix_s: BigInt, grace_s: f64) -> Result<()> {
+        let (now, grace) = (unsigned(env, &now_unix_s)?, whole(env, grace_s)?);
+        js(env, self.get().advance_server_key(now, grace))
+    }
+
+    /// Server key: UTC day of the current key.
+    #[napi]
+    pub fn server_key_day(&self, env: &Env) -> Result<u32> {
+        js(env, self.get().server_key_day())
+    }
+}
+
+/// Starts the daily server key from the key of an exchange of purpose `Server` and takes that key out of
+/// `kC`, which is used up. `day0` is the UTC day of the exchange, the same on client and server. On an error
+/// `kC` keeps the key.
+#[napi]
+pub fn pet_server_key_new(env: &Env, k_c: &Secret, day0: f64) -> Result<Secret> {
+    let day0 = whole(env, day0)?;
+    Ok(js(env, bridge::pet_server_key(&mut k_c.get(), day0))?.into())
 }
 
 /// A public key and its secret.
@@ -218,12 +268,22 @@ impl KeyPair {
     }
 }
 
-/// The own signed bundle and identity key, then the identity key and signed bundle of the peer.
+/// The peer of a key exchange: how its key was checked (`PeerCheck`), its identity key and the proof. The
+/// agreed key and the chains made from it are verified only if the peer is. A proof that does not match the
+/// key throws `KeyChanged`.
+#[napi(object)]
+pub struct Peer {
+    pub check: PeerCheck,
+    pub identity_key: Buffer,
+    pub proof: Option<Buffer>,
+}
+
+/// The own signed bundle and identity key, then the peer and its signed bundle.
 #[napi(object)]
 pub struct AkeParties {
     pub own_signed: Buffer,
     pub own_id: Buffer,
-    pub peer_id: Buffer,
+    pub peer: Peer,
     pub peer_signed: Buffer,
 }
 
@@ -239,7 +299,13 @@ impl AkeParties {
             own_secret,
             own_signed: &self.own_signed,
             own_id: &self.own_id,
-            peer_id: &self.peer_id,
+            peer_kind: match self.peer.check {
+                PeerCheck::Unverified => bridge::PEER_UNVERIFIED,
+                PeerCheck::Qr => bridge::PEER_QR,
+                PeerCheck::Digits => bridge::PEER_DIGITS,
+            },
+            peer_id: &self.peer.identity_key,
+            peer_proof: self.peer.proof.as_deref().unwrap_or_default(),
             peer_signed: &self.peer_signed,
         })
     }
@@ -255,7 +321,7 @@ pub struct AkeResult {
 
 #[napi]
 impl AkeResult {
-    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     #[napi(getter)]
     pub fn pair_key(&self) -> Secret {
         self.pair_key.clone()
@@ -282,7 +348,7 @@ pub struct Pair {
 
 #[napi]
 impl Pair {
-    /// The agreed key: the pair key, or the server key after an exchange with the server.
+    /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     #[napi(getter)]
     pub fn pair_key(&self) -> Secret {
         self.pair_key.clone()
@@ -295,10 +361,75 @@ impl Pair {
     }
 }
 
+/// Settings of the chains of a pair. There are no default values. `sideM`, `radiusM`, `marginM` and
+/// `canaries` must be the same on both sides; `canaries` equal to `petMaxCandidates` is recommended. The
+/// chains give no batch after `notAfterUnixS`, at most 30 days after the start, and B sends at most one
+/// batch every `minIntervalS` seconds.
+#[napi(object)]
+pub struct PetConfig {
+    pub side_m: f64,
+    pub radius_m: f64,
+    pub margin_m: f64,
+    pub slot_s: f64,
+    pub canaries: f64,
+    pub not_after_unix_s: BigInt,
+    pub min_interval_s: f64,
+}
+
+impl PetConfig {
+    fn raw(&self, env: &Env) -> Result<bridge::PetConfig> {
+        Ok(bridge::PetConfig {
+            side_m: whole(env, self.side_m)?,
+            radius_m: whole(env, self.radius_m)?,
+            margin_m: whole(env, self.margin_m)?,
+            slot_s: whole(env, self.slot_s)?,
+            canaries: whole(env, self.canaries)?,
+            not_after_unix_s: unsigned(env, &self.not_after_unix_s)?,
+            min_interval_s: whole(env, self.min_interval_s)?,
+        })
+    }
+}
+
+/// A position in degrees.
+#[napi(object)]
+pub struct Position {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+/// What a chain reports about itself. `entries` is `K + C`. `peerVerified`: the key exchange ran with a
+/// verified peer. `tampered`: a canary failed, every later call throws `RunTampered`, and the parties need a
+/// new key exchange.
+#[napi(object)]
+pub struct ChainStatus {
+    pub counter: BigInt,
+    pub direction: u8,
+    pub not_after_unix_s: BigInt,
+    pub entries: u8,
+    pub peer_verified: bool,
+    pub tampered: bool,
+}
+
 #[napi(object)]
 pub struct ServerAnswer {
-    pub message: Buffer,
+    pub batch: Buffer,
     pub state: Buffer,
+}
+
+/// An earlier registration or claim that the server stored, with the identity key of its sender.
+#[napi(object)]
+pub struct EarlierRequest {
+    pub message: Buffer,
+    pub sender_id: Buffer,
+}
+
+/// A pair bound to two identities, given by the 48-byte fingerprints of their identity keys. In direction 0
+/// the initiator of the key exchange responds, in direction 1 the responder.
+#[napi(object)]
+pub struct PairBinding {
+    pub pair_id: Buffer,
+    pub initiator: Buffer,
+    pub responder: Buffer,
 }
 
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
@@ -446,7 +577,7 @@ pub fn identity_verify_bundle(
     )
 }
 
-/// SHA-384 of the identity key. Two people compare it over a channel the server does not control.
+/// SHA-384 of the identity key: the content of the QR code that the peer scans.
 #[napi]
 pub fn identity_fingerprint(env: &Env, id_public: &[u8]) -> Result<Buffer> {
     Ok(js(env, bridge::identity_fingerprint(id_public))?
@@ -454,11 +585,29 @@ pub fn identity_fingerprint(env: &Env, id_public: &[u8]) -> Result<Buffer> {
         .into())
 }
 
-/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. Two people compare it
-/// at a distance to detect a swapped key.
+/// Safety number of two identity keys: 60 digits, the same whichever key is `own`. For display only: it
+/// never makes a peer verified.
 #[napi]
 pub fn identity_safety_number(env: &Env, own: &[u8], peer: &[u8]) -> Result<String> {
     js(env, bridge::identity_safety_number(own, peer))
+}
+
+/// The 30-digit block of the own identity key, for display on the own screen. The peer types it in as the
+/// proof of `PeerCheck.Digits`.
+#[napi]
+pub fn identity_own_digits(env: &Env, own: &[u8]) -> Result<String> {
+    js(env, bridge::identity_own_digits(own))
+}
+
+/// Checks a peer's identity key against the fingerprint pinned at an earlier exchange and returns the
+/// fingerprint to store. Without a pin (`null`) the key is pinned now. Throws `KeyChanged` if the key differs.
+#[napi]
+pub fn identity_check_pin(env: &Env, pinned: Option<Buffer>, peer: &[u8]) -> Result<Buffer> {
+    Ok(
+        js(env, bridge::identity_check_pin(pinned.as_deref(), peer))?
+            .to_vec()
+            .into(),
+    )
 }
 
 #[napi]
@@ -543,36 +692,37 @@ impl AkeState {
     }
 }
 
+/// `K`, the largest number of candidate cells of the settings. A batch has `K + canaries` entries.
+#[napi]
+pub fn pet_max_candidates(env: &Env, config: PetConfig) -> Result<u8> {
+    js(env, bridge::pet_max_candidates(&config.raw(env)?))
+}
+
 /// Chain key of one direction.
 #[napi]
 pub struct Chain(bridge::Chain);
 
 /// Starts the chains of direction 0 and 1 and takes the pair key out of `pairKey`, which is used up.
-/// `pairId` has 16 bytes and comes from the key exchange. Both sides use the same `sideM`, at least 1000.
-/// The chains give no message after `notAfterUnixS`, at most 30 days after `nowUnixS`. B sends at most one
-/// message per grid every `minIntervalS` seconds, not 0. On an error the pair key stays in its object.
+/// `pairId` has 16 bytes and comes from the key exchange. Direction 0 is for runs in which the side that
+/// started the key exchange responds. On an error the pair key stays in its object.
 #[napi]
 pub fn pet_chains(
     env: &Env,
     pair_key: &Secret,
     pair_id: &[u8],
-    side_m: f64,
-    not_after_unix_s: BigInt,
-    min_interval_s: f64,
+    config: PetConfig,
     now_unix_s: BigInt,
 ) -> Result<Vec<Chain>> {
+    let (config, now) = (config.raw(env)?, unsigned(env, &now_unix_s)?);
     let (dir0, dir1) = js(
         env,
-        bridge::pet_chains(
-            &mut pair_key.get(),
-            pair_id,
-            whole(env, side_m)?,
-            unsigned(env, &not_after_unix_s)?,
-            whole(env, min_interval_s)?,
-            unsigned(env, &now_unix_s)?,
-        ),
+        bridge::pet_chains(&mut pair_key.get(), pair_id, &config, now),
     )?;
     Ok(vec![Chain(dir0), Chain(dir1)])
+}
+
+fn position(position: Option<Position>) -> Option<(f64, f64)> {
+    position.map(|p| (p.lat, p.lng))
 }
 
 #[napi]
@@ -583,106 +733,118 @@ impl Chain {
         Ok(Chain(js(env, bridge::Chain::import(bytes))?))
     }
 
-    /// Exports the chain so a device can keep it across restarts. Store the bytes like a key.
+    /// Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes
+    /// like a key, on the device only.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
         Ok(js(env, self.0.export())?.into())
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
-    /// does nothing as long as that counter has not given its message.
+    /// does nothing as long as that counter has not given its batch.
     #[napi]
     pub fn advance(&mut self, env: &Env, to_ctr: BigInt) -> Result<()> {
         js(env, self.0.advance(unsigned(env, &to_ctr)?))
     }
 
-    /// B. Masks the own position, the chain computes its cell. `nowUnixS` is the clock of this device. The
-    /// call moves the chain to the next counter and erases the chain key of this run, so the message cannot be
-    /// created again: keep it until it is sent. Throws `Expired` after the end of the chain and `TooSoon`
-    /// within the minimum interval of the grid.
+    /// What the chain reports about itself.
     #[napi]
-    pub fn responder_msg(
+    pub fn status(&self, env: &Env) -> Result<ChainStatus> {
+        let s = js(env, self.0.status())?;
+        Ok(ChainStatus {
+            counter: s.counter.into(),
+            direction: s.direction,
+            not_after_unix_s: s.not_after_unix_s.into(),
+            entries: s.entries,
+            peer_verified: s.peer_verified,
+            tampered: s.tampered,
+        })
+    }
+
+    /// B. Masks the own sticky cell of `position`, or without one (`null`) a value that matches nothing.
+    /// `serverKey` is B's server key of today. Upload on a fixed schedule, never because the position
+    /// changed. The call moves the chain to the next counter, so the batch cannot be created again: keep it
+    /// until it is sent. Throws `Expired` after the end of the chain and `TooSoon` within the minimum interval.
+    #[napi]
+    pub fn responder_batch(
         &mut self,
         env: &Env,
         server_key: &Secret,
-        grid: f64,
-        lat: f64,
-        lng: f64,
+        position: Option<Position>,
         now_unix_s: BigInt,
     ) -> Result<Buffer> {
-        let (grid, now) = (whole(env, grid)?, unsigned(env, &now_unix_s)?);
-        Ok(js(
-            env,
-            self.0.responder_msg(&server_key.get(), grid, lat, lng, now),
-        )?
-        .into())
+        let now = unsigned(env, &now_unix_s)?;
+        let batch = self
+            .0
+            .responder_batch(&server_key.get(), self::position(position), now);
+        Ok(js(env, batch)?.into())
     }
 
-    /// A. Masks the own position. A counter gives one message: a second call at the same counter throws
-    /// `StaleCounter`. The chain stays at this counter until `finish` has read the answer. Throws `Expired`
-    /// after the end of the chain.
+    /// A. Masks every cell near `position`, or without one padding only. Advance the chain to B's counter
+    /// first. A counter gives one batch: a second call throws `StaleCounter`.
     #[napi]
-    pub fn initiator_msg(
+    pub fn initiator_batch(
         &mut self,
         env: &Env,
-        grid: f64,
-        lat: f64,
-        lng: f64,
+        server_key: &Secret,
+        position: Option<Position>,
         now_unix_s: BigInt,
     ) -> Result<Buffer> {
-        let (grid, now) = (whole(env, grid)?, unsigned(env, &now_unix_s)?);
-        Ok(js(env, self.0.initiator_msg(grid, lat, lng, now))?.into())
+        let now = unsigned(env, &now_unix_s)?;
+        let batch = self
+            .0
+            .initiator_batch(&server_key.get(), self::position(position), now);
+        Ok(js(env, batch)?.into())
     }
 
-    /// A: true when both sides are in the same cell of this grid. A result moves the chain to the next
-    /// counter and erases the chain key of this run.
+    /// A: true if one of A's candidate cells equals B's cell. A result moves the chain to the next counter.
+    /// Throws `RunTampered` if a canary failed; the chain then refuses every call, store its export too.
     #[napi]
-    pub fn finish(&mut self, env: &Env, grid: f64, server_message: &[u8]) -> Result<bool> {
-        js(env, self.0.finish(whole(env, grid)?, server_message))
+    pub fn finish(&mut self, env: &Env, server_batch: &[u8]) -> Result<bool> {
+        js(env, self.0.finish(server_batch))
     }
 }
 
-/// Server: keeps a message from B and returns the new state. `state` is empty before the first message.
-/// `atUnixS` is the server's clock.
+/// Server: keeps a batch from B and returns the new state. `bKey` is the server key of the account that holds
+/// B's role, advanced to `atUnixS`, the server's clock. `state` is empty before the first batch.
 #[napi]
 pub fn pet_server_store(
     env: &Env,
+    b_key: &Secret,
     state: &[u8],
-    responder_message: &[u8],
+    responder_batch: &[u8],
     at_unix_s: BigInt,
 ) -> Result<Buffer> {
     let at_unix_s = unsigned(env, &at_unix_s)?;
     Ok(js(
         env,
-        bridge::pet_server_store(state, responder_message, at_unix_s),
+        bridge::pet_server_store(&b_key.get(), state, responder_batch, at_unix_s),
     )?
     .into())
 }
 
-/// Server: answers a message from A. A message from B that arrived more than `maxAgeS` seconds before
-/// `atUnixS` fails with `Expired`. Save the new state before the answer goes out, and only if the stored
-/// state still has the revision of `state` (`petServerRevision`).
+/// Server: answers a batch from A. `aKey` and `bKey` are the server keys of the two accounts. A batch from B
+/// that arrived more than `maxAgeS` seconds before `atUnixS` throws `Expired`. Save the new state before the
+/// answer goes out, and only if the stored state still has the revision of `state` (`petServerRevision`).
 #[napi]
 pub fn pet_server_eval(
     env: &Env,
-    server_key: &Secret,
+    a_key: &Secret,
+    b_key: &Secret,
     state: &[u8],
-    initiator_message: &[u8],
+    initiator_batch: &[u8],
     at_unix_s: BigInt,
     max_age_s: f64,
 ) -> Result<ServerAnswer> {
-    let (message, state) = js(
+    let (at, max_age) = (unsigned(env, &at_unix_s)?, whole(env, max_age_s)?);
+    let (batch, state) = js(
         env,
-        bridge::pet_server_eval(
-            &server_key.get(),
-            state,
-            initiator_message,
-            unsigned(env, &at_unix_s)?,
-            whole(env, max_age_s)?,
-        ),
+        both(a_key, b_key, |a, b| {
+            bridge::pet_server_eval(a, b, state, initiator_batch, at, max_age)
+        }),
     )?;
     Ok(ServerAnswer {
-        message: message.into(),
+        batch: batch.into(),
         state: state.into(),
     })
 }
@@ -692,6 +854,124 @@ pub fn pet_server_eval(
 #[napi]
 pub fn pet_server_revision(env: &Env, state: &[u8]) -> Result<BigInt> {
     Ok(js(env, bridge::pet_server_revision(state))?.into())
+}
+
+/// Server: the counters of the batches from B that A can still answer. The server tells A these.
+#[napi]
+pub fn pet_server_pending(env: &Env, state: &[u8]) -> Result<Vec<BigInt>> {
+    Ok(js(env, bridge::pet_server_pending(state))?
+        .into_iter()
+        .map(BigInt::from)
+        .collect())
+}
+
+/// Client: the registration after a key exchange of purpose `Peer`. `initiatorId` sent `initMessage`,
+/// `responderId` sent `respMessage`. `serverKey` is this client's server key of today.
+#[napi]
+pub fn pet_registration(
+    env: &Env,
+    server_key: &Secret,
+    initiator_id: &[u8],
+    responder_id: &[u8],
+    init_message: &[u8],
+    resp_message: &[u8],
+) -> Result<Buffer> {
+    let registration = bridge::pet_registration(
+        &server_key.get(),
+        initiator_id,
+        responder_id,
+        init_message,
+        resp_message,
+    );
+    Ok(js(env, registration)?.into())
+}
+
+/// Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
+/// and responder.
+#[napi]
+pub fn pet_claim(
+    env: &Env,
+    server_key: &Secret,
+    initiator_id: &[u8],
+    responder_id: &[u8],
+    pair_id: &[u8],
+) -> Result<Buffer> {
+    let claim = bridge::pet_claim(&server_key.get(), initiator_id, responder_id, pair_id);
+    Ok(js(env, claim)?.into())
+}
+
+/// Server: the `pairId` under which to store a registration and look up an earlier one.
+#[napi]
+pub fn pet_registration_pair_id(env: &Env, registration: &[u8]) -> Result<Buffer> {
+    Ok(js(env, bridge::pet_registration_pair_id(registration))?
+        .to_vec()
+        .into())
+}
+
+/// Server: the `pairId` a claim names.
+#[napi]
+pub fn pet_claim_pair_id(env: &Env, claim: &[u8]) -> Result<Buffer> {
+    Ok(js(env, bridge::pet_claim_pair_id(claim))?.to_vec().into())
+}
+
+fn binding(binding: Option<bridge::PairBinding>) -> Option<PairBinding> {
+    binding.map(|b| PairBinding {
+        pair_id: b.pair_id.to_vec().into(),
+        initiator: b.initiator.to_vec().into(),
+        responder: b.responder.to_vec().into(),
+    })
+}
+
+/// Server: handles a registration from the account with the identity key `senderId` and the server key
+/// `serverKey`. Without `earlier` it returns `null`: store the registration and its sender under
+/// `petRegistrationPairId`. With the stored registration of that pair it returns the binding once two
+/// different named identities sent the same content. Throws `AuthFailed` for a wrong tag, a sender the
+/// registration does not name, or a pair that `alreadyBound` says is bound.
+#[napi]
+pub fn pet_server_register(
+    env: &Env,
+    server_key: &Secret,
+    sender_id: &[u8],
+    registration: &[u8],
+    at_unix_s: BigInt,
+    earlier: Option<EarlierRequest>,
+    already_bound: bool,
+) -> Result<Option<PairBinding>> {
+    let at = unsigned(env, &at_unix_s)?;
+    let earlier = earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..]));
+    let bound = bridge::pet_server_register(
+        &server_key.get(),
+        sender_id,
+        registration,
+        at,
+        earlier,
+        already_bound,
+    );
+    Ok(binding(js(env, bound)?))
+}
+
+/// Server: `petServerRegister` for a claim.
+#[napi]
+pub fn pet_server_claim(
+    env: &Env,
+    server_key: &Secret,
+    sender_id: &[u8],
+    claim: &[u8],
+    at_unix_s: BigInt,
+    earlier: Option<EarlierRequest>,
+    already_bound: bool,
+) -> Result<Option<PairBinding>> {
+    let at = unsigned(env, &at_unix_s)?;
+    let earlier = earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..]));
+    let bound = bridge::pet_server_claim(
+        &server_key.get(),
+        sender_id,
+        claim,
+        at,
+        earlier,
+        already_bound,
+    );
+    Ok(binding(js(env, bound)?))
 }
 
 /// Verifies the signature file of a release over its checksum file.

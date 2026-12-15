@@ -1,0 +1,1341 @@
+// Copyright (c) 2026 Julian Lechner
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::super::ake::{self, Purpose};
+use super::super::identity::{self, IdentityKey, Peer};
+use super::super::{hex, kem};
+use super::cells::{K_LARGE, K_SMALL};
+use super::*;
+use crate::grid::destination;
+
+const PAIR: PairId = [3; 16];
+/// Clock of the tests, its UTC day and the age up to which the server answers.
+const AT: u64 = 1_700_000_000;
+const DAY: u32 = 19_675;
+const MIDNIGHT: u64 = (DAY as u64 + 1) * 86_400;
+const MAX_AGE: u32 = 600;
+/// K = 4 and C = 2, so n = 6.
+const CONFIG: PetConfig = PetConfig {
+    side_m: 4000,
+    radius_m: 1000,
+    margin_m: 500,
+    slot_s: 600,
+    canaries: 2,
+    not_after_unix_s: AT + 86_400,
+    min_interval_s: 60,
+};
+
+const VIENNA: LatLng = LatLng {
+    lat: 48.2082,
+    lng: 16.3738,
+};
+const GRAZ: LatLng = LatLng {
+    lat: 47.0707,
+    lng: 15.4395,
+};
+
+/// The server keys of A and of B on day `DAY`.
+fn keys() -> (ServerKey, ServerKey) {
+    (
+        ServerKey::new(PairKey::from_bytes([0x44; 32]), DAY),
+        ServerKey::new(PairKey::from_bytes([0x22; 32]), DAY),
+    )
+}
+
+fn chains_with(config: &PetConfig, pair_id: PairId) -> (ChainKey, ChainKey) {
+    super::chains(PairKey::from_bytes([0x11; 32]), pair_id, config, AT).unwrap()
+}
+
+/// The chain after a step to `counter`.
+fn at(mut chain: ChainKey, counter: u64) -> ChainKey {
+    chain.advance(counter).unwrap();
+    chain
+}
+
+/// The chain of direction 0 at `counter`, as each of the two devices holds it.
+fn chain_at(counter: u64) -> ChainKey {
+    at(chains_with(&CONFIG, PAIR).0, counter)
+}
+
+/// One run in direction 0 with B's value `b` and A's candidates. Returns what A learns.
+fn run(b: u64, set: &[u32], counter: u64) -> Result<bool, Error> {
+    let (ka, kb) = keys();
+    let from_b = respond(
+        &mut chain_at(counter),
+        kb.current(),
+        DAY,
+        b,
+        CANARY,
+        [5; 16],
+    )?;
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT)?;
+    let mut a_chain = chain_at(counter);
+    let question = ask(&mut a_chain, ka.current(), DAY, set)?;
+    let (answer, state) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE)?;
+    assert!(state.pending().is_empty());
+    finish(&mut a_chain, &answer)
+}
+
+/// One run through the public functions with the positions of B and A.
+fn run_at(
+    b_chain: &mut ChainKey,
+    a_chain: &mut ChainKey,
+    b: Option<LatLng>,
+    a: Option<LatLng>,
+    now: u64,
+) -> Result<bool, Error> {
+    let (ka, kb) = keys();
+    let from_b = responder_batch(b_chain, &kb, b, now)?;
+    let state = server_store(&kb, &PetServerState::default(), &from_b, now)?;
+    a_chain.advance(from_b.counter())?;
+    let question = initiator_batch(a_chain, &ka, a, now)?;
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, now, MAX_AGE)?;
+    finish(a_chain, &answer)
+}
+
+/// A fresh pair of chains of direction 0 for B and A, with B before its first counter.
+fn fresh(config: &PetConfig) -> (ChainKey, ChainKey) {
+    (
+        at(chains_with(config, PAIR).0, 1),
+        chains_with(config, PAIR).0,
+    )
+}
+
+#[test]
+fn chains_need_a_valid_config() {
+    let start = |config: PetConfig| {
+        super::chains(PairKey::from_bytes([1; 32]), PAIR, &config, AT).map(|_| ())
+    };
+    assert_eq!(start(CONFIG), Ok(()));
+    let lifetime = PetConfig {
+        not_after_unix_s: AT + MAX_CHAIN_LIFETIME_S,
+        canaries: MAX_CANARIES,
+        ..CONFIG
+    };
+    assert_eq!(start(lifetime), Ok(()));
+    for bad in [
+        PetConfig {
+            side_m: 999,
+            ..CONFIG
+        },
+        PetConfig {
+            side_m: 20_001,
+            ..CONFIG
+        },
+        PetConfig {
+            radius_m: 999,
+            ..CONFIG
+        },
+        // (1000 + 500) · 1.08 is more than 0.9 · 1500.
+        PetConfig {
+            side_m: 1500,
+            ..CONFIG
+        },
+        PetConfig {
+            slot_s: 0,
+            ..CONFIG
+        },
+        PetConfig {
+            min_interval_s: 0,
+            ..CONFIG
+        },
+        PetConfig {
+            canaries: MAX_CANARIES + 1,
+            ..CONFIG
+        },
+        PetConfig {
+            not_after_unix_s: AT,
+            ..CONFIG
+        },
+        PetConfig {
+            not_after_unix_s: AT + MAX_CHAIN_LIFETIME_S + 1,
+            ..CONFIG
+        },
+    ] {
+        assert_eq!(start(bad), Err(Error::InvalidConfig), "{bad:?}");
+    }
+    let (chain, _) = chains_with(&CONFIG, PAIR);
+    assert_eq!(chain.entries(), usize::from(K_SMALL) + 2);
+    let (chain, _) = chains_with(
+        &PetConfig {
+            side_m: 2000,
+            ..CONFIG
+        },
+        PAIR,
+    );
+    assert_eq!(chain.entries(), usize::from(K_LARGE) + 2);
+}
+
+#[test]
+fn close_parties_match_and_far_ones_do_not() {
+    let near = destination(VIENNA, 1.0, 900.0);
+    let (mut b, mut a) = fresh(&CONFIG);
+    assert_eq!(
+        run_at(&mut b, &mut a, Some(VIENNA), Some(near), AT),
+        Ok(true)
+    );
+    let (mut b, mut a) = fresh(&CONFIG);
+    assert_eq!(
+        run_at(&mut b, &mut a, Some(VIENNA), Some(GRAZ), AT),
+        Ok(false)
+    );
+}
+
+/// Pairs within `d` across strip edges, the 180th meridian, 80° S and just below 84° N all match.
+#[test]
+fn close_parties_match_at_every_seam() {
+    let mut random = super::cells::tests::random_numbers(11);
+    let config = PetConfig {
+        side_m: 2000,
+        canaries: 7,
+        ..CONFIG
+    };
+    for (lat, lng) in [
+        (48.0, 16.0),
+        (0.0, 179.99),
+        (-80.0, -179.99),
+        (83.995, 179.99),
+        (-79.0, 0.0),
+        (47.999, -180.0),
+    ] {
+        for _ in 0..20 {
+            let b = destination(LatLng { lat, lng }, random() * 6.3, random() * 3000.0);
+            let a = destination(b, random() * 6.3, 1000.0 * random());
+            if crate::grid::validate(a).is_err() || crate::grid::validate(b).is_err() {
+                continue;
+            }
+            let (mut b_chain, mut a_chain) = fresh(&config);
+            assert_eq!(
+                run_at(&mut b_chain, &mut a_chain, Some(b), Some(a), AT),
+                Ok(true),
+                "{a:?} {b:?}"
+            );
+        }
+    }
+}
+
+/// PAD, NOWHERE and CANARY never match a cell, and B without a position never matches A's padding.
+#[test]
+fn dummies_never_match() {
+    assert!(u64::from(u32::MAX) < PAD && PAD < CANARY && CANARY < NOWHERE && NOWHERE < P);
+    let set = [7, 9, 11, 13];
+    assert_eq!(run(7, &set, 1), Ok(true));
+    assert_eq!(run(NOWHERE, &set, 1), Ok(false));
+    assert_eq!(run(7, &[], 1), Ok(false));
+    assert_eq!(run(NOWHERE, &[], 2), Ok(false));
+    for (b, a) in [(None, Some(VIENNA)), (Some(VIENNA), None), (None, None)] {
+        let (mut b_chain, mut a_chain) = fresh(&CONFIG);
+        assert_eq!(run_at(&mut b_chain, &mut a_chain, b, a, AT), Ok(false));
+    }
+}
+
+#[test]
+fn honest_runs_find_exactly_the_candidates() {
+    let mut random = super::cells::tests::random_numbers(3);
+    for round in 1..=300 {
+        let b = (random() * 1e9) as u32;
+        let mut set: Vec<u32> = (0..(round % 5)).map(|_| (random() * 1e9) as u32).collect();
+        let inside = round % 2 == 0 && !set.is_empty();
+        if inside {
+            let at = round % set.len();
+            set[at] = b;
+        }
+        set.sort_unstable();
+        set.dedup();
+        assert_eq!(
+            run(u64::from(b), &set, 1),
+            Ok(set.contains(&b)),
+            "round {round}"
+        );
+    }
+}
+
+/// Two sides with different settings derive different masks: no match, and with canaries the run fails.
+#[test]
+fn different_settings_never_match() {
+    for other in [
+        PetConfig {
+            radius_m: 1100,
+            ..CONFIG
+        },
+        PetConfig {
+            margin_m: 400,
+            ..CONFIG
+        },
+        PetConfig {
+            side_m: 4100,
+            ..CONFIG
+        },
+    ] {
+        let mut b = at(chains_with(&CONFIG, PAIR).0, 1);
+        let mut a = chains_with(&other, PAIR).0;
+        assert_eq!(
+            run_at(&mut b, &mut a, Some(VIENNA), Some(VIENNA), AT),
+            Err(Error::RunTampered)
+        );
+        let none = |c: PetConfig| PetConfig { canaries: 0, ..c };
+        let mut b = at(chains_with(&none(CONFIG), PAIR).0, 1);
+        let mut a = chains_with(&none(other), PAIR).0;
+        assert_eq!(
+            run_at(&mut b, &mut a, Some(VIENNA), Some(VIENNA), AT),
+            Ok(false)
+        );
+    }
+    // Another number of canaries gives another batch size, which the server refuses.
+    let mut b = at(chains_with(&CONFIG, PAIR).0, 1);
+    let mut a = chains_with(
+        &PetConfig {
+            canaries: 3,
+            ..CONFIG
+        },
+        PAIR,
+    )
+    .0;
+    assert_eq!(
+        run_at(&mut b, &mut a, Some(VIENNA), Some(VIENNA), AT),
+        Err(Error::Malformed)
+    );
+}
+
+/// A server that adds δ to one entry of its answer is detected exactly when the entry is a canary: at rate
+/// C / n. Shifting every entry is always detected.
+#[test]
+fn a_shifted_entry_is_detected_at_rate_c_over_n() {
+    let (ka, kb) = keys();
+    let mut random = super::cells::tests::random_numbers(5);
+    let (runs, mut detected) = (10_000, 0);
+    for round in 0..runs {
+        let mut pair = PAIR;
+        pair[..8].copy_from_slice(&(round as u64).to_be_bytes());
+        let (b_chain, a_chain) = (
+            at(chains_with(&CONFIG, pair).0, 1),
+            at(chains_with(&CONFIG, pair).0, 1),
+        );
+        let (mut b_chain, mut a_chain) = (b_chain, a_chain);
+        let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+        let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+        let question = ask(&mut a_chain, ka.current(), DAY, &[7]).unwrap();
+        let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+        let mut values = answer.0.values.clone();
+        let entry = (random() * values.len() as f64) as usize;
+        let delta = 1 + (random() * (P - 2) as f64) as u64;
+        values[entry] = add(values[entry], delta);
+        if round % 100 == 0 {
+            values = answer.0.values.iter().map(|&v| add(v, delta)).collect();
+        }
+        let shifted = ServerBatch(Batch::build(
+            &SERVER,
+            answer.0.header,
+            0,
+            [0; 16],
+            values,
+            None,
+        ));
+        match finish(&mut a_chain, &shifted) {
+            Err(Error::RunTampered) => detected += 1,
+            Ok(_) => assert_ne!(round % 100, 0, "a shift of every entry went unnoticed"),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    // C / n = 2 / 6, plus the runs that shift every entry. Three standard deviations are about 0.014.
+    let expected = (runs - runs / 100) as f64 / 3.0 + (runs / 100) as f64;
+    let rate = (detected as f64 - expected) / runs as f64;
+    assert!(rate.abs() < 0.02, "{detected}");
+}
+
+/// B controls its canary values. A wrong one ends the chain: `RunTampered` now and for every later call.
+#[test]
+fn a_wrong_canary_of_b_ends_the_chain() {
+    let (ka, kb) = keys();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY + 1, [5; 16]).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let mut a_chain = chain_at(1);
+    let question = ask(&mut a_chain, ka.current(), DAY, &[7]).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(finish(&mut a_chain, &answer), Err(Error::RunTampered));
+    assert!(a_chain.tampered());
+    assert_eq!(*a_chain.key, [0; 32]);
+    let exported = a_chain.export();
+    assert_eq!(&exported[ChainKey::LEN - 32..], &[0; 32]);
+    let mut restored = ChainKey::from_bytes(&exported).unwrap();
+    assert!(restored.tampered());
+    for chain in [&mut a_chain, &mut restored] {
+        assert_eq!(finish(chain, &answer), Err(Error::RunTampered));
+        assert_eq!(chain.advance(5), Err(Error::RunTampered));
+        assert_eq!(
+            initiator_batch(chain, &ka, Some(VIENNA), AT).unwrap_err(),
+            Error::RunTampered
+        );
+        assert_eq!(
+            responder_batch(chain, &kb, Some(VIENNA), AT).unwrap_err(),
+            Error::RunTampered
+        );
+    }
+    // A tampered export with a key in it still yields no key.
+    let mut bytes = exported.to_vec();
+    bytes[ChainKey::LEN - 1] = 1;
+    assert_eq!(*ChainKey::from_bytes(&bytes).unwrap().key, [0; 32]);
+}
+
+#[test]
+fn honest_runs_never_fail_the_canaries() {
+    for counter in 1..=200 {
+        assert!(run(7, &[3, 7], counter % 7 + 1).is_ok());
+    }
+}
+
+/// A wrong tag, the right key in the wrong role or a byte changed after tagging: `AuthFailed`.
+#[test]
+fn messages_need_the_tag_of_their_sender() {
+    let (ka, kb) = keys();
+    let flip = |bytes: &[u8], at: usize| {
+        let mut b = bytes.to_vec();
+        b[at] ^= 1;
+        b
+    };
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let empty = PetServerState::default();
+    let wrong_role = respond(&mut chain_at(1), ka.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let len = from_b.as_bytes().len();
+    for bad in [
+        ResponderBatch::from_bytes(&flip(from_b.as_bytes(), len - 1)).unwrap(),
+        // The salt and the counter.
+        ResponderBatch::from_bytes(&flip(from_b.as_bytes(), 40)).unwrap(),
+        ResponderBatch::from_bytes(&flip(from_b.as_bytes(), 26)).unwrap(),
+        wrong_role,
+    ] {
+        assert_eq!(server_store(&kb, &empty, &bad, AT), Err(Error::AuthFailed));
+    }
+    let state = server_store(&kb, &empty, &from_b, AT).unwrap();
+    let saved = state.to_bytes();
+    let question = ask(&mut chain_at(1), ka.current(), DAY, &[7]).unwrap();
+    let wrong_role = ask(&mut chain_at(1), kb.current(), DAY, &[7]).unwrap();
+    let len = question.as_bytes().len();
+    for bad in [
+        InitiatorBatch::from_bytes(&flip(question.as_bytes(), len - 1)).unwrap(),
+        InitiatorBatch::from_bytes(&flip(question.as_bytes(), 35)).unwrap(),
+        wrong_role,
+    ] {
+        assert_eq!(
+            server_eval(&ka, &kb, &state, &bad, AT, MAX_AGE).unwrap_err(),
+            Error::AuthFailed
+        );
+    }
+    // The state was not touched, and the right batch is still answered.
+    assert_eq!(state.to_bytes(), saved);
+    assert!(server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).is_ok());
+}
+
+/// Batches before, at and after midnight UTC, within and outside the grace period of the server.
+#[test]
+fn batches_around_midnight() {
+    let grace = 600;
+    let server = |now: u64| {
+        let (mut ka, mut kb) = keys();
+        ka.advance(now, grace).unwrap();
+        kb.advance(now, grace).unwrap();
+        (ka, kb)
+    };
+    // B uploads one second before midnight with the key of that day.
+    let (_, kb) = keys();
+    let mut b_chain = chain_at(1);
+    let from_b = responder_batch(&mut b_chain, &kb, Some(VIENNA), MIDNIGHT - 1).unwrap();
+    assert_eq!(from_b.day(), DAY);
+    // A key of yesterday makes no batch after midnight.
+    assert_eq!(
+        responder_batch(&mut b_chain, &kb, Some(VIENNA), MIDNIGHT + 100).unwrap_err(),
+        Error::Expired
+    );
+    let store = |at: u64| {
+        let (_, kb) = server(at);
+        server_store(&kb, &PetServerState::default(), &from_b, at)
+    };
+    assert!(store(MIDNIGHT - 1).is_ok());
+    assert!(store(MIDNIGHT).is_ok());
+    assert!(store(MIDNIGHT + 599).is_ok());
+    assert_eq!(store(MIDNIGHT + 600), Err(Error::Expired));
+    assert_eq!(store(MIDNIGHT + 86_400), Err(Error::Expired));
+    // A server that did not advance its key refuses too.
+    let (_, stale) = keys();
+    assert_eq!(
+        server_store(&stale, &PetServerState::default(), &from_b, MIDNIGHT + 10),
+        Err(Error::Expired)
+    );
+
+    // A asks after midnight with the key of the new day. r still comes from B's key of yesterday.
+    let state = store(MIDNIGHT - 1).unwrap();
+    let eval = |at: u64| {
+        let (mut ka, _) = keys();
+        ka.advance(at, 0).unwrap();
+        let mut a_chain = chain_at(1);
+        let question = initiator_batch(&mut a_chain, &ka, Some(VIENNA), at).unwrap();
+        let (ka, kb) = server(at);
+        server_eval(&ka, &kb, &state, &question, at, 3600)
+            .and_then(|(answer, _)| finish(&mut a_chain, &answer))
+    };
+    assert_eq!(eval(MIDNIGHT + 100), Ok(true));
+    assert_eq!(eval(MIDNIGHT + 700), Err(Error::Expired));
+}
+
+/// Two messages at one counter would show the server the difference of the two cells.
+#[test]
+fn a_counter_gives_one_batch() {
+    let (ka, kb) = keys();
+    // Counter 0 belongs to no run.
+    let (mut chain, _) = chains_with(&CONFIG, PAIR);
+    assert_eq!(
+        respond(&mut chain, kb.current(), DAY, 42, CANARY, [5; 16]).unwrap_err(),
+        Error::StaleCounter
+    );
+    assert_eq!(
+        ask(&mut chain, ka.current(), DAY, &[42]).unwrap_err(),
+        Error::StaleCounter
+    );
+
+    let mut chain = at(chain, 1);
+    let first = ask(&mut chain, ka.current(), DAY, &[42]).unwrap();
+    assert_eq!(
+        ask(&mut chain, ka.current(), DAY, &[43]).unwrap_err(),
+        Error::StaleCounter
+    );
+    assert_eq!(
+        respond(&mut chain, kb.current(), DAY, 43, CANARY, [5; 16]).unwrap_err(),
+        Error::StaleCounter
+    );
+    // A stored chain remembers it.
+    let mut restored = ChainKey::from_bytes(&chain.export()).unwrap();
+    assert_eq!(
+        ask(&mut restored, ka.current(), DAY, &[43]).unwrap_err(),
+        Error::StaleCounter
+    );
+
+    // A reads the answer for the batch it sent, and the next counter gives a batch again.
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 42, CANARY, [5; 16]).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &first, AT, MAX_AGE).unwrap();
+    assert_eq!(finish(&mut restored, &answer), Ok(true));
+    assert_eq!(restored.counter(), 2);
+    assert!(respond(&mut restored, kb.current(), DAY, 43, CANARY, [5; 16]).is_ok());
+}
+
+/// More candidates than K is a defect, never a silent truncation. The chain stays as it was.
+#[test]
+fn more_candidates_than_k_fail() {
+    let (ka, _) = keys();
+    let mut chain = chain_at(1);
+    let before = chain.export();
+    let set: Vec<u32> = (0..=u32::from(K_SMALL)).collect();
+    assert_eq!(
+        ask(&mut chain, ka.current(), DAY, &set).unwrap_err(),
+        Error::Internal
+    );
+    assert_eq!(chain.export(), before);
+    assert!(ask(&mut chain, ka.current(), DAY, &set[1..]).is_ok());
+}
+
+#[test]
+fn b_waits_the_minimum_interval_and_uses_todays_key() {
+    let (_, kb) = keys();
+    let mut chain = chain_at(1);
+    let send = |chain: &mut ChainKey, at| responder_batch(chain, &kb, Some(VIENNA), at).map(drop);
+    assert_eq!(send(&mut chain, AT), Ok(()));
+    let before = chain.export();
+    assert_eq!(send(&mut chain, AT + 59), Err(Error::TooSoon));
+    assert_eq!(send(&mut chain, AT - 1000), Err(Error::TooSoon));
+    assert_eq!(chain.export(), before);
+    assert_eq!(send(&mut chain, AT + 60), Ok(()));
+    // After the end of the chain, and with a key of another day.
+    assert_eq!(
+        send(&mut chain, CONFIG.not_after_unix_s + 1),
+        Err(Error::Expired)
+    );
+    assert_eq!(send(&mut chain, MIDNIGHT + 10), Err(Error::Expired));
+    let mut a_chain = chain_at(1);
+    let (ka, _) = keys();
+    assert_eq!(
+        initiator_batch(&mut a_chain, &ka, Some(VIENNA), MIDNIGHT).unwrap_err(),
+        Error::Expired
+    );
+    // Not a position on Earth. A position outside the range of layer 3 counts as none instead
+    // (positions_outside_the_range_count_as_none).
+    let nowhere = LatLng {
+        lat: 91.0,
+        lng: 0.0,
+    };
+    assert_eq!(
+        initiator_batch(&mut a_chain, &ka, Some(nowhere), AT).unwrap_err(),
+        Error::InvalidCoordinate
+    );
+    assert_eq!(
+        responder_batch(&mut chain, &kb, Some(nowhere), AT + 600).unwrap_err(),
+        Error::InvalidCoordinate
+    );
+}
+
+/// B keeps its cell within a slot and while it stays within the margin, and the chain stores it.
+/// Outside the range of layer 3 both sides send a batch like any other, so the server learns nothing.
+#[test]
+fn positions_outside_the_range_count_as_none() {
+    let north = LatLng {
+        lat: 85.0,
+        lng: 10.0,
+    };
+    let south = LatLng {
+        lat: -81.0,
+        lng: 10.0,
+    };
+    for (b, a) in [
+        (Some(north), Some(north)),
+        (Some(south), Some(VIENNA)),
+        (Some(VIENNA), Some(north)),
+    ] {
+        let (mut b_chain, mut a_chain) = fresh(&CONFIG);
+        assert_eq!(run_at(&mut b_chain, &mut a_chain, b, a, AT), Ok(false));
+    }
+    // An invalid position is still an error.
+    let (mut b_chain, mut a_chain) = fresh(&CONFIG);
+    let nan = LatLng {
+        lat: f64::NAN,
+        lng: 0.0,
+    };
+    assert!(run_at(&mut b_chain, &mut a_chain, Some(nan), None, AT).is_err());
+}
+
+#[test]
+fn b_holds_its_cell() {
+    let (_, kb) = keys();
+    let mut chain = chain_at(1);
+    let held = |chain: &ChainKey| chain.last_cell.map(|(c, _)| c);
+    let home = cell(CONFIG.side_m, VIENNA).unwrap();
+    let slot = |n: u64| (AT / 600 + n) * 600;
+    responder_batch(&mut chain, &kb, Some(VIENNA), slot(0)).unwrap();
+    assert_eq!(held(&chain), Some(home));
+    // Far away in the same slot: still the old cell.
+    responder_batch(&mut chain, &kb, Some(GRAZ), slot(0) + 60).unwrap();
+    assert_eq!(held(&chain), Some(home));
+    // No position leaves it as it is.
+    responder_batch(&mut chain, &kb, None, slot(1)).unwrap();
+    assert_eq!(held(&chain), Some(home));
+    // Just outside the cell, within the margin, in a new slot: kept.
+    let mut edge = VIENNA;
+    while cell(CONFIG.side_m, edge) == Ok(home) {
+        edge = destination(edge, 0.0, 10.0);
+    }
+    responder_batch(&mut chain, &kb, Some(edge), slot(2)).unwrap();
+    assert_eq!(held(&chain), Some(home));
+    // The stored chain keeps it.
+    let mut chain = ChainKey::from_bytes(&chain.export()).unwrap();
+    assert_eq!(held(&chain), Some(home));
+    // Far away in a new slot: switched.
+    responder_batch(&mut chain, &kb, Some(GRAZ), slot(3)).unwrap();
+    assert_eq!(held(&chain), Some(cell(CONFIG.side_m, GRAZ).unwrap()));
+}
+
+#[test]
+fn chains_carry_the_verification_of_the_peer() {
+    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), true);
+    let (chain, other) = super::chains(verified, PAIR, &CONFIG, AT).unwrap();
+    assert!(chain.peer_verified() && other.peer_verified());
+    assert!(
+        ChainKey::from_bytes(&chain.export())
+            .unwrap()
+            .peer_verified()
+    );
+    let (chain, _) = chains_with(&CONFIG, PAIR);
+    assert!(!chain.peer_verified());
+    // The verification does not enter the key: both sides may differ in it.
+    let (unverified, _) = chains_with(&CONFIG, PAIR);
+    let (verified, _) = super::chains(
+        PairKey::from_exchange(Zeroizing::new([0x11; 32]), true),
+        PAIR,
+        &CONFIG,
+        AT,
+    )
+    .unwrap();
+    assert_eq!(*unverified.key, *verified.key);
+}
+
+#[test]
+fn a_stored_chain_is_checked() {
+    let bytes = chain_at(1).export().to_vec();
+    assert_eq!(bytes.len(), ChainKey::LEN);
+    assert_eq!(
+        ChainKey::from_bytes(&bytes).unwrap().export().to_vec(),
+        bytes
+    );
+    let changed = |at: usize, value: &[u8]| {
+        let mut b = bytes.clone();
+        b[at..at + value.len()].copy_from_slice(value);
+        ChainKey::from_bytes(&b).map(drop)
+    };
+    // Version 2 of the format is no longer read.
+    assert_eq!(changed(0, &[2]), Err(Error::UnsupportedVersion));
+    assert_eq!(changed(18, &[2]), Err(Error::Malformed));
+    // A side length outside the range, a K that does not belong to the settings, too many canaries.
+    assert_eq!(changed(19, &999u32.to_be_bytes()), Err(Error::Malformed));
+    assert_eq!(changed(35, &[K_LARGE]), Err(Error::Malformed));
+    assert_eq!(changed(36, &[17]), Err(Error::Malformed));
+    assert_eq!(changed(31, &0u32.to_be_bytes()), Err(Error::Malformed));
+    // Unknown flags, and a last cell without its flag.
+    assert_eq!(changed(77, &[0x10]), Err(Error::Malformed));
+    assert_eq!(changed(57, &[1]), Err(Error::Malformed));
+    assert_eq!(changed(69, &u64::MAX.to_be_bytes()), Err(Error::Malformed));
+    assert_eq!(changed(77, &[FLAG_LAST_CELL]), Ok(()));
+}
+
+#[test]
+fn chain_only_moves_forward() {
+    let (chain, _) = chains_with(&CONFIG, PAIR);
+    assert_eq!((chain.counter(), chain.direction()), (0, 0));
+    let (again, _) = chains_with(&CONFIG, PAIR);
+    let mut stepped = at(at(at(again, 1), 2), 5);
+    let mut skipped = at(chain, 5);
+    assert_eq!(*stepped.key, *skipped.key);
+    let before = skipped.export();
+    assert_eq!(skipped.advance(4), Err(Error::StaleCounter));
+    assert_eq!(stepped.advance(4), Err(Error::StaleCounter));
+    assert_eq!(skipped.advance(5 + MAX_STEPS + 1), Err(Error::Malformed));
+    assert_eq!(skipped.export(), before);
+    // A step to the current counter changes nothing until it gave its batch.
+    assert_eq!(skipped.advance(5), Ok(()));
+    let (ka, _) = keys();
+    ask(&mut skipped, ka.current(), DAY, &[1]).unwrap();
+    assert_eq!(skipped.advance(5), Err(Error::StaleCounter));
+    let (mut fresh, _) = chains_with(&CONFIG, PAIR);
+    assert_eq!(fresh.advance(0), Err(Error::StaleCounter));
+}
+
+/// Someone who gets hold of a device after a run must not find the chain key of that run on it.
+#[test]
+fn a_finished_run_leaves_no_chain_key() {
+    let (ka, kb) = keys();
+    let next = chain_at(2).export();
+    let mut b_chain = chain_at(1);
+    let from_b = respond(&mut b_chain, kb.current(), DAY, 42, CANARY, [5; 16]).unwrap();
+    assert_eq!(from_b.counter(), 1);
+    assert_eq!(b_chain.export(), next);
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let mut a_chain = chain_at(1);
+    let question = ask(&mut a_chain, ka.current(), DAY, &[42]).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    // An answer that does not fit keeps the chain, so the right answer can still be read.
+    let before = a_chain.export();
+    let mut other = answer.0.clone();
+    other.header.direction = 1;
+    assert_eq!(
+        finish(&mut a_chain, &ServerBatch(other)),
+        Err(Error::Malformed)
+    );
+    let mut other = answer.0.clone();
+    other.header.counter = 2;
+    assert_eq!(
+        finish(&mut a_chain, &ServerBatch(other)),
+        Err(Error::StaleCounter)
+    );
+    assert_eq!(a_chain.export(), before);
+    assert_eq!(finish(&mut a_chain, &answer), Ok(true));
+    let mut done = a_chain.export().to_vec();
+    done[77] &= !FLAG_SPENT;
+    assert_eq!(done, next.to_vec());
+}
+
+#[test]
+fn each_batch_from_b_is_answered_once() {
+    let (ka, kb) = keys();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 42, CANARY, [5; 16]).unwrap();
+    let fresh = PetServerState::default();
+    let state = server_store(&kb, &fresh, &from_b, AT).unwrap();
+    assert_eq!((state.revision(), state.pending()), (1, vec![1]));
+    let question = ask(&mut chain_at(1), ka.current(), DAY, &[42]).unwrap();
+    let (_, answered) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(answered.revision(), 2);
+    assert_eq!(
+        server_eval(&ka, &kb, &answered, &question, AT, MAX_AGE).unwrap_err(),
+        Error::StaleCounter
+    );
+    assert_eq!(
+        server_store(&kb, &answered, &from_b, AT),
+        Err(Error::StaleCounter)
+    );
+    assert_eq!(answered.last_counter(), 1);
+    // B's batch is answered only while it is young enough, also after storage.
+    let restored = PetServerState::from_bytes(&state.to_bytes()).unwrap();
+    assert_eq!(restored, state);
+    let eval = |at| server_eval(&ka, &kb, &restored, &question, at, MAX_AGE).map(drop);
+    assert_eq!(eval(AT + u64::from(MAX_AGE) + 1), Err(Error::Expired));
+    assert_eq!(eval(AT + u64::from(MAX_AGE)), Ok(()));
+}
+
+#[test]
+fn mismatched_runs_are_rejected() {
+    let (ka, kb) = keys();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 42, CANARY, [5; 16]).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let eval = |chain: &mut ChainKey| {
+        let question = ask(chain, ka.current(), DAY, &[42]).unwrap();
+        server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).map(drop)
+    };
+    let (_, other_direction) = chains_with(&CONFIG, PAIR);
+    assert_eq!(eval(&mut at(other_direction, 1)), Err(Error::Malformed));
+    assert_eq!(
+        eval(&mut at(chains_with(&CONFIG, [4; 16]).0, 1)),
+        Err(Error::Malformed)
+    );
+    assert_eq!(eval(&mut chain_at(2)), Err(Error::StaleCounter));
+    let (_, other_direction) = chains_with(&CONFIG, PAIR);
+    let foreign = respond(
+        &mut at(other_direction, 2),
+        kb.current(),
+        DAY,
+        42,
+        CANARY,
+        [5; 16],
+    )
+    .unwrap();
+    assert_eq!(
+        server_store(&kb, &state, &foreign, AT),
+        Err(Error::Malformed)
+    );
+    // A batch of another size than B's.
+    let wide = PetConfig {
+        side_m: 2000,
+        ..CONFIG
+    };
+    let question = ask(
+        &mut at(chains_with(&wide, PAIR).0, 1),
+        ka.current(),
+        DAY,
+        &[42],
+    )
+    .unwrap();
+    assert_eq!(
+        server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap_err(),
+        Error::Malformed
+    );
+}
+
+/// Masks differ per pair, direction and entry, and r per pair and salt.
+#[test]
+fn masks_depend_on_pair_direction_and_entry() {
+    let (dir0, dir1) = chains_with(&CONFIG, PAIR);
+    let (other, _) = chains_with(&CONFIG, [4; 16]);
+    let (dir0, dir1, other) = (at(dir0, 1), at(dir1, 1), at(other, 1));
+    assert_ne!(dir0.masks(0), dir1.masks(0));
+    assert_ne!(dir0.masks(0), dir0.masks(1));
+    assert_ne!(dir0.masks(0), other.masks(0));
+    let k_r = r_key(keys().1.current());
+    let r = |chain: &ChainKey, i, salt: &[u8; 16]| blinding(&k_r, &chain.header(), i, salt);
+    assert_ne!(r(&dir0, 0, &[5; 16]), r(&other, 0, &[5; 16]));
+    assert_ne!(r(&dir0, 0, &[5; 16]), r(&dir0, 0, &[6; 16]));
+    assert_ne!(r(&dir0, 0, &[5; 16]), r(&dir0, 1, &[5; 16]));
+}
+
+/// A copy of B's chain from a backup gives a second batch at one counter. Its salt gives it other r, so the
+/// server cannot compute how far B moved.
+#[test]
+fn a_copied_chain_does_not_show_the_move() {
+    let (_, kb) = keys();
+    let saved = chain_at(1).export();
+    let values = |cell, salt| {
+        let mut copy = ChainKey::from_bytes(&saved).unwrap();
+        respond(&mut copy, kb.current(), DAY, cell, CANARY, salt)
+            .unwrap()
+            .0
+    };
+    let (first, second) = (values(100, [5; 16]), values(107, [6; 16]));
+    let k_r = r_key(kb.current());
+    let canaries = chain_at(1).canaries();
+    let entry = (0..6).find(|&i| !bool::from(canaries[i])).unwrap();
+    let r = blinding(&k_r, &first.header, entry, &first.salt);
+    assert_ne!(sub(second.values[entry], first.values[entry]), mul(r, 7));
+}
+
+#[test]
+fn canaries_are_c_entries_that_change_per_run() {
+    let mut seen = std::collections::BTreeSet::new();
+    for counter in 1..=40 {
+        let chain = chain_at(counter);
+        let flags: Vec<bool> = chain.canaries()[..chain.entries()]
+            .iter()
+            .map(|&c| bool::from(c))
+            .collect();
+        assert_eq!(flags.iter().filter(|&&c| c).count(), 2);
+        assert!(
+            chain.canaries()[chain.entries()..]
+                .iter()
+                .all(|&c| !bool::from(c))
+        );
+        seen.insert(flags);
+    }
+    assert!(seen.len() > 5);
+}
+
+#[test]
+fn reduction_matches_the_remainder() {
+    let mut x: u128 = 0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835;
+    for _ in 0..20_000 {
+        x = x
+            .wrapping_mul(0xDA94_2042_E4DD_58B5)
+            .wrapping_add(0x1234_5678_9ABC_DEF1)
+            ^ (x >> 61);
+        assert_eq!(u128::from(reduce(x, 15)), x % u128::from(P));
+        assert_eq!(u128::from(reduce(x, 14)), x % u128::from(P - 1));
+    }
+    for x in [
+        0,
+        1,
+        u128::from(P) - 1,
+        u128::from(P),
+        u128::MAX,
+        1 << 64,
+        1 << 96,
+    ] {
+        assert_eq!(u128::from(reduce(x, 15)), x % u128::from(P));
+        assert_eq!(u128::from(reduce(x, 14)), x % u128::from(P - 1));
+    }
+    assert_eq!(sub(3, 5), P - 2);
+    assert_eq!(mul(P - 1, P - 1), 1);
+}
+
+#[test]
+fn batches_have_the_documented_layout() {
+    let (ka, kb) = keys();
+    let from_b = respond(&mut chain_at(0x0102), kb.current(), DAY, 7, CANARY, [9; 16]).unwrap();
+    let bytes = from_b.as_bytes();
+    assert_eq!(bytes.len(), 80 + 5 * 6);
+    assert_eq!(&bytes[..2], &[0x02, 0x12]);
+    assert_eq!(&bytes[2..18], &PAIR);
+    assert_eq!(&bytes[19..27], &0x0102u64.to_be_bytes());
+    assert_eq!(&bytes[27..31], &DAY.to_be_bytes());
+    assert_eq!((bytes[31], &bytes[32..48]), (6, &[9u8; 16][..]));
+    assert_eq!(
+        (
+            from_b.pair_id(),
+            from_b.direction(),
+            from_b.counter(),
+            from_b.day(),
+            from_b.entries()
+        ),
+        (PAIR, 0, 0x0102, DAY, 6)
+    );
+    assert_eq!(ResponderBatch::from_bytes(bytes).unwrap(), from_b);
+    let question = ask(&mut chain_at(0x0102), ka.current(), DAY, &[7]).unwrap();
+    assert_eq!(question.as_bytes().len(), 64 + 5 * 6);
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(answer.as_bytes().len(), 28 + 5 * 6);
+    assert_eq!(&answer.as_bytes()[..2], &[0x02, 0x14]);
+    assert_eq!(ServerBatch::from_bytes(answer.as_bytes()).unwrap(), answer);
+    assert_eq!(format!("{answer:?}"), "ServerBatch(58 bytes)");
+
+    let changed = |at: usize, value: &[u8]| {
+        let mut b = question.as_bytes().to_vec();
+        b[at..at + value.len()].copy_from_slice(value);
+        InitiatorBatch::from_bytes(&b).map(drop)
+    };
+    // A value not smaller than p, a direction or size out of range, an old version, another type.
+    assert_eq!(changed(32, &P.to_be_bytes()[3..]), Err(Error::Malformed));
+    assert_eq!(changed(18, &[2]), Err(Error::Malformed));
+    assert_eq!(changed(31, &[0]), Err(Error::Malformed));
+    assert_eq!(changed(31, &[7]), Err(Error::Malformed));
+    assert_eq!(changed(0, &[1]), Err(Error::UnsupportedVersion));
+    assert_eq!(changed(1, &[0x12]), Err(Error::Malformed));
+    assert_eq!(
+        ResponderBatch::from_bytes(question.as_bytes()),
+        Err(Error::Malformed)
+    );
+    let mut too_many = vec![0x02, 0x14];
+    too_many.extend([0; 25]);
+    too_many.push(33);
+    too_many.extend(vec![0; 5 * 33]);
+    assert_eq!(ServerBatch::from_bytes(&too_many), Err(Error::Malformed));
+    too_many[27] = 32;
+    too_many.truncate(28 + 5 * 32);
+    assert!(ServerBatch::from_bytes(&too_many).is_ok());
+
+    // The server state in format v2.
+    assert_eq!(
+        PetServerState::from_bytes(&state.to_bytes())
+            .unwrap()
+            .to_bytes(),
+        state.to_bytes()
+    );
+    let mut old = state.to_bytes();
+    old[0] = 1;
+    assert_eq!(
+        PetServerState::from_bytes(&old),
+        Err(Error::UnsupportedVersion)
+    );
+}
+
+/// A stored state that no honest run produces is refused instead of half trusted.
+#[test]
+fn inconsistent_stored_states_are_refused() {
+    // Unbound, but with a counter: server_eval would skip its pair check.
+    let mut unbound = vec![0x02, TYPE_SERVER_STATE, 0];
+    unbound.extend([0; 17]);
+    unbound.extend(5u64.to_be_bytes());
+    unbound.extend(0u64.to_be_bytes());
+    unbound.push(0);
+    assert_eq!(PetServerState::from_bytes(&unbound), Err(Error::Malformed));
+    unbound[20..28].copy_from_slice(&0u64.to_be_bytes());
+    assert_eq!(
+        PetServerState::from_bytes(&unbound),
+        Ok(PetServerState::default())
+    );
+
+    // Counter 0 with its key not spent would turn c_0 into the key of a run.
+    let mut chain = chains_with(&CONFIG, PAIR).0.export().to_vec();
+    let flags = chain.len() - 33;
+    assert_eq!(chain[flags] & FLAG_SPENT, FLAG_SPENT);
+    assert!(ChainKey::from_bytes(&chain).is_ok());
+    chain[flags] &= !FLAG_SPENT;
+    assert_eq!(
+        ChainKey::from_bytes(&chain).map(|_| ()),
+        Err(Error::Malformed)
+    );
+}
+
+/// Known answers for the chain in format version 3 and the batches and server state in format version 2,
+/// computed outside the library with Python's `hmac` from the formulas of RFC 0001. If this test fails, a
+/// format changed: it needs a new version byte and new labels.
+#[test]
+fn formats_have_known_answers() {
+    let (dir0, dir1) = chains_with(&CONFIG, PAIR);
+    assert_eq!(
+        dir0.key.as_slice(),
+        hex("5c7b8c556c6ff48722963653d52c7b2df225c92dceedb9968bb9b346e828c06a")
+    );
+    assert_eq!(
+        dir1.key.as_slice(),
+        hex("1a08bc9bdfac2be7219bfb822f7c614708abd4d9950ff3280a0c189193b46a14")
+    );
+    let mut b_chain = at(dir0, 2);
+    assert_eq!(
+        b_chain.export().as_slice(),
+        hex(
+            "0310030303030303030303030303030303030000000fa0000003e8000001f400000258\
+             040200000000655542800000003c0000000000000000000000000000000000000000\
+             0000000000000002006eb8a1403ee16f4c7e9f10954dc1f6b337174ffe1101df4ad2\
+             8e1e0fe38a3b87"
+        )
+    );
+    let canaries: Vec<usize> = (0..6)
+        .filter(|&i| bool::from(b_chain.canaries()[i]))
+        .collect();
+    assert_eq!(canaries, [0, 3]);
+    assert_eq!(b_chain.masks(0), (3_780_300_675, 3_539_272_605));
+    assert_eq!(b_chain.masks(5), (532_741_094, 444_294_948));
+
+    let (ka, kb) = keys();
+    assert_eq!(
+        kb.export().as_slice(),
+        hex("021600004cdb0e87fb2335ca056f299b03b24d0a2bd3d6647610a0d946bebc63ef5990ab662b00")
+    );
+    let mut next = ServerKey::from_bytes(&kb.export()).unwrap();
+    next.advance(MIDNIGHT, 0).unwrap();
+    assert_eq!(
+        next.current().as_slice(),
+        hex("6fd56f9041b4b3c58a7ab05c0837c1119a5ff37cb16f988fa8608e954eacb162")
+    );
+    // On the server, 10 s after midnight with 600 s of grace: the key of the day before stays until 00:10.
+    let mut server = ServerKey::from_bytes(&kb.export()).unwrap();
+    server.advance(MIDNIGHT + 10, 600).unwrap();
+    assert_eq!(
+        server.export().as_slice(),
+        hex("021600004cdc\
+             6fd56f9041b4b3c58a7ab05c0837c1119a5ff37cb16f988fa8608e954eacb162\
+             01\
+             0e87fb2335ca056f299b03b24d0a2bd3d6647610a0d946bebc63ef5990ab662b\
+             0000000065540c58")
+    );
+    let k_r = r_key(kb.current());
+    assert_eq!(
+        blinding(&k_r, &b_chain.header(), 0, &[5; 16]),
+        1_364_500_018
+    );
+
+    let mut a_chain = chain_at(2);
+    let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    assert_eq!(
+        from_b.as_bytes(),
+        hex(
+            "02120303030303030303030303030303030300000000000000000200004cdb0605050505\
+             05050505050505050505050500281f2a13002b3cd0ef000093e270007f8c089700db\
+             4b57aa0032606d14f792d5ffce4961c46e5979f0144bbc891c104d62cc6daf28d9aab1\
+             1c85199f10"
+        )
+    );
+    let question = ask(&mut a_chain, ka.current(), DAY, &[7, 9]).unwrap();
+    assert_eq!(
+        question.as_bytes(),
+        hex(
+            "02130303030303030303030303030303030300000000000000000200004cdb0600e152\
+             cf7600bddf12df00d52671520012087ae00020acb026001fc0fbd8bcaa0f72a7027417\
+             12cf6bf0c3e2478e65384b820121cd3483b7b315e68e0624"
+        )
+    );
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    assert_eq!(
+        state.to_bytes(),
+        hex(
+            "020d0103030303030303030303030303030303000000000000000002000000000000000101\
+             000000000000000200004cdb000000006553f10005050505050505050505050505050505\
+             0600281f2a13002b3cd0ef000093e270007f8c089700db4b57aa0032606d14"
+        )
+    );
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(
+        answer.as_bytes(),
+        hex(
+            "02140303030303030303030303030303030300000000000000000206002d0afc720084e1\
+             609a00517b392400987576b5002d8ab46700bafe16ff"
+        )
+    );
+    assert_eq!(finish(&mut a_chain, &answer), Ok(true));
+}
+
+struct Party {
+    id: IdentityKey,
+    signed: identity::SignedBundle,
+    secret: kem::SecretBundle,
+}
+
+fn party() -> Party {
+    let (id, id_secret) = identity::generate().unwrap();
+    let (bundle, secret) = kem::keypair().unwrap();
+    let signed = identity::sign_bundle(&id_secret, &bundle, AT - 10, AT + 86_400).unwrap();
+    Party { id, signed, secret }
+}
+
+/// A key exchange of purpose `Peer` between `a` and `b`: its messages and the `pair_id` both sides agree on.
+fn exchange(a: &Party, b: &Party) -> (ake::InitMsg, ake::RespMsg, PairId) {
+    let (a_state, init) = ake::start(
+        Purpose::Peer,
+        &a.secret,
+        &a.signed,
+        &a.id,
+        &Peer::unverified(b.id.clone()),
+        &b.signed,
+        AT,
+    )
+    .unwrap();
+    let (b_state, resp) = ake::respond(
+        Purpose::Peer,
+        &b.secret,
+        &b.signed,
+        &b.id,
+        &Peer::unverified(a.id.clone()),
+        &a.signed,
+        &init,
+        AT,
+    )
+    .unwrap();
+    let (_, pair_id, confirmation) = ake::finish(a_state, &resp).unwrap();
+    let (_, b_pair_id) = ake::confirm(b_state, &confirmation).unwrap();
+    assert_eq!(pair_id, b_pair_id);
+    (init, resp, pair_id)
+}
+
+#[test]
+fn a_pair_binds_once_both_identities_registered() {
+    let (alice, bob, mallory) = (party(), party(), party());
+    let (ka, kb) = keys();
+    let km = ServerKey::new(PairKey::from_bytes([0x66; 32]), DAY);
+    let (init, resp, pair_id) = exchange(&alice, &bob);
+    let from_alice = registration(&ka, &alice.id, &bob.id, &init, &resp);
+    let from_bob = registration(&kb, &alice.id, &bob.id, &init, &resp);
+    assert_eq!(from_alice.as_bytes().len(), 12_089);
+    assert_eq!(PairRegistration::LEN, 12_089);
+    assert_eq!(&from_alice.as_bytes()[..3], &[0x02, 0x01, 0x15]);
+    assert_eq!(
+        PairRegistration::from_bytes(from_alice.as_bytes()).unwrap(),
+        from_alice
+    );
+    // The server computes the same pair_id as both clients.
+    assert_eq!(
+        (from_alice.pair_id(), from_bob.pair_id()),
+        (pair_id, pair_id)
+    );
+    assert_eq!(from_alice.day(), DAY);
+
+    let register =
+        |key: &ServerKey,
+         sender: &IdentityKey,
+         reg: &PairRegistration,
+         earlier: Option<(&PairRegistration, &IdentityKey)>,
+         bound: bool| server_register(key, sender, reg, AT, earlier, bound);
+    assert_eq!(register(&ka, &alice.id, &from_alice, None, false), Ok(None));
+    let binding = register(
+        &kb,
+        &bob.id,
+        &from_bob,
+        Some((&from_alice, &alice.id)),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(binding.pair_id, pair_id);
+    // Direction 0 is the run in which the initiator of the exchange responds.
+    assert_eq!(binding.responder_of(0), Some(alice.id.fingerprint()));
+    assert_eq!(binding.initiator_of(0), Some(bob.id.fingerprint()));
+    assert_eq!(binding.responder_of(1), Some(bob.id.fingerprint()));
+    assert_eq!(binding.initiator_of(1), Some(alice.id.fingerprint()));
+    assert_eq!(binding.responder_of(2), None);
+    // A bound pair_id is never bound again.
+    assert_eq!(
+        register(
+            &kb,
+            &bob.id,
+            &from_bob,
+            Some((&from_alice, &alice.id)),
+            true
+        ),
+        Err(Error::AuthFailed)
+    );
+    // The same identity twice binds nothing.
+    assert_eq!(
+        register(
+            &ka,
+            &alice.id,
+            &from_alice,
+            Some((&from_alice, &alice.id)),
+            false
+        ),
+        Ok(None)
+    );
+    // A third identity cannot send a registration that does not name it.
+    let from_mallory = registration(&km, &alice.id, &bob.id, &init, &resp);
+    assert_eq!(
+        register(&km, &mallory.id, &from_mallory, None, false),
+        Err(Error::AuthFailed)
+    );
+    // Bob's registration over Alice's account: the tag does not match.
+    assert_eq!(
+        register(&ka, &bob.id, &from_bob, None, false),
+        Err(Error::AuthFailed)
+    );
+    // A registration that names Mallory binds nothing until the named victim sends the same, and an
+    // accomplice cannot send it in the victim's place.
+    let (init2, resp2, _) = exchange(&mallory, &bob);
+    let claim_on_bob = registration(&km, &mallory.id, &bob.id, &init2, &resp2);
+    assert_eq!(
+        register(&km, &mallory.id, &claim_on_bob, None, false),
+        Ok(None)
+    );
+    let accomplice = party();
+    let from_accomplice = registration(&ka, &mallory.id, &bob.id, &init2, &resp2);
+    assert_eq!(
+        register(
+            &ka,
+            &accomplice.id,
+            &from_accomplice,
+            Some((&claim_on_bob, &mallory.id)),
+            false
+        ),
+        Err(Error::AuthFailed)
+    );
+    // Other content under the same pair_id.
+    assert_eq!(
+        register(
+            &kb,
+            &bob.id,
+            &from_bob,
+            Some((&claim_on_bob, &mallory.id)),
+            false
+        ),
+        Err(Error::Malformed)
+    );
+    // An earlier registration stored under a sender that it does not name binds nothing.
+    assert_eq!(
+        register(
+            &kb,
+            &bob.id,
+            &from_bob,
+            Some((&from_alice, &mallory.id)),
+            false
+        ),
+        Err(Error::AuthFailed)
+    );
+    // One identity in both roles.
+    let twice = registration(&ka, &alice.id, &alice.id, &init, &resp);
+    assert_eq!(
+        register(&ka, &alice.id, &twice, None, false),
+        Err(Error::AuthFailed)
+    );
+    // A tag of another day.
+    assert_eq!(
+        server_register(&ka, &alice.id, &from_alice, MIDNIGHT + 1, None, false),
+        Err(Error::Expired)
+    );
+    let mut flipped = from_alice.as_bytes().to_vec();
+    flipped[PairRegistration::LEN - 1] ^= 1;
+    let flipped = PairRegistration::from_bytes(&flipped).unwrap();
+    assert_eq!(
+        register(&ka, &alice.id, &flipped, None, false),
+        Err(Error::AuthFailed)
+    );
+    let mut old = from_alice.as_bytes().to_vec();
+    old[0] = 1;
+    assert_eq!(
+        PairRegistration::from_bytes(&old),
+        Err(Error::UnsupportedVersion)
+    );
+}
+
+#[test]
+fn a_pair_from_an_existing_channel_binds_by_claims() {
+    let (alice, bob) = (party(), party());
+    let (ka, kb) = keys();
+    let pair_id = [7; 16];
+    let from_alice = claim(&ka, &alice.id, &bob.id, &pair_id);
+    let from_bob = claim(&kb, &alice.id, &bob.id, &pair_id);
+    assert_eq!((from_alice.as_bytes().len(), PairClaim::LEN), (5439, 5439));
+    assert_eq!(&from_alice.as_bytes()[..3], &[0x02, 0x01, 0x17]);
+    assert_eq!(
+        PairClaim::from_bytes(from_alice.as_bytes()).unwrap(),
+        from_alice
+    );
+    assert_eq!(from_alice.pair_id(), pair_id);
+    assert_eq!(
+        server_claim(&ka, &alice.id, &from_alice, AT, None, false),
+        Ok(None)
+    );
+    let binding = server_claim(
+        &kb,
+        &bob.id,
+        &from_bob,
+        AT,
+        Some((&from_alice, &alice.id)),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        binding,
+        PairBinding {
+            pair_id,
+            initiator: alice.id.fingerprint(),
+            responder: bob.id.fingerprint()
+        }
+    );
+    // The roles must agree.
+    let swapped = claim(&kb, &bob.id, &alice.id, &pair_id);
+    assert_eq!(
+        server_claim(
+            &kb,
+            &bob.id,
+            &swapped,
+            AT,
+            Some((&from_alice, &alice.id)),
+            false
+        ),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        server_claim(&kb, &alice.id, &from_alice, AT, None, false),
+        Err(Error::AuthFailed)
+    );
+}

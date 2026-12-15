@@ -4,22 +4,43 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Feeds arbitrary bytes to every parser of data that comes from outside: messages, stored states, keys
-//! and cell references. The first byte picks the parser. No input may panic, and a stored state that
-//! parses must encode to bytes that parse to the same encoding again.
+//! and cell references. The first byte picks the parser. No input may panic, a message that parses keeps
+//! its bytes, and a stored state or key that parses must encode to bytes that parse to the same encoding
+//! again.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use libproximity::{Cell, StickyCell};
 use libproximity::limits::{LimitState, SybilState};
 use libproximity::pairing::{ake, identity, kem, pet};
 use libproximity::release::ReleaseSignature;
+use libproximity::{Cell, StickyCell};
+
+/// A message that parses is kept as it arrived.
+macro_rules! message {
+    ($type:ty, $input:expr) => {
+        if let Ok(message) = <$type>::from_bytes($input) {
+            assert_eq!(message.as_bytes(), $input);
+        }
+    };
+}
+
+/// A stored state or key that parses encodes to bytes that parse to the same encoding again.
+macro_rules! stored {
+    ($type:ty, $input:expr, $encode:ident) => {
+        if let Ok(value) = <$type>::from_bytes($input) {
+            let bytes = value.$encode();
+            let again = <$type>::from_bytes(&bytes).expect("an encoded value parses");
+            assert_eq!(&again.$encode()[..], &bytes[..]);
+        }
+    };
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&which, input)) = data.split_first() else {
         return;
     };
-    match which % 16 {
+    match which % 20 {
         0 => drop(ake::InitMsg::from_bytes(input)),
         1 => drop(ake::RespMsg::from_bytes(input)),
         2 => drop(ake::ConfirmMsg::from_bytes(input)),
@@ -28,36 +49,27 @@ fuzz_target!(|data: &[u8]| {
         5 => drop(identity::IdentitySecret::from_bytes(input)),
         6 => drop(kem::PublicBundle::from_bytes(input)),
         7 => drop(kem::SecretBundle::from_bytes(input)),
-        8 => drop(pet::ResponderMsg::from_bytes(input)),
-        9 => drop(pet::InitiatorMsg::from_bytes(input)),
-        10 => drop(pet::ServerMsg::from_bytes(input)),
-        11 => drop(pet::ChainKey::from_bytes(input)),
+        8 => message!(pet::ResponderBatch, input),
+        9 => message!(pet::InitiatorBatch, input),
+        10 => message!(pet::ServerBatch, input),
+        // A tampered chain loses its key on import, so only the second encoding must match the first.
+        11 => stored!(pet::ChainKey, input, export),
         12 => drop(ReleaseSignature::from_bytes(input)),
-        13 => {
-            if let Ok(state) = pet::PetServerState::from_bytes(input) {
-                let bytes = state.to_bytes();
-                let again =
-                    pet::PetServerState::from_bytes(&bytes).expect("an encoded state parses");
-                assert_eq!(again.to_bytes(), bytes);
-            }
-        }
+        13 => stored!(pet::PetServerState, input, to_bytes),
         14 => {
-            if let Ok(state) = LimitState::from_bytes(input) {
-                let bytes = state.to_bytes();
-                let again = LimitState::from_bytes(&bytes).expect("an encoded state parses");
-                assert_eq!(again.to_bytes(), bytes);
-            }
-            if let Ok(state) = SybilState::from_bytes(input) {
-                let bytes = state.to_bytes();
-                let again = SybilState::from_bytes(&bytes).expect("an encoded state parses");
-                assert_eq!(again.to_bytes(), bytes);
-            }
-            if let Ok(cell) = StickyCell::from_bytes(input) {
-                let bytes = cell.to_bytes();
-                let again = StickyCell::from_bytes(&bytes).expect("an encoded state parses");
-                assert_eq!(again.to_bytes(), bytes);
+            stored!(LimitState, input, to_bytes);
+            stored!(SybilState, input, to_bytes);
+            stored!(StickyCell, input, to_bytes);
+        }
+        15 => stored!(pet::ServerKey, input, export),
+        16 => {
+            if let Ok(registration) = pet::PairRegistration::from_bytes(input) {
+                assert_eq!(registration.as_bytes(), input);
+                let _ = registration.pair_id();
             }
         }
+        17 => message!(pet::PairClaim, input),
+        18 => stored!(pet::client::Client, input, export),
         _ => {
             if let Ok(text) = core::str::from_utf8(input)
                 && let Ok(cell) = Cell::from_reference(text)
