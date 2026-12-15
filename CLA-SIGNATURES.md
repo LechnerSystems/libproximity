@@ -6,3 +6,4 @@ Rows are never changed or removed. A new version of the agreement gets a new row
 
 | GitHub login | Name | CLA version | Date |
 | --- | --- | --- | --- |
+| FrauJulian | Julian Lechner | 1.1 | 15.12.2026 |
