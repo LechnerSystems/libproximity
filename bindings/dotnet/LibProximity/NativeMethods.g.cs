@@ -100,6 +100,13 @@ namespace LibProximity
         [DllImport(__DllName, EntryPoint = "lp_identity_fingerprint", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_identity_fingerprint(byte* id_public, nuint id_len, byte* fingerprint_out);
 
+        /// <summary>
+        ///  Safety number of two identity keys: 60 digits, the same whichever key is `own_id`. Two people compare it
+        ///  at a distance to detect a swapped key.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_identity_safety_number", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_identity_safety_number(byte* own_id, nuint own_len, byte* peer_id, nuint peer_len, lp_buffer* number_out);
+
         [DllImport(__DllName, EntryPoint = "lp_kem_keypair", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_secret** secret_out);
 
@@ -136,15 +143,15 @@ namespace LibProximity
         [DllImport(__DllName, EntryPoint = "lp_ake_state_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void lp_ake_state_free(lp_ake_state* state);
 
-        [DllImport(__DllName, EntryPoint = "lp_pet_cell", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_cell(byte grid, uint side_m, double lat, double lng, uint* cell_out);
-
         /// <summary>
         ///  Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
-        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange.
+        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange. Both sides use the same `side_m`, at
+        ///  least 1000. The chains give no message after `not_after_unix_s`, which lies after `now_unix_s` and at
+        ///  most 30 days later. B sends at most one message per grid every `min_interval_s` seconds, not 0. On an
+        ///  error, for example `InvalidConfig` (2), `k_ab` keeps the key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_chain** dir0_out, lp_chain** dir1_out);
+        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, uint side_m, ulong not_after_unix_s, uint min_interval_s, ulong now_unix_s, lp_chain** dir0_out, lp_chain** dir1_out);
 
         /// <summary>
         ///  Advances the chain to a larger counter and erases the old chain keys. A step to the current counter does
@@ -166,19 +173,22 @@ namespace LibProximity
         internal static extern void lp_pet_chain_free(lp_chain* chain);
 
         /// <summary>
-        ///  B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. The call moves the chain to the
-        ///  next counter and erases the chain key of this run, so the message cannot be created again: keep it
-        ///  until it is sent.
+        ///  B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. `lat` and `lng` are the own
+        ///  position, the chain computes its cell. `now_unix_s` is the clock of this device. The call moves the chain
+        ///  to the next counter and erases the chain key of this run, so the message cannot be created again: keep
+        ///  it until it is sent. Gives `Expired` (11) after the end of the chain and `TooSoon` (13) within the
+        ///  minimum interval of the grid. On an error the chain stays as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_responder_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_responder_msg(lp_chain* chain, lp_secret* k_srv, byte grid, uint cell, lp_buffer* msg_out);
+        internal static extern int lp_pet_responder_msg(lp_chain* chain, lp_secret* k_srv, byte grid, double lat, double lng, ulong now_unix_s, lp_buffer* msg_out);
 
         /// <summary>
-        ///  A. A counter gives one message: a second call at the same counter gives `StaleCounter` (8). The chain
-        ///  stays at this counter until `lp_pet_finish` has read the answer.
+        ///  A. `lat` and `lng` are the own position, `now_unix_s` the clock of this device. A counter gives one
+        ///  message: a second call at the same counter gives `StaleCounter` (8). The chain stays at this counter until
+        ///  `lp_pet_finish` has read the answer. Gives `Expired` (11) after the end of the chain.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_initiator_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_initiator_msg(lp_chain* chain, byte grid, uint cell, lp_buffer* msg_out);
+        internal static extern int lp_pet_initiator_msg(lp_chain* chain, byte grid, double lat, double lng, ulong now_unix_s, lp_buffer* msg_out);
 
         /// <summary>
         ///  Server: keeps a message from B. `state` is empty before the first message. Rejects old counters.

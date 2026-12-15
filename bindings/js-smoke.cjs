@@ -35,8 +35,6 @@ assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, -4294966296)), 2);
 assert.equal(code(() => lp.gridSnapSticky(10000, vienna, 48.2082, 16.3738, -1, 0n, 1700000000n, 600)), 2);
 assert.equal(code(() => lp.gridSnapSticky(10000, vienna, 48.2082, 16.3738, 200, -1n, 1700000000n, 600)), 2);
 assert.equal(code(() => lp.bandsBetween([10000, 2 ** 32 + 25000], vienna, graz)), 2);
-assert.equal(code(() => lp.petCell(256, 1000, 48.2082, 16.3738)), 2);
-assert.equal(code(() => lp.petCell(0, 2 ** 32 + 1000, 48.2082, 16.3738)), 2);
 
 // Layer 2
 const config = { maxSpeedMS: 70, lockoutS: 3600, maxCellsPerHour: 6, maxQueryCellsPerTarget: 3, queryWindowS: 86400, maxAccountsPerOrigin: 2, sybilWindowS: 86400 };
@@ -61,6 +59,8 @@ lp.identityVerifyBundle(a.id, a.signed, now);
 assert.equal(code(() => lp.identityVerifyBundle(a.id, a.signed, now + 11n)), 11);
 assert.equal(code(() => lp.identityVerifyBundle(b.id, a.signed, now)), 9);
 assert.equal(lp.identityFingerprint(a.id).length, 48);
+assert.match(lp.identitySafetyNumber(a.id, b.id), /^[0-9]{60}$/);
+assert.equal(lp.identitySafetyNumber(a.id, b.id), lp.identitySafetyNumber(b.id, a.id));
 assert.notDeepEqual(Buffer.from(lp.identityFingerprint(a.id)), Buffer.from(lp.identityFingerprint(b.id)));
 
 // A secret is an object. Its bytes leave the library only through an export.
@@ -89,38 +89,48 @@ assert.equal(finished.pairId.length, 16);
 assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
-const [aChain] = lp.petChains(finished.pairKey, finished.pairId);
-const [bChain] = lp.petChains(bPair.pairKey, bPair.pairId);
+const end = now + 86400n;
+// A side length outside the range of its parameter is refused, and so is a chain that has ended. Both
+// leave the pair key in its object.
+assert.equal(code(() => lp.petChains(finished.pairKey, finished.pairId, 2 ** 32 + 1000, end, 60, now)), 2);
+assert.equal(code(() => lp.petChains(finished.pairKey, finished.pairId, 1000, now, 60, now)), 2);
+const [aChain] = lp.petChains(finished.pairKey, finished.pairId, 1000, end, 60, now);
+const [bChain] = lp.petChains(bPair.pairKey, bPair.pairId, 1000, end, 60, now);
 // The pair key is gone from its object.
 assert.equal(code(() => finished.pairKey.export()), 3);
 const serverKey = lp.Secret.fromBytes(lp.SecretKind.Key, Buffer.alloc(32, 5));
-assert.equal(code(() => bChain.responderMsg(a.secret, 0, 1)), 5);
-const here = lp.petCell(0, 1000, 48.2082, 16.3738);
-const elsewhere = lp.petCell(0, 1000, 48.3, 16.5);
+const here = [48.2082, 16.3738];
+const elsewhere = [48.3, 16.5];
+assert.equal(code(() => bChain.responderMsg(a.secret, 0, ...here, now)), 5);
 let state = new Uint8Array();
 aChain.advance(1n);
 bChain.advance(1n);
-assert.equal(code(() => bChain.responderMsg(serverKey, 0, 2 ** 32 + 7)), 2);
-// Each run leaves both chains at the next counter, so no further step is needed.
-for (const [cell, expected] of [[here, true], [elsewhere, false]]) {
-    state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here), 1000n);
-    const answer = lp.petServerEval(serverKey, state, aChain.initiatorMsg(0, cell), 1600n, 600);
+assert.equal(code(() => bChain.responderMsg(serverKey, 256, ...here, now)), 2);
+// Each run leaves both chains at the next counter, so no further step is needed. B waits the minimum
+// interval between two messages in the same grid.
+let t = now;
+for (const [position, expected] of [[here, true], [elsewhere, false]]) {
+    t += 60n;
+    state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, ...here, t), 1000n);
+    const answer = lp.petServerEval(serverKey, state, aChain.initiatorMsg(0, ...position, t), 1600n, 600);
     state = answer.state;
     assert.equal(aChain.finish(0, answer.message), expected);
 }
+assert.equal(code(() => bChain.responderMsg(serverKey, 0, ...here, t + 59n)), 13);
+assert.equal(code(() => bChain.responderMsg(serverKey, 0, ...here, end + 1n)), 11);
 // Two stores and two answers. A message from B that is too old gets no answer.
 assert.equal(lp.petServerRevision(state), 4n);
 assert.equal(lp.petServerRevision(new Uint8Array()), 0n);
-state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, here), 1000n);
-const late = aChain.initiatorMsg(0, here);
+state = lp.petServerStore(state, bChain.responderMsg(serverKey, 0, ...here, t + 60n), 1000n);
+const late = aChain.initiatorMsg(0, ...here, t);
 assert.equal(code(() => lp.petServerEval(serverKey, state, late, 1601n, 600)), 11);
-assert.equal(code(() => aChain.initiatorMsg(0, here)), 8);
+assert.equal(code(() => aChain.initiatorMsg(0, ...here, t)), 8);
 assert.equal(code(() => aChain.advance(2n)), 8);
 const restored = lp.Chain.fromBytes(aChain.export());
-assert.equal(code(() => restored.initiatorMsg(0, here)), 8);
+assert.equal(code(() => restored.initiatorMsg(0, ...here, t)), 8);
 restored.advance(4n);
 aChain.advance(4n);
-assert.deepEqual(Buffer.from(restored.initiatorMsg(0, here)), Buffer.from(aChain.initiatorMsg(0, here)));
+assert.deepEqual(Buffer.from(restored.initiatorMsg(0, ...here, t)), Buffer.from(aChain.initiatorMsg(0, ...here, t)));
 assert.equal(code(() => lp.releaseVerify(new Uint8Array(4), Uint8Array.of(1, 1, 0x0a), a.id)), 3);
 
 console.log('ok');

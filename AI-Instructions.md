@@ -36,8 +36,8 @@ every change as security relevant.
 - Layer 1 (`grid`, `bands`), layer 2 (`limits`) and layer 3 (`pairing`) are described in the README and the
   whitepaper. Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 - Every binding calls the C ABI in `crates/libproximity-ffi`. Do not let a binding call the Rust crate
-  directly. Keys, messages and stored states cross the boundary as byte arrays in message format v1,
-  cells as MGRS references.
+  directly. Keys, messages and stored states cross the boundary as byte arrays in the message format of the
+  whitepaper, cells as MGRS references.
 - Every exported C function returns 0 or a code of the error model (WHITEPAPER.md, "Error model") and
   catches panics before they cross the boundary. Keep that for new functions.
 - A change to the C ABI touches all of these together: `crates/libproximity-ffi/src/lib.rs`, the header

@@ -26,6 +26,7 @@ public enum ErrorCode
     UnsupportedSuite = 10,
     Expired = 11,
     Internal = 12,
+    TooSoon = 13,
 }
 
 /// <summary>A call into libproximity failed.</summary>
@@ -299,6 +300,18 @@ public static class Identity
         }
         return fingerprint;
     }
+
+    /// <summary>Safety number of two identity keys: 60 digits, the same whichever key is <paramref name="own"/>.
+    /// Two people compare it at a distance to detect a swapped key.</summary>
+    public static unsafe string SafetyNumber(ReadOnlySpan<byte> own, ReadOnlySpan<byte> peer)
+    {
+        lp_buffer number;
+        fixed (byte* ownPointer = own, peerPointer = peer)
+        {
+            Native.Check(NativeMethods.lp_identity_safety_number(ownPointer, (nuint)own.Length, peerPointer, (nuint)peer.Length, &number));
+        }
+        return Native.TakeText(number);
+    }
 }
 
 /// <summary>KEM keys: ECDH P-384 and ML-KEM-1024.</summary>
@@ -411,17 +424,12 @@ public readonly record struct ServerAnswer(byte[] Message, byte[] State);
 /// <summary>The private equality test of layer 3.</summary>
 public static unsafe class Pet
 {
-    /// <summary>The number of the hexagonal cell of a position. <paramref name="grid"/> is 0 to 2, the side length at least 1000 m.</summary>
-    public static uint Cell(byte grid, uint sideM, double lat, double lng)
-    {
-        uint cell;
-        Native.Check(NativeMethods.lp_pet_cell(grid, sideM, lat, lng, &cell));
-        return cell;
-    }
-
     /// <summary>Starts one chain per direction and takes the pair key out of <paramref name="pairKey"/>, which is
-    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange.</summary>
-    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId)
+    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange. Both sides use the same
+    /// <paramref name="sideM"/>, at least 1000. The chains give no message after <paramref name="notAfterUnixS"/>,
+    /// which lies after <paramref name="nowUnixS"/> and at most 30 days later. B sends at most one message per grid
+    /// every <paramref name="minIntervalS"/> seconds, not 0. On an error the pair key stays in its object.</summary>
+    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, uint sideM, ulong notAfterUnixS, uint minIntervalS, ulong nowUnixS)
     {
         ArgumentNullException.ThrowIfNull(pairKey);
         Native.RequireLength(pairId, 16);
@@ -429,7 +437,7 @@ public static unsafe class Pet
         using var key = pairKey.Lease();
         fixed (byte* pair = pairId)
         {
-            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &direction0, &direction1));
+            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, sideM, notAfterUnixS, minIntervalS, nowUnixS, &direction0, &direction1));
         }
         return (new Chain(direction0), new Chain(direction1));
     }
@@ -510,26 +518,30 @@ public sealed unsafe class Chain : IDisposable
         Native.Check(NativeMethods.lp_pet_chain_advance((lp_chain*)lease.Pointer, toCounter));
     }
 
-    /// <summary>B: masks the own cell. The call moves the chain to the next counter and erases the chain key of this
-    /// run, so the message cannot be created again: keep it until it is sent.</summary>
-    public byte[] ResponderMsg(Secret serverKey, byte grid, uint cell)
+    /// <summary>B: masks the own position, the chain computes its cell. <paramref name="nowUnixS"/> is the clock of
+    /// this device. The call moves the chain to the next counter and erases the chain key of this run, so the
+    /// message cannot be created again: keep it until it is sent. Throws <see cref="ErrorCode.Expired"/> after the
+    /// end of the chain and <see cref="ErrorCode.TooSoon"/> within the minimum interval of the grid. On an error the
+    /// chain stays as it was.</summary>
+    public byte[] ResponderMsg(Secret serverKey, byte grid, double lat, double lng, ulong nowUnixS)
     {
         ArgumentNullException.ThrowIfNull(serverKey);
         lp_buffer message;
         using var lease = _handle.Lease();
         using var key = serverKey.Lease();
-        Native.Check(NativeMethods.lp_pet_responder_msg((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, grid, cell, &message));
+        Native.Check(NativeMethods.lp_pet_responder_msg((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, grid, lat, lng, nowUnixS, &message));
         return Native.Take(message);
     }
 
-    /// <summary>A: masks the own cell. A counter gives one message: a second call at the same counter throws
-    /// <see cref="ErrorCode.StaleCounter"/>. The chain stays at this counter until <see cref="Finish"/> has read the
-    /// answer.</summary>
-    public byte[] InitiatorMsg(byte grid, uint cell)
+    /// <summary>A: masks the own position, the chain computes its cell. A counter gives one message: a second call
+    /// at the same counter throws <see cref="ErrorCode.StaleCounter"/>. The chain stays at this counter until
+    /// <see cref="Finish"/> has read the answer. Throws <see cref="ErrorCode.Expired"/> after the end of the
+    /// chain.</summary>
+    public byte[] InitiatorMsg(byte grid, double lat, double lng, ulong nowUnixS)
     {
         lp_buffer message;
         using var lease = _handle.Lease();
-        Native.Check(NativeMethods.lp_pet_initiator_msg((lp_chain*)lease.Pointer, grid, cell, &message));
+        Native.Check(NativeMethods.lp_pet_initiator_msg((lp_chain*)lease.Pointer, grid, lat, lng, nowUnixS, &message));
         return Native.Take(message);
     }
 

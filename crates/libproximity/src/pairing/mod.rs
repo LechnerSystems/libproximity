@@ -18,7 +18,8 @@
 //! let (kem_public, _kem_secret) = kem::keypair()?;
 //! let signed = identity::sign_bundle(&id_secret, &kem_public, now, now + 30 * 86_400)?;
 //!
-//! // The peer has `id` from a channel it trusts, or compares `id.fingerprint()` with the owner.
+//! // The peer has `id` from a channel it trusts, or checks it with the owner through `id.fingerprint()`
+//! // as a QR code or through `identity::safety_number`.
 //! assert!(identity::verify_bundle(&id, &signed, now).is_ok());
 //! assert!(identity::verify_bundle(&id, &signed, now + 31 * 86_400).is_err());
 //! # Ok::<(), libproximity::Error>(())

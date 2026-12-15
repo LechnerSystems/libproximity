@@ -83,8 +83,18 @@ impl<'a> Reader<'a> {
         suite: Option<u8>,
         msg_type: u8,
     ) -> Result<Reader<'a>, Error> {
+        Self::header_of_version(bytes, VERSION, suite, msg_type)
+    }
+
+    /// Like [`Reader::header`] for a type whose format has its own version.
+    pub(crate) fn header_of_version(
+        bytes: &'a [u8],
+        version: u8,
+        suite: Option<u8>,
+        msg_type: u8,
+    ) -> Result<Reader<'a>, Error> {
         let mut r = Reader { rest: bytes };
-        if r.u8()? != VERSION {
+        if r.u8()? != version {
             return Err(Error::UnsupportedVersion);
         }
         if let Some(suite) = suite
@@ -118,6 +128,11 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn i64(&mut self) -> Result<i64, Error> {
         Ok(i64::from_be_bytes(self.array()?))
+    }
+
+    #[cfg(feature = "pairing")]
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
+        Ok(u32::from_be_bytes(self.array()?))
     }
 
     #[cfg(feature = "pairing")]

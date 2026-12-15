@@ -5,7 +5,8 @@
 
 //! Private equality test after Narayanan et al. (NDSS 2011), protocol 2, with the deviations of the whitepaper:
 //! the pair, the direction and the grid enter the PRF, the server answers each message from B once,
-//! counters only increase, and the pair key is ratcheted.
+//! counters only increase, and the pair key is ratcheted. The side length enters the chain, and a chain has an
+//! end and a minimum interval between two messages of B in the same grid.
 
 use super::{PairId, PairKey, hmac_sha256, random};
 use crate::Error;
@@ -17,10 +18,14 @@ use zeroize::Zeroizing;
 /// The prime 2^32 + 15. Locations are 32-bit numbers, all protocol values are numbers modulo p.
 const P: u64 = (1 << 32) + 15;
 const PET_LABEL: &[u8] = b"libproximity/v1/pet";
-const CHAIN_LABEL: &[u8] = b"libproximity/v1/chain";
-const STEP_LABEL: &[u8] = b"libproximity/v1/step";
+const CHAIN_LABEL: &[u8] = b"libproximity/v2/chain";
+const STEP_LABEL: &[u8] = b"libproximity/v2/step";
 const TYPE_SERVER_STATE: u8 = 0x0D;
 const TYPE_CHAIN_KEY: u8 = 0x10;
+/// `ChainKey` is the only format in version 2. Every other format stays in version 1.
+const CHAIN_VERSION: u8 = 0x02;
+/// Longest time a chain may run before the parties need a new key exchange: 30 days.
+pub const MAX_CHAIN_LIFETIME_S: u64 = 30 * 86_400;
 /// Largest number of chain steps in one call. A counter from the network must not buy unbounded work.
 const MAX_STEPS: u64 = 1 << 20;
 /// Messages from B that the server keeps unanswered. Older ones are dropped.
@@ -39,7 +44,7 @@ type Salt = [u8; 16];
 /// Two points of one latitude strip that are closer than `sqrt(3)/2 * side_m` share a cell in at least one grid.
 /// A hexagon that the edge of the strip or the 180th meridian cuts is not a cell of its own: its points count
 /// toward a complete hexagon next to it.
-pub fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
+pub(crate) fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
     if grid > 2 || side_m < 1000 {
         return Err(Error::InvalidConfig);
     }
@@ -103,7 +108,7 @@ pub fn cell(grid: u8, side_m: u32, p: LatLng) -> Result<u32, Error> {
     Ok((t << 24 | r << 16 | q) as u32)
 }
 
-/// Chain key of one direction with its counter. Erased when dropped.
+/// Chain key of one direction with its counter and settings. Erased when dropped.
 pub struct ChainKey {
     key: Zeroizing<[u8; 32]>,
     pair_id: PairId,
@@ -111,6 +116,14 @@ pub struct ChainKey {
     counter: u64,
     /// The counter already gave its message, or it is counter 0, which belongs to no run.
     spent: bool,
+    /// Side length of the hexagons. It enters the first chain key, so both sides must use the same.
+    side_m: u32,
+    /// After this time the chain gives no message.
+    not_after: u64,
+    /// Shortest time between two messages of B in the same grid.
+    min_interval_s: u32,
+    /// Time of B's last message per grid, 0 before the first one.
+    last_sent: [u64; 3],
 }
 
 impl core::fmt::Debug for ChainKey {
@@ -125,20 +138,49 @@ impl core::fmt::Debug for ChainKey {
 
 /// Starts one chain per direction and consumes the pair key. The first chain (direction `0x00`) is for runs
 /// in which the side that started the key exchange responds, the second (`0x01`) for the other runs.
-pub fn chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey) {
+///
+/// `side_m` is the side length of the hexagons, at least 1000 m. Both sides must use the same value: with
+/// different values every run reads "not in the same cell". After `not_after_unix_s` the chains give no
+/// message, and the parties run a new key exchange. It lies after `now_unix_s` and at most
+/// [`MAX_CHAIN_LIFETIME_S`] later. `min_interval_s` is the shortest time between two messages of B in the
+/// same grid and must not be 0. `now_unix_s` is the clock of this device.
+///
+/// Fails with `InvalidConfig` if a value is out of range. The pair key is dropped then too.
+pub fn chains(
+    k_ab: PairKey,
+    pair_id: PairId,
+    side_m: u32,
+    not_after_unix_s: u64,
+    min_interval_s: u32,
+    now_unix_s: u64,
+) -> Result<(ChainKey, ChainKey), Error> {
+    if side_m < 1000
+        || min_interval_s == 0
+        || not_after_unix_s <= now_unix_s
+        || not_after_unix_s - now_unix_s > MAX_CHAIN_LIFETIME_S
+    {
+        return Err(Error::InvalidConfig);
+    }
     let chain = |direction: u8| ChainKey {
-        key: hmac_sha256(k_ab.bytes(), &[CHAIN_LABEL, &pair_id, &[direction]]),
+        key: hmac_sha256(
+            k_ab.bytes(),
+            &[CHAIN_LABEL, &pair_id, &[direction], &side_m.to_be_bytes()],
+        ),
         pair_id,
         direction,
         counter: 0,
         spent: true,
+        side_m,
+        not_after: not_after_unix_s,
+        min_interval_s,
+        last_sent: [0; 3],
     };
-    (chain(0), chain(1))
+    Ok((chain(0), chain(1)))
 }
 
 impl ChainKey {
     /// Length of the exported form in bytes.
-    pub const LEN: usize = 2 + 16 + 1 + 8 + 1 + 32;
+    pub const LEN: usize = 2 + 16 + 1 + 8 + 1 + 4 + 8 + 4 + 3 * 8 + 32;
 
     /// Counter value this chain key belongs to. 0 before the first run.
     pub fn counter(&self) -> u64 {
@@ -148,6 +190,11 @@ impl ChainKey {
     /// `0x00` or `0x01`.
     pub fn direction(&self) -> u8 {
         self.direction
+    }
+
+    /// After this time the chain gives no message.
+    pub fn not_after_unix_s(&self) -> u64 {
+        self.not_after
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys.
@@ -182,14 +229,21 @@ impl ChainKey {
         self.spent = false;
     }
 
-    /// Explicit export, so a device can keep its chain across restarts: version, type `0x10`, pair 16 B,
-    /// direction, counter u64, one byte that is 1 once the counter gave its message, chain key 32 B.
-    /// Store it like a key.
+    /// Explicit export, so a device can keep its chain across restarts: version `0x02`, type `0x10`, pair
+    /// 16 B, direction, `side_m` u32, end u64, minimum interval u32, time of the last message per grid
+    /// 3 × u64, counter u64, one byte that is 1 once the counter gave its message, chain key 32 B.
+    /// Store it like a key, on the device only.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
-        out.extend([VERSION, TYPE_CHAIN_KEY]);
+        out.extend([CHAIN_VERSION, TYPE_CHAIN_KEY]);
         out.extend(self.pair_id);
         out.push(self.direction);
+        out.extend(self.side_m.to_be_bytes());
+        out.extend(self.not_after.to_be_bytes());
+        out.extend(self.min_interval_s.to_be_bytes());
+        for time in self.last_sent {
+            out.extend(time.to_be_bytes());
+        }
         out.extend(self.counter.to_be_bytes());
         out.push(u8::from(self.spent));
         out.extend(&self.key[..]);
@@ -198,21 +252,41 @@ impl ChainKey {
 
     /// Reads an exported chain key.
     pub fn from_bytes(bytes: &[u8]) -> Result<ChainKey, Error> {
-        let mut r = Reader::header(bytes, None, TYPE_CHAIN_KEY)?;
-        let (pair_id, direction, counter, spent) = (r.array()?, r.u8()?, r.u64()?, r.u8()?);
+        let mut r = Reader::header_of_version(bytes, CHAIN_VERSION, None, TYPE_CHAIN_KEY)?;
+        let (pair_id, direction) = (r.array()?, r.u8()?);
+        let (side_m, not_after, min_interval_s) = (r.u32()?, r.u64()?, r.u32()?);
+        let last_sent = [r.u64()?, r.u64()?, r.u64()?];
+        let (counter, spent) = (r.u64()?, r.u8()?);
         let chain = ChainKey {
             pair_id,
             direction,
             counter,
             spent: spent == 1,
+            side_m,
+            not_after,
+            min_interval_s,
+            last_sent,
             key: Zeroizing::new(r.array()?),
         };
         r.end()?;
         // The largest counter value is not used, so a step after a run always exists.
-        if direction > 1 || spent > 1 || counter == u64::MAX {
+        if direction > 1 || spent > 1 || counter == u64::MAX || side_m < 1000 || min_interval_s == 0
+        {
             return Err(Error::Malformed);
         }
         Ok(chain)
+    }
+
+    /// The checks a message runs before it uses up the counter, so that an error leaves the chain as it was.
+    /// Returns the number of the cell of `p` in `grid`.
+    fn check(&self, grid: u8, p: LatLng, now_unix_s: u64) -> Result<u32, Error> {
+        if grid > 2 {
+            return Err(Error::InvalidConfig);
+        }
+        if now_unix_s > self.not_after {
+            return Err(Error::Expired);
+        }
+        cell(grid, self.side_m, p)
     }
 
     /// Uses up the current counter for one message in `grid`.
@@ -369,16 +443,40 @@ pet_message!(
 );
 
 /// B: masks the own cell for the run at the chain's current counter. Advance the chain first.
-/// `k_srv` is the key B shares with the server.
+/// `k_srv` is the key B shares with the server. `p` is the own position, the chain computes its cell.
+/// `now_unix_s` is the clock of this device.
 ///
 /// A counter gives one message. The call then moves the chain to the next counter and erases the chain key
 /// of this run, so the message cannot be created again: keep it until it is sent. A device that keeps the
 /// chain across restarts stores its export before it sends.
 ///
+/// Fails with `Expired` after the end of the chain and with `TooSoon` if the chain gave a message in the same
+/// grid less than its minimum interval ago. Upload on a fixed schedule, never because the position changed:
+/// the counters would show A that B moved. On an error the chain stays as it was.
+///
 /// Every message gets a fresh random salt, and the salt enters r. A copy of the chain, for example from a
 /// backup, can give a second message at the same counter. The two then have different r, and the server
 /// cannot compute how far B moved. From three messages at one counter it can test guesses for the cells.
 pub fn responder_msg(
+    chain: &mut ChainKey,
+    k_srv: &PairKey,
+    grid: u8,
+    p: LatLng,
+    now_unix_s: u64,
+) -> Result<ResponderMsg, Error> {
+    let own = chain.check(grid, p, now_unix_s)?;
+    let last = chain.last_sent[usize::from(grid)];
+    // A clock that went back also waits, so a wrong clock cannot speed up the messages.
+    if now_unix_s < last.saturating_add(u64::from(chain.min_interval_s)) {
+        return Err(Error::TooSoon);
+    }
+    let msg = respond(chain, k_srv, grid, own)?;
+    chain.last_sent[usize::from(grid)] = now_unix_s;
+    Ok(msg)
+}
+
+/// B's message for the cell number `own`, without the checks of time and position.
+fn respond(
     chain: &mut ChainKey,
     k_srv: &PairKey,
     grid: u8,
@@ -398,10 +496,23 @@ pub fn responder_msg(
 }
 
 /// A: masks the own cell for the run at the chain's current counter. Advance the chain to B's counter first.
+/// `p` is the own position, the chain computes its cell. `now_unix_s` is the clock of this device.
 ///
 /// A counter gives one message: a second call at the same counter fails with `StaleCounter`. The chain
-/// stays at this counter until [`finish`] has read the answer.
-pub fn initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error> {
+/// stays at this counter until [`finish`] has read the answer. Fails with `Expired` after the end of the
+/// chain. On an error the chain stays as it was.
+pub fn initiator_msg(
+    chain: &mut ChainKey,
+    grid: u8,
+    p: LatLng,
+    now_unix_s: u64,
+) -> Result<InitiatorMsg, Error> {
+    let own = chain.check(grid, p, now_unix_s)?;
+    ask(chain, grid, own)
+}
+
+/// A's message for the cell number `own`, without the checks of time and position.
+fn ask(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error> {
     chain.spend(grid)?;
     let (k1, _) = chain.masks(grid);
     Ok(InitiatorMsg::new(
@@ -670,6 +781,191 @@ mod tests {
     /// Server clock of the tests and the age up to which the server answers.
     const AT: u64 = 1_700_000_000;
     const MAX_AGE: u32 = 600;
+    /// Settings of the chains in the tests: side length, end and minimum interval.
+    const SIDE: u32 = 1000;
+    const END: u64 = AT + 86_400;
+    const INTERVAL: u32 = 60;
+
+    // Most tests work with cell numbers and leave out the checks of time and position. These helpers shadow
+    // the public functions inside this module.
+    fn chains(k_ab: PairKey, pair_id: PairId) -> (ChainKey, ChainKey) {
+        super::chains(k_ab, pair_id, SIDE, END, INTERVAL, AT).unwrap()
+    }
+
+    fn responder_msg(
+        chain: &mut ChainKey,
+        k_srv: &PairKey,
+        grid: u8,
+        own: u32,
+    ) -> Result<ResponderMsg, Error> {
+        respond(chain, k_srv, grid, own)
+    }
+
+    fn initiator_msg(chain: &mut ChainKey, grid: u8, own: u32) -> Result<InitiatorMsg, Error> {
+        ask(chain, grid, own)
+    }
+
+    const VIENNA: LatLng = LatLng {
+        lat: 48.2082,
+        lng: 16.3738,
+    };
+    const GRAZ: LatLng = LatLng {
+        lat: 47.0707,
+        lng: 15.4395,
+    };
+
+    /// One run in direction 0 through the public functions, with the positions of B and A.
+    fn run_at(b_chain: &mut ChainKey, a_chain: &mut ChainKey, b: LatLng, a: LatLng) -> bool {
+        let (_, k_srv) = keys();
+        let from_b = super::responder_msg(b_chain, &k_srv, 0, b, AT).unwrap();
+        let state = server_store(&PetServerState::default(), &from_b, AT).unwrap();
+        a_chain.advance(from_b.counter()).unwrap();
+        let ask = super::initiator_msg(a_chain, 0, a, AT).unwrap();
+        let (answer, _) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
+        finish(a_chain, 0, &answer).unwrap()
+    }
+
+    #[test]
+    fn chains_need_a_valid_config() {
+        let start = |side, end, interval| {
+            super::chains(keys().0, PAIR, side, end, interval, AT).map(|_| ())
+        };
+        assert_eq!(start(SIDE, END, INTERVAL), Ok(()));
+        assert_eq!(start(SIDE, AT + MAX_CHAIN_LIFETIME_S, INTERVAL), Ok(()));
+        for (side, end, interval) in [
+            (999, END, INTERVAL),
+            (SIDE, END, 0),
+            (SIDE, AT, INTERVAL),
+            (SIDE, AT - 1, INTERVAL),
+            (SIDE, AT + MAX_CHAIN_LIFETIME_S + 1, INTERVAL),
+        ] {
+            assert_eq!(start(side, end, interval), Err(Error::InvalidConfig));
+        }
+    }
+
+    #[test]
+    fn the_chain_computes_the_cell_from_the_position() {
+        let (mut b_chain, _) = chains(keys().0, PAIR);
+        let (mut a_chain, _) = chains(keys().0, PAIR);
+        b_chain.advance(1).unwrap();
+        assert!(run_at(&mut b_chain, &mut a_chain, VIENNA, VIENNA));
+        let (mut b_chain, _) = chains(keys().0, PAIR);
+        let (mut a_chain, _) = chains(keys().0, PAIR);
+        b_chain.advance(1).unwrap();
+        assert!(!run_at(&mut b_chain, &mut a_chain, VIENNA, GRAZ));
+    }
+
+    /// Two sides with different side lengths compare numbers of different grids. Near the prime meridian and
+    /// the south edge of a strip both lengths give the same number, which would read as a match without the
+    /// side length in the chain.
+    #[test]
+    fn different_side_lengths_never_match() {
+        let here = LatLng {
+            lat: 48.000_5,
+            lng: 0.000_1,
+        };
+        assert_eq!(cell(0, 1000, here), cell(0, 2000, here));
+        let start = |side| {
+            super::chains(keys().0, PAIR, side, END, INTERVAL, AT)
+                .unwrap()
+                .0
+        };
+        let (mut b_chain, mut a_chain) = (start(1000), start(2000));
+        b_chain.advance(1).unwrap();
+        assert!(!run_at(&mut b_chain, &mut a_chain, here, here));
+        let (mut b_chain, mut a_chain) = (start(1000), start(1000));
+        b_chain.advance(1).unwrap();
+        assert!(run_at(&mut b_chain, &mut a_chain, here, here));
+    }
+
+    #[test]
+    fn a_chain_gives_no_message_after_its_end() {
+        let (_, k_srv) = keys();
+        let mut chain = chain_at(1);
+        let before = chain.export();
+        assert_eq!(
+            super::responder_msg(&mut chain, &k_srv, 0, VIENNA, END + 1).unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(
+            super::initiator_msg(&mut chain, 0, VIENNA, END + 1).unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(chain.export(), before);
+        assert_eq!(chain.not_after_unix_s(), END);
+        assert!(super::initiator_msg(&mut chain, 0, VIENNA, END).is_ok());
+    }
+
+    #[test]
+    fn b_waits_the_minimum_interval_per_grid() {
+        let (_, k_srv) = keys();
+        let mut chain = chain_at(1);
+        let send = |chain: &mut ChainKey, grid, at| {
+            super::responder_msg(chain, &k_srv, grid, VIENNA, at).map(|_| ())
+        };
+        assert_eq!(send(&mut chain, 0, AT), Ok(()));
+        // The other grids have intervals of their own.
+        assert_eq!(send(&mut chain, 1, AT), Ok(()));
+        assert_eq!(send(&mut chain, 2, AT), Ok(()));
+        let before = chain.export();
+        let soon = AT + u64::from(INTERVAL) - 1;
+        assert_eq!(send(&mut chain, 0, soon), Err(Error::TooSoon));
+        // A clock that went back waits too.
+        assert_eq!(send(&mut chain, 0, AT - 1000), Err(Error::TooSoon));
+        assert_eq!(chain.export(), before);
+        assert_eq!(send(&mut chain, 0, soon + 1), Ok(()));
+        // The time of the last message survives an export.
+        let mut restored = ChainKey::from_bytes(&chain.export()).unwrap();
+        assert_eq!(send(&mut restored, 0, soon + 2), Err(Error::TooSoon));
+    }
+
+    #[test]
+    fn a_wrong_position_or_grid_keeps_the_chain() {
+        let (_, k_srv) = keys();
+        let mut chain = chain_at(1);
+        let before = chain.export();
+        let nowhere = LatLng {
+            lat: 91.0,
+            lng: 0.0,
+        };
+        assert_eq!(
+            super::responder_msg(&mut chain, &k_srv, 0, nowhere, AT).unwrap_err(),
+            Error::InvalidCoordinate
+        );
+        assert_eq!(
+            super::initiator_msg(&mut chain, 0, nowhere, AT).unwrap_err(),
+            Error::InvalidCoordinate
+        );
+        assert_eq!(
+            super::responder_msg(&mut chain, &k_srv, 3, VIENNA, AT).unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(chain.export(), before);
+    }
+
+    #[test]
+    fn a_stored_chain_keeps_its_settings() {
+        let mut bytes = chain_at(1).export().to_vec();
+        assert_eq!(bytes.len(), ChainKey::LEN);
+        assert_eq!(
+            ChainKey::from_bytes(&bytes).unwrap().export().to_vec(),
+            bytes
+        );
+        // Version 1 of the format is no longer read.
+        bytes[0] = 1;
+        assert_eq!(
+            ChainKey::from_bytes(&bytes).unwrap_err(),
+            Error::UnsupportedVersion
+        );
+        bytes[0] = 2;
+        // A side length below 1000 m or no minimum interval is not a chain the library starts.
+        let side = bytes[19..23].to_vec();
+        bytes[19..23].copy_from_slice(&999u32.to_be_bytes());
+        assert_eq!(ChainKey::from_bytes(&bytes).unwrap_err(), Error::Malformed);
+        bytes[19..23].copy_from_slice(&side);
+        bytes[31..35].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(ChainKey::from_bytes(&bytes).unwrap_err(), Error::Malformed);
+    }
 
     fn keys() -> (PairKey, PairKey) {
         (
@@ -784,8 +1080,8 @@ mod tests {
             Error::StaleCounter
         );
         let mut exported = chain.export().to_vec();
-        assert_eq!(exported[27], 1);
-        exported[27] = 2;
+        assert_eq!(exported[67], 1);
+        exported[67] = 2;
         assert_eq!(
             ChainKey::from_bytes(&exported).unwrap_err(),
             Error::Malformed
@@ -1088,39 +1384,43 @@ mod tests {
 
         // The largest counter is not used: no step could follow its run.
         let mut last = chain.export().to_vec();
-        last[19..27].copy_from_slice(&(u64::MAX - 1).to_be_bytes());
+        last[59..67].copy_from_slice(&(u64::MAX - 1).to_be_bytes());
         let mut chain = ChainKey::from_bytes(&last).unwrap();
         assert_eq!(chain.advance(u64::MAX), Err(Error::Malformed));
-        last[19..27].copy_from_slice(&u64::MAX.to_be_bytes());
+        last[59..67].copy_from_slice(&u64::MAX.to_be_bytes());
         assert_eq!(ChainKey::from_bytes(&last).unwrap_err(), Error::Malformed);
     }
 
-    /// Known answers for format version 1, computed outside the library from the formulas in the whitepaper.
-    /// If this test fails, the format changed: it needs a new version byte and new labels.
+    /// Known answers for the chain in format version 2 and the messages in format version 1, computed outside
+    /// the library from the formulas in the whitepaper. If this test fails, a format changed: it needs a new
+    /// version byte and new labels.
     #[test]
-    fn format_version_1_has_known_answers() {
+    fn formats_have_known_answers() {
         let (k_ab, k_srv) = keys();
         let (dir0, dir1) = chains(k_ab, PAIR);
         assert_eq!(
             dir0.key.as_slice(),
-            hex("a8af55114cb0d4f75fca19dd2f81d4b4f75db8094add193638778deed1fab1c9")
+            hex("4bfcd121ee2ee366eb4a7b405df7de979539e2e886a1329818086d160c790588")
         );
         assert_eq!(
             dir1.key.as_slice(),
-            hex("e5476a6e0f172220a76a1938cafa7e0ee151e34b394953943c91e072fe8e9070")
+            hex("c60bbd16c3a9f3b8b8723822c906f2944a3c6b162690c74f8ad63aa1714fc6ef")
         );
         let mut chain = at(dir0, 2);
         assert_eq!(
             chain.export().as_slice(),
-            hex("011003030303030303030303030303030303000000000000000002\
-                 0056abe79cf74882a0726bcb7beed3f7582212b6e066ef3107b5077d5cc62a2552")
+            hex("02100303030303030303030303030303030300\
+                 000003e800000000655542800000003c\
+                 000000000000000000000000000000000000000000000000\
+                 000000000000000200\
+                 4c7ceaa45a37ac4e4e4feb21e422c6a7c7ecc7b2a90f35404dc0d6239f1453e0")
         );
-        assert_eq!(chain.masks(1), (3_294_987_588, 2_313_639_980));
+        assert_eq!(chain.masks(1), (1_787_440_888, 1_215_929_076));
 
         // B is in cell 7 and sends the salt 05 ... 05.
         let from_b = ResponderMsg::from_bytes(&hex(
             "010603030303030303030303030303030303000000000000000002\
-             0105050505050505050505050505050505009151b0ce",
+             0105050505050505050505050505050505004e0f9748",
         ))
         .unwrap();
         // The server takes the salt from the message, so the test does too.
@@ -1135,17 +1435,17 @@ mod tests {
             state.to_bytes(),
             hex("010d0103030303030303030303030303030303000000000000000002\
                  000000000000000101000000000000000201000000006553f100\
-                 05050505050505050505050505050505009151b0ce")
+                 05050505050505050505050505050505004e0f9748")
         );
         let ask = initiator_msg(&mut chain, 1, 7).unwrap();
         assert_eq!(
             ask.as_bytes(),
-            hex("0107030303030303030303030303030303030000000000000000020100c465854b")
+            hex("01070303030303030303030303030303030300000000000000000201006a8a2eff")
         );
         let (answer, _) = server_eval(&k_srv, &state, &ask, AT, MAX_AGE).unwrap();
         assert_eq!(
             answer.as_bytes(),
-            hex("01080303030303030303030303030303030300000000000000000201007618a7e3")
+            hex("0108030303030303030303030303030303030000000000000000020100b786651b")
         );
         assert!(finish(&mut chain, 1, &answer).unwrap());
     }

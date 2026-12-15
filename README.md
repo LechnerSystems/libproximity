@@ -47,6 +47,28 @@ gets stored:
 The whitepaper sections "Binding to accounts", "Server state" and "Query budget" list what the server must
 check around layer 3.
 
+### Using layer 3 safely
+
+A peer that someone pairs with can test any cell, one guess per message, and finds that person's cell in
+hours to a day. Someone who sees a cell over weeks learns home and work. No cryptography removes either, so
+the app decides who may see whom:
+
+- Show a distance or a match only between two people who both agreed to it.
+- Before pairing, check the other person's identity key: in person by scanning a QR code of
+  `IdentityKey::fingerprint`, at a distance by comparing the 60 digits of `identity::safety_number`. Keep the
+  checked key and stop the pairing if it changes.
+- Start the chains with an end at most 30 days ahead and a minimum interval between two messages per grid.
+  When a chain ends, run a new key exchange and delete the old chains only after it is confirmed.
+- Upload on a fixed schedule, never because the position changed.
+- Store chains and secret keys on the device only: in the iOS keychain with
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, on Android encrypted with a key from the Android
+  Keystore and excluded from backups. After a change of device the two pair again.
+- In layer 1, use long time slots and the same cell size for everyone who sees a person. A coarser cell only
+  around home gives that zone away: its shorter MGRS reference shows when the person is there.
+
+The section "Limitations and open questions" of the whitepaper lists what stays open, including web clients and
+an operator that holds accounts of its own.
+
 ## Installation
 
 Each release is built from one commit, and all its packages carry the same version. Replace `<version>`
@@ -165,7 +187,7 @@ There is no prebuilt C package. Build the library from a release tag with
 ## Usage
 
 Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
-arrays in the message format v1, cells as MGRS references. The examples below snap two positions to 10 km
+arrays in the message format of the whitepaper (version 1, chain keys version 2), cells as MGRS references. The examples below snap two positions to 10 km
 cells and compute the distance band between them. The distance counts between the centres of the two cells,
 so these two neighbouring cells lie in band 1 (up to 25 km).
 
