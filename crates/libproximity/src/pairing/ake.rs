@@ -457,7 +457,10 @@ mod tests {
         let (key_b, pair_b) = confirm(resp_state, &confirmation).unwrap();
         assert!(key_a.peer_verified());
         assert!(!key_b.peer_verified());
-        assert_eq!((*key_a.export(), pair_a), (*key_b.export(), pair_b));
+        assert_eq!(
+            (&key_a.export()[4..], pair_a),
+            (&key_b.export()[4..], pair_b)
+        );
 
         // B verifies A by typed digits, A does not verify B.
         let a_typed = Peer::verified_by_digits(a.id.clone(), &identity::own_digits(&a.id)).unwrap();

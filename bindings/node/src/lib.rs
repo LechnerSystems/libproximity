@@ -365,7 +365,8 @@ impl Pair {
 
 /// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `petMaxCandidates` is recommended. The
 /// chains give no batch after `notAfterUnixS`, at most 30 days after the start, and B sends at most one
-/// batch every `minIntervalS` seconds, which is at least `slotS`.
+/// batch every `minIntervalS` seconds, which is at least `slotS`. `allowUnverified` lets chains start from a
+/// key whose peer was not verified; it is local and need not match.
 #[napi(object)]
 pub struct PetConfig {
     pub side_m: f64,
@@ -375,6 +376,7 @@ pub struct PetConfig {
     pub canaries: f64,
     pub not_after_unix_s: BigInt,
     pub min_interval_s: f64,
+    pub allow_unverified: bool,
 }
 
 impl PetConfig {
@@ -387,6 +389,7 @@ impl PetConfig {
             canaries: whole(env, self.canaries)?,
             not_after_unix_s: unsigned(env, &self.not_after_unix_s)?,
             min_interval_s: whole(env, self.min_interval_s)?,
+            allow_unverified: self.allow_unverified.into(),
         })
     }
 }

@@ -40,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&which, input)) = data.split_first() else {
         return;
     };
-    match which % 20 {
+    match which % 21 {
         0 => drop(ake::InitMsg::from_bytes(input)),
         1 => drop(ake::RespMsg::from_bytes(input)),
         2 => drop(ake::ConfirmMsg::from_bytes(input)),
@@ -70,6 +70,7 @@ fuzz_target!(|data: &[u8]| {
         }
         17 => message!(pet::PairClaim, input),
         18 => stored!(pet::client::Client, input, export),
+        19 => stored!(libproximity::pairing::PairKey, input, export),
         _ => {
             if let Ok(text) = core::str::from_utf8(input)
                 && let Ok(cell) = Cell::from_reference(text)

@@ -9,6 +9,8 @@
 //   src/main/jniLibs/<abi>/libproximity_uniffi.so   from cargo-ndk
 //   src/main/kotlin/                                from uniffi-bindgen
 // Then: gradle assembleRelease -PlibVersion=<version>, or publish to publish to GitHub Packages.
+// With -PprebuiltAar=<file>, publish uploads that AAR instead of building one: the release publishes the
+// file whose checksum it signed.
 
 plugins {
     id("com.android.library") version "9.5.3"
@@ -30,11 +32,23 @@ android {
     }
 }
 
-dependencies {
+// Runtime dependencies, used by the build and by the POM of a prebuilt AAR.
+val runtimeDependencies = listOf(
     // The generated Kotlin code calls the native library through JNA.
-    implementation("net.java.dev.jna:jna:5.19.1@aar")
+    "net.java.dev.jna:jna:5.19.1@aar",
     // The generated code marks the parts that need a newer Android version with @RequiresApi.
-    implementation("androidx.annotation:annotation:1.11.0")
+    "androidx.annotation:annotation:1.11.0",
+)
+
+dependencies {
+    runtimeDependencies.forEach { implementation(it) }
+}
+
+val prebuiltAar = providers.gradleProperty("prebuiltAar").orNull
+
+val prebuiltSourcesJar = tasks.register<Jar>("prebuiltSourcesJar") {
+    archiveClassifier.set("sources")
+    from("src/main/kotlin")
 }
 
 publishing {
@@ -43,8 +57,32 @@ publishing {
             groupId = "at.lechner-systems"
             artifactId = "libproximity"
             version = providers.gradleProperty("libVersion").get()
-            afterEvaluate {
-                from(components["release"])
+            if (prebuiltAar == null) {
+                afterEvaluate {
+                    from(components["release"])
+                }
+            } else {
+                artifact(file(prebuiltAar)) {
+                    extension = "aar"
+                }
+                artifact(prebuiltSourcesJar)
+                pom {
+                    packaging = "aar"
+                    withXml {
+                        val list = asNode().appendNode("dependencies")
+                        runtimeDependencies.forEach { coordinates ->
+                            val (group, name, versionAndType) = coordinates.split(":")
+                            val dependency = list.appendNode("dependency")
+                            dependency.appendNode("groupId", group)
+                            dependency.appendNode("artifactId", name)
+                            dependency.appendNode("version", versionAndType.substringBefore("@"))
+                            if ("@" in versionAndType) {
+                                dependency.appendNode("type", versionAndType.substringAfter("@"))
+                            }
+                            dependency.appendNode("scope", "runtime")
+                        }
+                    }
+                }
             }
         }
     }

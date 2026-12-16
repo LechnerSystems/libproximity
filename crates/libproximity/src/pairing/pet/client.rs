@@ -64,7 +64,7 @@
 use super::server_key::ServerKey;
 use super::{
     ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, MAX_STEPS, ResponderBatch, ServerBatch, finish,
-    initiator_batch, responder_batch,
+    initiator_batch_with_overflow, responder_batch,
 };
 use crate::Error;
 use crate::grid::LatLng;
@@ -83,6 +83,10 @@ pub struct Outgoing {
     pub responder: ResponderBatch,
     /// The batch in which this device asks, for the run the peer responded to in the slot before.
     pub initiator: InitiatorBatch,
+    /// The position had more candidate cells than `K`, so `initiator` holds padding only and this run cannot
+    /// match. Send the batches anyway: a missing batch would show the server where the device is. The
+    /// library's tests have never found such a position.
+    pub candidates_dropped: bool,
 }
 
 /// Both chains of one pair and the device's server key, driven by a fixed schedule. Erased when dropped.
@@ -177,7 +181,7 @@ impl Client {
     /// Fails with `RunTampered` once a canary failed, with `TooSoon` before [`Client::next_tick_unix_s`]
     /// (also for a second call in the same slot and for a clock that went back), with `Expired` after the end
     /// of the chains (the devices then run a new key exchange), and with the errors of [`responder_batch`] and
-    /// [`initiator_batch`] for an invalid position.
+    /// [`initiator_batch`](super::initiator_batch) for an invalid position.
     pub fn tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error> {
         if self.tampered() {
             return Err(Error::RunTampered);
@@ -199,11 +203,13 @@ impl Client {
         respond.advance(counter)?;
         let responder = responder_batch(&mut respond, &key, p, now_unix_s)?;
         ask.advance(counter - 1)?;
-        let initiator = initiator_batch(&mut ask, &key, p, now_unix_s)?;
+        let (initiator, candidates_dropped) =
+            initiator_batch_with_overflow(&mut ask, &key, p, now_unix_s)?;
         (self.respond, self.ask, self.key) = (respond, ask, key);
         Ok(Outgoing {
             responder,
             initiator,
+            candidates_dropped,
         })
     }
 
@@ -267,6 +273,7 @@ mod tests {
         canaries: 2,
         not_after_unix_s: AT + 86_400,
         min_interval_s: SCHEDULE,
+        allow_unverified: true,
     };
     const VIENNA: LatLng = LatLng {
         lat: 48.2082,
@@ -279,20 +286,16 @@ mod tests {
 
     /// The server key a device and the server share.
     fn server_key(seed: u8) -> ServerKey {
-        ServerKey::new(PairKey::from_bytes([seed; 32], Purpose::Server), DAY).unwrap()
+        ServerKey::new(
+            PairKey::from_exchange(Zeroizing::new([seed; 32]), Purpose::Server, false),
+            DAY,
+        )
+        .unwrap()
     }
 
     /// The two devices of a pair: `x` started the exchange, `y` responded.
     fn pair() -> (Client, Client) {
-        let chains = || {
-            chains(
-                PairKey::from_bytes([0x11; 32], Purpose::Peer),
-                PAIR,
-                &CONFIG,
-                AT,
-            )
-            .unwrap()
-        };
+        let chains = || chains(PairKey::from_channel([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
         (
             Client::new(chains(), true, server_key(0x44)).unwrap(),
             Client::new(chains(), false, server_key(0x22)).unwrap(),
@@ -410,9 +413,8 @@ mod tests {
                     .saturating_add_signed(shift * s as i64),
                 ..CONFIG
             };
-            let start = |c: &PetConfig| {
-                chains(PairKey::from_bytes([0x11; 32], Purpose::Peer), PAIR, c, AT).unwrap()
-            };
+            let start =
+                |c: &PetConfig| chains(PairKey::from_channel([0x11; 32]), PAIR, c, AT).unwrap();
             let mut x = Client::new(start(&CONFIG), true, server_key(0x44)).unwrap();
             let mut y = Client::new(start(&other), false, server_key(0x22)).unwrap();
             let mut server = Server::new();
@@ -528,14 +530,7 @@ mod tests {
         // A server that shifts every entry always hits a canary.
         let honest = answer.unwrap().0;
         let shifted = honest.values.iter().map(|&v| add(v, 1)).collect();
-        let shifted = ServerBatch(Batch::build(
-            &SERVER,
-            honest.header,
-            0,
-            [0; 16],
-            shifted,
-            None,
-        ));
+        let shifted = ServerBatch(Batch::build(&SERVER, honest.header, 0, None, shifted, None));
         let mut called = false;
         assert_eq!(
             x.process(&shifted, |_| called = true).unwrap_err(),
@@ -596,13 +591,7 @@ mod tests {
         other[1] = 0x10;
         assert_eq!(Client::from_bytes(&other).unwrap_err(), Error::Malformed);
         let start = |config: &PetConfig| {
-            chains(
-                PairKey::from_bytes([0x11; 32], Purpose::Peer),
-                PAIR,
-                config,
-                AT,
-            )
-            .unwrap()
+            chains(PairKey::from_channel([0x11; 32]), PAIR, config, AT).unwrap()
         };
         // Slots so short that a chain's lifetime holds more of them than one step may skip.
         let short = PetConfig {

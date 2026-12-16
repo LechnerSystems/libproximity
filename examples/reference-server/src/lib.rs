@@ -45,7 +45,9 @@ const KIND_CLAIM: i64 = 1;
 /// Settings of the server. There are no default values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Time after midnight UTC for which the key of the previous day stays valid, at most [`MAX_GRACE_S`].
+    /// Time after midnight UTC for which the key of the previous day stays valid, at most [`MAX_GRACE_S`] and
+    /// at least `max_age_s`: the server computes the answer to a batch of B with the key of the day B made it,
+    /// so a batch from just before midnight needs that key for as long as it can be answered.
     pub grace_s: u32,
     /// Longest time a batch of B waits for its answer, not 0. At least twice the slot length of the clients
     /// (see [`pet::client`]).
@@ -175,10 +177,14 @@ pub struct Server {
 
 impl Server {
     /// Opens or creates the database at `path` and creates the tables of `sql/sqlite.sql` if they are
-    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or `max_age_s` or
-    /// `pending_ttl_s` is 0.
+    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or is less than `max_age_s`,
+    /// or if `max_age_s` or `pending_ttl_s` is 0.
     pub fn open(path: impl AsRef<Path>, config: Config) -> Result<Server, ServerError> {
-        if config.grace_s > MAX_GRACE_S || config.max_age_s == 0 || config.pending_ttl_s == 0 {
+        if config.grace_s > MAX_GRACE_S
+            || config.grace_s < config.max_age_s
+            || config.max_age_s == 0
+            || config.pending_ttl_s == 0
+        {
             return Err(ServerError::InvalidConfig);
         }
         let mut conn = Connection::open(path)?;

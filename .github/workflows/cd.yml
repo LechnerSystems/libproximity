@@ -8,8 +8,8 @@
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that only adds the Swift package: Package.swift, the generated Swift code and the .xcframework.
 #
-# If a publish step fails, choose "Re-run failed jobs" on the run. The release job then uses the files the
-# first attempt built and skips what is already published.
+# If a publish step fails, choose "Re-run failed jobs" on the run. The release job then uses the files and the
+# signature of the first attempt and skips what is already published.
 name: Continuous Deployment
 
 on:
@@ -54,29 +54,47 @@ jobs:
           fi
           sh .github/check-breaking.sh "$version"
 
-  release:
-    name: Release
-    needs: [build, check]
+  # The signing tool, built without any secret. Its hash goes to the job "Release signature", which checks
+  # the downloaded binary against it.
+  signer:
+    name: Signing tool
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # The release key is a secret of this environment. With required reviewers on it, nobody signs alone.
-    environment: release
     permissions:
-      contents: write # tag and GitHub release
-      packages: write # NuGet, npm and Maven packages
-      id-token: write # Sigstore certificate for the build provenance
-      attestations: write
-      artifact-metadata: write
+      contents: read
+    outputs:
+      sha384: ${{ steps.hash.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --release --locked -p libproximity --features pairing --example release
+      - id: hash
+        name: Hash
+        run: echo "sha384=$(sha384sum target/release/examples/release | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signer
+          path: target/release/examples/release
+          if-no-files-found: error
+
+  # Builds the release files and SHA384SUMS without any secret and with a read-only token. Gradle, npm and
+  # their plugins run here, so this job must not see the release key or a token that publishes.
+  package:
+    name: Package
+    needs: [build, check]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sums-sha384: ${{ steps.sums.outputs.sha384 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Version
-        run: |
-          version=$(sh .github/version.sh --apply)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          # The tag exists when an earlier attempt failed after it was pushed.
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-            git fetch --depth 1 origin "refs/tags/v$version:refs/tags/v$version"
-            echo "TAG_EXISTS=true" >> "$GITHUB_ENV"
-          fi
+        run: echo "VERSION=$(sh .github/version.sh)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crate
@@ -105,8 +123,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          registry-url: https://npm.pkg.github.com
-          scope: "@lechnersystems"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -117,25 +133,67 @@ jobs:
       - name: Package files and checksums
         run: |
           cp apple/LibProximityFFI.xcframework.zip dist/
-          gradle -p bindings/android assembleRelease -PlibVersion="$VERSION"
+          gradle --no-daemon -p bindings/android assembleRelease -PlibVersion="$VERSION"
           cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
           (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
           (cd bindings/wasm/pkg && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../../dist)
           (cd dist && sha384sum -- * > SHA384SUMS)
           cat dist/SHA384SUMS
-      # Signed SLSA build provenance for every file of the release: which workflow run on which commit built
-      # it. Users check it with `gh attestation verify <file> --repo LechnerSystems/libproximity`.
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      - id: sums
+        name: Hash of the checksums
+        run: echo "sha384=$(sha384sum dist/SHA384SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: dist/*
-      # A step of its own, so that no build script of a dependency runs with the release key in its environment.
-      - name: Build the signing tool
-        run: cargo build --release --locked -p libproximity --features pairing --example release
-      - name: Release signature
+          name: dist
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: dist/SHA384SUMS
+          if-no-files-found: error
+
+  # The only job that sees the release key. A separate step would not isolate it: build scripts of
+  # dependencies and Gradle plugins can leave processes running on the runner, such as the Gradle daemon,
+  # that read the environment of later steps or replace the signing tool. So this job runs on a fresh runner,
+  # sets up no Node.js, Java, Gradle or Rust, builds nothing, and gets only SHA384SUMS and the signing tool,
+  # checked against the hashes the jobs that built them reported.
+  sign:
+    name: Release signature
+    needs: [signer, package]
+    runs-on: ubuntu-24.04
+    # The release key is a secret of this environment. With required reviewers on it, nobody signs alone.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # only release-key.pub is needed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signer
+          path: signer
+      - name: Check the downloads
+        env:
+          SIGNER_SHA384: ${{ needs.signer.outputs.sha384 }}
+          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+        run: |
+          if [ -z "$SIGNER_SHA384" ] || [ -z "$SUMS_SHA384" ]; then
+            echo "::error::A job did not report the hash of its artifact."
+            exit 1
+          fi
+          printf '%s  %s\n' "$SIGNER_SHA384" signer/release "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
+          chmod +x signer/release
+      - name: Sign
         env:
           LP_RELEASE_KEY: ${{ secrets.LP_RELEASE_KEY }}
         run: |
-          # No release without a valid signature. The job stops here, before it tags or publishes anything.
+          # No release without a valid signature. The run stops here, before it tags or publishes anything.
           if [ -z "$LP_RELEASE_KEY" ]; then
             echo "::error::The secret LP_RELEASE_KEY of the environment release is not set."
             exit 1
@@ -144,8 +202,75 @@ jobs:
             echo "::error::release-key.pub is missing in the repository."
             exit 1
           fi
-          target/release/examples/release sign dist/SHA384SUMS dist/SHA384SUMS.sig
-          target/release/examples/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
+          signer/release sign dist/SHA384SUMS dist/SHA384SUMS.sig
+          signer/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature
+          path: dist/SHA384SUMS.sig
+          if-no-files-found: error
+
+  # Tags and publishes the files of the job "Package" with the signature of the job "Release signature".
+  release:
+    name: Release
+    needs: [package, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # tag and GitHub release
+      packages: write # NuGet, npm and Maven packages
+      id-token: write # Sigstore certificate for the build provenance
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        run: |
+          version=$(sh .github/version.sh --apply)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # The tag exists when an earlier attempt failed after it was pushed.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            git fetch --depth 1 origin "refs/tags/v$version:refs/tags/v$version"
+            echo "TAG_EXISTS=true" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check the files against the signed checksums
+        env:
+          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+        run: |
+          printf '%s  %s\n' "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
+          (cd dist && sha384sum --check --strict SHA384SUMS)
+      # Signed SLSA build provenance for every file of the release: which workflow run on which commit built
+      # it. Users check it with `gh attestation verify <file> --repo LechnerSystems/libproximity`.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apple
+          path: apple
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-sources
+          path: bindings/android/src
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@lechnersystems"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.9.3
       - name: Tag with the Swift package
         run: |
           unzip -q dist/LibProximityFFI.xcframework.zip -d bindings/swift
@@ -197,10 +322,14 @@ jobs:
             fi
           done
       # Last, because this registry has no check for an existing version that works with the workflow token.
+      # Publishes the AAR from dist, the file checked against the signed SHA384SUMS, instead of building it again
+      # on this runner.
       - name: Maven package
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: gradle -p bindings/android publish -PlibVersion="$VERSION"
+        run: |
+          gradle --no-daemon -p bindings/android publish -PlibVersion="$VERSION" \
+            -PprebuiltAar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
 
   # The API documentation of the release on GitHub Pages. Built without the token that deploys it.
   docs:

@@ -110,7 +110,7 @@ assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
-const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.alloc(32, fill)), Number(now / 86400n));
+const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.concat([Buffer.from([2, 0x19, 2, 0]), Buffer.alloc(32, fill)])), Number(now / 86400n));
 const [aSrv, bSrv] = [serverKey(1), serverKey(2)];
 assert.equal(aSrv.serverKeyDay(), Number(now / 86400n));
 assert.equal(code(() => aSrv.advanceServerKey(now, 3601)), 2);
@@ -129,7 +129,7 @@ assert.deepEqual(Buffer.from(lp.petClaimPairId(claim)), Buffer.alloc(16, 3));
 
 // A started the exchange, so B responds in direction 1 and A asks.
 const end = now + 86400n;
-const pet = { sideM: 4000, radiusM: 1000, marginM: 500, slotS: 60, canaries: 0, notAfterUnixS: end, minIntervalS: 60 };
+const pet = { sideM: 4000, radiusM: 1000, marginM: 500, slotS: 60, canaries: 0, notAfterUnixS: end, minIntervalS: 60, allowUnverified: false };
 pet.canaries = lp.petMaxCandidates(pet);
 // A setting outside the range of its parameter is refused, and so is a chain that has ended. Both leave the
 // pair key in its object.

@@ -182,7 +182,11 @@ mod tests {
     const MIDNIGHT: u64 = (DAY as u64 + 1) * DAY_S;
 
     fn key() -> ServerKey {
-        ServerKey::new(PairKey::from_bytes([0x33; 32], Purpose::Server), DAY).unwrap()
+        ServerKey::new(
+            PairKey::from_exchange(Zeroizing::new([0x33; 32]), Purpose::Server, false),
+            DAY,
+        )
+        .unwrap()
     }
 
     fn copy(k: &ServerKey) -> ServerKey {

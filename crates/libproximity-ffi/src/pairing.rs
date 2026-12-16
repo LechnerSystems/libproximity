@@ -48,12 +48,12 @@ enum Secret {
 pub const LP_SECRET_IDENTITY: u8 = 1;
 /// Kind of a secret: the secret of a KEM key pair.
 pub const LP_SECRET_KEM: u8 = 2;
-/// Kind of a secret: the pair key `k_AB` from a key exchange of purpose `LP_PURPOSE_PEER` or another
-/// channel, 32 bytes.
+/// Kind of a secret: the pair key `k_AB` from a key exchange of purpose `LP_PURPOSE_PEER` (its export, 36
+/// bytes) or from another channel (32 bytes).
 pub const LP_SECRET_KEY: u8 = 3;
 /// Kind of a secret: the daily server key of the equality test.
 pub const LP_SECRET_SERVER_KEY: u8 = 4;
-/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, 32 bytes.
+/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, its export, 36 bytes.
 pub const LP_SECRET_SERVER_EXCHANGE_KEY: u8 = 5;
 
 /// Purpose of a key exchange: two parties agree on a pair key.
@@ -68,8 +68,9 @@ pub const LP_PEER_QR: u8 = 2;
 /// How the peer's identity key was checked: the proof is the 30-digit block typed from its screen, UTF-8.
 pub const LP_PEER_DIGITS: u8 = 3;
 
-/// Settings of the chains of a pair. There are no default values. Every field enters the chain keys and must be
-/// the same on both sides. `min_interval_s` is at least `slot_s`.
+/// Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
+/// chain keys and must be the same on both sides. `min_interval_s` is at least `slot_s`. `allow_unverified` is
+/// 1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2).
 #[repr(C)]
 pub struct lp_pet_config {
     pub side_m: u32,
@@ -79,6 +80,7 @@ pub struct lp_pet_config {
     pub canaries: u8,
     pub not_after_unix_s: u64,
     pub min_interval_s: u32,
+    pub allow_unverified: u8,
 }
 
 /// The content of a secret handle. A null pointer is `Malformed`.
@@ -164,6 +166,11 @@ unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
         canaries: c.canaries,
         not_after_unix_s: c.not_after_unix_s,
         min_interval_s: c.min_interval_s,
+        allow_unverified: match c.allow_unverified {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::InvalidConfig),
+        },
     })
 }
 
@@ -171,9 +178,9 @@ unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
 
 /// Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
 /// value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-/// `LP_SECRET_KEY`. An exported key keeps its purpose only through `kind`: load `k_C` with
-/// `LP_SECRET_SERVER_EXCHANGE_KEY`, because `lp_pet_chains` refuses it and `lp_pet_server_key_new` refuses a
-/// pair key.
+/// `LP_SECRET_KEY`. An exported key (36 bytes) carries its purpose and whether its peer was verified;
+/// `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and `LP_SECRET_SERVER_EXCHANGE_KEY` for
+/// `k_C`, otherwise `InvalidKey` (5).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_secret_import(
     kind: u8,
@@ -187,14 +194,23 @@ pub unsafe extern "C" fn lp_secret_import(
         let secret = match kind {
             LP_SECRET_IDENTITY => Secret::Identity(IdentitySecret::from_bytes(data)?),
             LP_SECRET_KEM => Secret::Kem(SecretBundle::from_bytes(data)?),
-            LP_SECRET_KEY | LP_SECRET_SERVER_EXCHANGE_KEY => {
+            // 32 raw bytes are a pair key from another channel. Anything else is an export, which carries
+            // its purpose; the kind must name the same one.
+            LP_SECRET_KEY if data.len() == 32 => {
                 let key = <[u8; 32]>::try_from(data).map_err(|_| Error::Malformed)?;
-                let purpose = if kind == LP_SECRET_KEY {
+                Secret::Key(Some(PairKey::from_channel(key)))
+            }
+            LP_SECRET_KEY | LP_SECRET_SERVER_EXCHANGE_KEY => {
+                let key = PairKey::from_bytes(data)?;
+                let expected = if kind == LP_SECRET_KEY {
                     Purpose::Peer
                 } else {
                     Purpose::Server
                 };
-                Secret::Key(Some(PairKey::from_bytes(key, purpose)))
+                if key.purpose() != expected {
+                    return Err(Error::InvalidKey);
+                }
+                Secret::Key(Some(key))
             }
             LP_SECRET_SERVER_KEY => Secret::Server(ServerKey::from_bytes(data)?),
             _ => return Err(Error::InvalidConfig),

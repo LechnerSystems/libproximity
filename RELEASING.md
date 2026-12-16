@@ -6,7 +6,10 @@ counts as breaking, and "Verifying a release" how users check a release.
 ## Starting a release
 
 To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main` and approve
-the job `Release` when it waits for the review of the environment `release`.
+the job `Release signature` when it waits for the review of the environment `release`. That job is the only
+one that sees the release key. It runs no build: it gets the checksum file from the job `Package` and the
+signing program from the job `Signing tool`, checks the program's SHA-384, signs and verifies. The job
+`Release` then tags and publishes.
 
 Major and minor are the first two parts of `version` in `Cargo.toml` and are raised by hand. The workflow
 sets the patch number from the time of the commit. `sh .github/version.sh` prints the version of the commit
@@ -76,5 +79,6 @@ cargo run --example release --features pairing -p libproximity -- keygen <folder
 With one maintainer the reviewer is the person who starts the release, so the review is a second look by
 the same person. Someone with administrator rights on the repository can change these rules.
 
-The release job stops before it tags or publishes anything if the secret or `release-key.pub` is missing,
-or if the signature does not verify against `release-key.pub`.
+The job `Release signature` fails, and nothing is tagged or published, if the secret or `release-key.pub`
+is missing, if the signing program does not match its hash, or if the signature does not verify against
+`release-key.pub`.

@@ -117,7 +117,7 @@ Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
 static Secret ServerKey(byte fill)
 {
-    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, Enumerable.Repeat(fill, 32).ToArray());
+    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, new byte[] { 2, 0x19, 2, 0 }.Concat(Enumerable.Repeat(fill, 32)).ToArray());
     return Pet.NewServerKey(kC, (uint)(now / 86_400));
 }
 using var aliceServerKey = ServerKey(1);
@@ -139,7 +139,7 @@ var claim = Pet.Claim(aliceServerKey, alice.Id, bob.Id, new byte[16]);
 Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceServerKey, alice.Id, claim, now, null, false) == null, "claim");
 
 // Alice started the exchange, so Bob responds in direction 1 and Alice asks.
-var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 60);
+var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 60, false);
 petConfig = petConfig with { Canaries = Pet.MaxCandidates(petConfig) };
 Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, petConfig with { NotAfterUnixS = now }, now)) == ErrorCode.InvalidConfig, "chain without time to run");
 var (aliceOther, aliceChain) = Pet.Chains(aliceKey, finished.PairId, petConfig, now);
