@@ -44,6 +44,10 @@ jobs:
         run: |
           cargo build -p libproximity-ffi --features csharp --locked
           git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
+      - name: C library without layer 3
+        # The browser package builds the C ABI without the feature pairing (C12.4). Keep that build working.
+        # A target directory of its own, so the smoke tests below still load the library with layer 3.
+        run: cargo build -p libproximity-ffi --no-default-features --locked --target-dir target/no-pairing
       - name: C header matches the library
         run: |
           cc -Wall -Wextra -Werror crates/libproximity-ffi/tests/smoke.c -Icrates/libproximity-ffi/include -Ltarget/debug -lproximity -o "$RUNNER_TEMP/smoke"
@@ -88,6 +92,30 @@ jobs:
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" check --workspace --all-targets --all-features --locked
+
+  reproducible:
+    name: Reproducible build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Two builds in different directories give the same C library
+        # Covers the C library of Linux built with cargo. The published packages are built with other tools
+        # (cargo-zigbuild, wasm-pack, Xcode, Gradle) and are not compared.
+        run: |
+          second="$RUNNER_TEMP/second"
+          cp -r "$GITHUB_WORKSPACE" "$second"
+          build() {
+            (cd "$1" && RUSTFLAGS="--remap-path-prefix=$1=/build --remap-path-prefix=$HOME/.cargo=/cargo" \
+              cargo build --release --locked -p libproximity-ffi --target-dir "$1/target-repro")
+            sha384sum "$1/target-repro/release/libproximity.so" | cut -d' ' -f1
+          }
+          a=$(build "$GITHUB_WORKSPACE")
+          b=$(build "$second")
+          echo "first:  $a"
+          echo "second: $b"
+          test "$a" = "$b"
 
   miri:
     name: Miri

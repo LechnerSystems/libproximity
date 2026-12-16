@@ -7,7 +7,7 @@
 //! per section 4.4. The same exchange runs between two parties and between a client and the server. The
 //! [`Purpose`] in the transcript hash keeps the two apart.
 
-use super::identity::{IdentityKey, SignedBundle, verify_bundle};
+use super::identity::{IdentityKey, Peer, SignedBundle, verify_bundle};
 use super::kem::{self, SecretBundle};
 use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256};
 use crate::Error;
@@ -84,6 +84,7 @@ pub struct InitState {
     k_b: Zeroizing<[u8; 32]>,
     own_id: IdentityKey,
     peer_id: IdentityKey,
+    peer_verified: bool,
     init_msg: InitMsg,
 }
 
@@ -92,19 +93,22 @@ pub struct RespState {
     k_ab: Zeroizing<[u8; 32]>,
     expected_confirmation: Zeroizing<[u8; 32]>,
     pair_id: PairId,
+    peer_verified: bool,
 }
 
 /// A, step 2: verifies B's signed key, generates the ephemeral key and encapsulates to B's static key.
+/// The pair key from [`finish`] is verified if `peer` is.
 pub fn start(
     purpose: Purpose,
     own: &SecretBundle,
     own_signed: &SignedBundle,
     own_id: &IdentityKey,
-    peer_id: &IdentityKey,
-    peer: &SignedBundle,
+    peer: &Peer,
+    peer_signed: &SignedBundle,
     now_unix_s: u64,
 ) -> Result<(InitState, InitMsg), Error> {
-    let peer_key = verify_bundle(peer_id, peer, now_unix_s)?;
+    let peer_id = peer.key();
+    let peer_key = verify_bundle(peer_id, peer_signed, now_unix_s)?;
     check_own(own, own_signed, own_id, now_unix_s)?;
 
     let (ephemeral, ek) = kem::ephemeral()?;
@@ -117,13 +121,15 @@ pub fn start(
         k_b,
         own_id: own_id.clone(),
         peer_id: peer_id.clone(),
+        peer_verified: peer.is_verified(),
         init_msg: init_msg.clone(),
     };
     Ok((state, init_msg))
 }
 
 /// B, step 3: verifies A's signed key, encapsulates to the ephemeral key and to A's static key,
-/// decapsulates `c_B` and sends the first key confirmation.
+/// decapsulates `c_B` and sends the first key confirmation. The pair key from [`confirm`] is verified if
+/// `peer` is.
 // Eight values, each of a type of its own.
 #[allow(clippy::too_many_arguments)]
 pub fn respond(
@@ -131,12 +137,13 @@ pub fn respond(
     own: &SecretBundle,
     own_signed: &SignedBundle,
     own_id: &IdentityKey,
-    peer_id: &IdentityKey,
-    peer: &SignedBundle,
+    peer: &Peer,
+    peer_signed: &SignedBundle,
     msg: &InitMsg,
     now_unix_s: u64,
 ) -> Result<(RespState, RespMsg), Error> {
-    let peer_key = verify_bundle(peer_id, peer, now_unix_s)?;
+    let peer_id = peer.key();
+    let peer_key = verify_bundle(peer_id, peer_signed, now_unix_s)?;
     check_own(own, own_signed, own_id, now_unix_s)?;
 
     let (ek, c_b) = msg.0[HEADER_LEN..].split_at(KEM_LEN);
@@ -174,6 +181,7 @@ pub fn respond(
             k_ab,
             expected_confirmation,
             pair_id: pair_id(&transcript),
+            peer_verified: peer.is_verified(),
         },
         RespMsg::build(&[&c, &c_a, &tag[..]]),
     ))
@@ -217,7 +225,7 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     );
     // `state` is dropped here: the ephemeral key is erased after the exchange (SP 800-227, RS6).
     Ok((
-        PairKey::from_bytes(*k_ab),
+        PairKey::from_exchange(k_ab, state.peer_verified),
         pair_id(&transcript),
         ConfirmMsg::build(&[&tag[..]]),
     ))
@@ -228,7 +236,10 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
     if !bool::from(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
         return Err(Error::ConfirmationFailed);
     }
-    Ok((PairKey::from_bytes(*state.k_ab), state.pair_id))
+    Ok((
+        PairKey::from_exchange(state.k_ab.clone(), state.peer_verified),
+        state.pair_id,
+    ))
 }
 
 /// Hash of the exchange: SHA3-256 over a label, the purpose as one byte, the identity keys of A and B, the
@@ -236,7 +247,7 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
 /// derivation.
 ///
 /// Both messages carry fresh random values of their sender, so neither side alone decides the result.
-fn transcript(
+pub(crate) fn transcript(
     purpose: Purpose,
     a_id: &IdentityKey,
     b_id: &IdentityKey,
@@ -258,7 +269,7 @@ fn transcript(
 }
 
 /// Identifier of the pair: the first 16 bytes of the transcript hash.
-fn pair_id(transcript: &[u8; 32]) -> PairId {
+pub(crate) fn pair_id(transcript: &[u8; 32]) -> PairId {
     let mut id = PairId::default();
     id.copy_from_slice(&transcript[..16]);
     id
@@ -307,6 +318,8 @@ mod tests {
 
     struct Party {
         id: IdentityKey,
+        /// `id` as the other side sees it, unverified.
+        peer: Peer,
         id_secret: IdentitySecret,
         secret: SecretBundle,
         signed: SignedBundle,
@@ -317,6 +330,7 @@ mod tests {
         let (bundle, secret) = kem::keypair().unwrap();
         let signed = identity::sign_bundle(&id_secret, &bundle, 1_000, 2_000).unwrap();
         Party {
+            peer: Peer::unverified(id.clone()),
             id,
             id_secret,
             secret,
@@ -332,7 +346,7 @@ mod tests {
             &a.secret,
             &a.signed,
             &a.id,
-            &b.id,
+            &b.peer,
             &b.signed,
             NOW,
         )
@@ -342,7 +356,7 @@ mod tests {
             &b.secret,
             &b.signed,
             &b.id,
-            &a.id,
+            &a.peer,
             &a.signed,
             &init,
             NOW,
@@ -370,6 +384,69 @@ mod tests {
         let (key, pair, _) = finish(init_state, &resp).unwrap();
         assert_ne!(*key.export(), *key_a.export());
         assert_ne!(pair, pair_a);
+        assert!(!key_a.peer_verified() && !key_b.peer_verified());
+    }
+
+    /// Each side carries its own check of the other into its pair key. The status is local and stays out
+    /// of the transcript, so both sides still agree on the key.
+    #[test]
+    fn pair_key_carries_the_verification_of_the_peer() {
+        let (a, b) = (party(), party());
+        let b_scanned = Peer::verified_by_qr(b.id.clone(), &b.id.fingerprint()).unwrap();
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b_scanned,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (resp_state, resp) = respond(
+            Purpose::Peer,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.peer,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        let (key_a, pair_a, confirmation) = finish(init_state, &resp).unwrap();
+        let (key_b, pair_b) = confirm(resp_state, &confirmation).unwrap();
+        assert!(key_a.peer_verified());
+        assert!(!key_b.peer_verified());
+        assert_eq!((*key_a.export(), pair_a), (*key_b.export(), pair_b));
+
+        // B verifies A by typed digits, A does not verify B.
+        let a_typed = Peer::verified_by_digits(a.id.clone(), &identity::own_digits(&a.id)).unwrap();
+        let (init_state, init) = start(
+            Purpose::Peer,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.peer,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (resp_state, resp) = respond(
+            Purpose::Peer,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a_typed,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        let (key_a, _, confirmation) = finish(init_state, &resp).unwrap();
+        let (key_b, _) = confirm(resp_state, &confirmation).unwrap();
+        assert!(!key_a.peer_verified());
+        assert!(key_b.peer_verified());
     }
 
     /// Two pairs of one device with the same `pair_id` would use the same r in the equality test. The
@@ -384,7 +461,7 @@ mod tests {
             &b.secret,
             &b.signed,
             &b.id,
-            &a.id,
+            &a.peer,
             &a.signed,
             &init,
             NOW,
@@ -429,7 +506,7 @@ mod tests {
             &a.secret,
             &a.signed,
             &a.id,
-            &b.id,
+            &b.peer,
             &b.signed,
             NOW,
         )
@@ -439,7 +516,7 @@ mod tests {
             &b.secret,
             &b.signed,
             &b.id,
-            &a.id,
+            &a.peer,
             &a.signed,
             &init,
             NOW,
@@ -516,7 +593,7 @@ mod tests {
             &a.secret,
             &a.signed,
             &a.id,
-            &b.id,
+            &b.peer,
             &b.signed,
             NOW,
         )
@@ -529,7 +606,7 @@ mod tests {
             &b.secret,
             &b.signed,
             &b.id,
-            &a.id,
+            &a.peer,
             &a.signed,
             &tampered,
             NOW,
@@ -550,7 +627,7 @@ mod tests {
                 &b.secret,
                 &b.signed,
                 &b.id,
-                &a.id,
+                &a.peer,
                 &a.signed,
                 &invalid,
                 NOW
@@ -569,7 +646,7 @@ mod tests {
             &a.secret,
             &a.signed,
             &a.id,
-            &b.id,
+            &b.peer,
             &b.signed,
             NOW,
         )
@@ -579,7 +656,7 @@ mod tests {
             &b.secret,
             &b.signed,
             &b.id,
-            &mallory.id,
+            &mallory.peer,
             &mallory.signed,
             &init,
             NOW,
@@ -604,7 +681,7 @@ mod tests {
                 &a.secret,
                 &a.signed,
                 &a.id,
-                &b.id,
+                &b.peer,
                 &stolen,
                 NOW
             )
@@ -622,7 +699,7 @@ mod tests {
                 &a.secret,
                 &a.signed,
                 &a.id,
-                &b.id,
+                &b.peer,
                 &b.signed,
                 2_001
             )
@@ -636,7 +713,7 @@ mod tests {
                 &b.secret,
                 &a.signed,
                 &a.id,
-                &b.id,
+                &b.peer,
                 &b.signed,
                 NOW
             )

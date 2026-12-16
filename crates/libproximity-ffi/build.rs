@@ -7,6 +7,7 @@ fn main() {
     #[cfg(feature = "csharp")]
     csbindgen::Builder::default()
         .input_extern_file("src/lib.rs")
+        .input_extern_file("src/pairing.rs")
         // Not "libproximity": on Windows the native libproximity.dll would collide with the managed LibProximity.dll.
         // .NET adds the "lib" prefix and the suffix of the platform itself.
         .csharp_dll_name("proximity")

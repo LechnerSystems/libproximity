@@ -6,6 +6,8 @@
 //! Layer 1: fixed MGRS grid. Maps a position to a cell and merges squares clipped at zone boundaries.
 
 use crate::Error;
+use crate::limits::{get_cell, put_cell};
+use crate::wire::{Reader, TYPE_STICKY_CELL, VERSION};
 use geoconvert::{LatLon, Mgrs, UtmUps};
 
 /// Semi-major axis of WGS 84 in metres. Used as sphere radius for every great-circle distance.
@@ -49,6 +51,43 @@ pub struct Cell {
     easting_m: u32,
     northing_m: u32,
     precision_m: u32,
+}
+
+/// A cell from [`Grid::snap_sticky`] together with the time slot it was decided in. The application stores it
+/// as bytes from [`StickyCell::to_bytes`] and passes it in as `prev` with the next position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StickyCell {
+    pub(crate) cell: Cell,
+    pub(crate) slot: u64,
+}
+
+impl StickyCell {
+    /// The cell, for example for [`Bands::between`](crate::Bands::between).
+    pub fn cell(&self) -> &Cell {
+        &self.cell
+    }
+
+    /// The time slot the cell was decided in.
+    pub fn slot(&self) -> u64 {
+        self.slot
+    }
+
+    /// Format v1: version, type `0x11`, slot u64, cell as length byte and MGRS reference.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![VERSION, TYPE_STICKY_CELL];
+        out.extend(self.slot.to_be_bytes());
+        put_cell(&mut out, &self.cell);
+        out
+    }
+
+    /// Reads bytes from [`StickyCell::to_bytes`]. A bare MGRS reference fails with `UnsupportedVersion`.
+    pub fn from_bytes(bytes: &[u8]) -> Result<StickyCell, Error> {
+        let mut r = Reader::header(bytes, None, TYPE_STICKY_CELL)?;
+        let slot = r.u64()?;
+        let cell = get_cell(&mut r)?;
+        r.end()?;
+        Ok(StickyCell { cell, slot })
+    }
 }
 
 /// The fixed grid. The same for every user.
@@ -150,31 +189,37 @@ impl Grid {
         Err(Error::InvalidCoordinate)
     }
 
-    /// Like [`Grid::snap`], but keeps `prev` within a time slot and until the position lies more than
-    /// `margin_m` beyond the boundary of `prev`. Returns the cell and the slot it was decided in.
+    /// Like [`Grid::snap`], but keeps the cell of `prev` within a time slot and until the position lies more
+    /// than `margin_m` beyond its boundary. `None` as `prev` is the first position of an account.
     ///
-    /// The slot number is `at_unix_s / interval_s`. Use the server clock.
+    /// The slot number is `at_unix_s / interval_s`. Use the server clock. Only a [`StickyCell`] is accepted
+    /// by [`check_move`](crate::check_move). The stored position of an account changes at most once per slot
+    /// as long as the application passes the stored `StickyCell` as `prev`; `None` gives a new cell at once.
     pub fn snap_sticky(
         &self,
-        prev: &Cell,
-        prev_slot: u64,
+        prev: Option<&StickyCell>,
         p: LatLng,
         margin_m: u32,
         at_unix_s: u64,
         interval_s: u32,
-    ) -> Result<(Cell, u64), Error> {
-        if interval_s == 0 || prev.precision_m != self.precision_m {
+    ) -> Result<StickyCell, Error> {
+        if interval_s == 0 || prev.is_some_and(|prev| prev.cell.precision_m != self.precision_m) {
             return Err(Error::InvalidConfig);
         }
         let now = self.snap(p)?;
         let slot = at_unix_s / u64::from(interval_s);
-        if slot <= prev_slot {
-            return Ok((*prev, prev_slot));
+        let Some(prev) = prev else {
+            return Ok(StickyCell { cell: now, slot });
+        };
+        if slot <= prev.slot {
+            return Ok(*prev);
         }
-        if now == *prev || self.within_margin(prev, p, margin_m)? {
-            return Ok((*prev, slot));
-        }
-        Ok((now, slot))
+        let cell = if now == prev.cell || self.within_margin(&prev.cell, p, margin_m)? {
+            prev.cell
+        } else {
+            now
+        };
+        Ok(StickyCell { cell, slot })
     }
 
     /// True if `prev` has a point within `margin_m` of `p`, for a `p` outside of `prev`.
@@ -619,44 +664,82 @@ mod tests {
     #[test]
     fn sticky_keeps_the_cell_within_slot_and_margin() {
         let g = Grid::mgrs(1_000).unwrap();
-        let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
-        let c = prev.center_latlng().unwrap();
+        let prev = StickyCell {
+            cell: g.snap(ll(48.2082, 16.3738)).unwrap(),
+            slot: 10,
+        };
+        let c = prev.cell.center_latlng().unwrap();
         let just_outside = ll(c.lat + 0.0046, c.lng); // about 510 m north of the centre, 10 m beyond the edge
         let far_outside = ll(c.lat + 0.0090, c.lng); // about 1000 m north
-        assert_ne!(g.snap(just_outside).unwrap(), prev);
+        assert_ne!(g.snap(just_outside).unwrap(), prev.cell);
+        let sticky = |p, margin, at| g.snap_sticky(Some(&prev), p, margin, at, 600).unwrap();
 
         // Same slot: nothing changes, not even far away.
-        assert_eq!(
-            g.snap_sticky(&prev, 10, far_outside, 50, 10 * 600 + 599, 600)
-                .unwrap(),
-            (prev, 10)
-        );
+        assert_eq!(sticky(far_outside, 50, 10 * 600 + 599), prev);
         // New slot, within the margin: cell stays, slot advances.
         assert_eq!(
-            g.snap_sticky(&prev, 10, just_outside, 50, 11 * 600, 600)
-                .unwrap(),
-            (prev, 11)
+            sticky(just_outside, 50, 11 * 600),
+            StickyCell { slot: 11, ..prev }
         );
         // New slot, beyond the margin: cell changes.
-        let (cell, slot) = g
-            .snap_sticky(&prev, 10, far_outside, 50, 11 * 600, 600)
-            .unwrap();
-        assert_eq!((cell, slot), (g.snap(far_outside).unwrap(), 11));
+        assert_eq!(
+            sticky(far_outside, 50, 11 * 600),
+            StickyCell {
+                cell: g.snap(far_outside).unwrap(),
+                slot: 11
+            }
+        );
         // Margin zero behaves like snap in a new slot.
         assert_eq!(
-            g.snap_sticky(&prev, 10, just_outside, 0, 11 * 600, 600)
-                .unwrap()
-                .0,
+            *sticky(just_outside, 0, 11 * 600).cell(),
             g.snap(just_outside).unwrap()
         );
 
         assert_eq!(
-            g.snap_sticky(&prev, 10, far_outside, 50, 0, 0),
+            g.snap_sticky(Some(&prev), far_outside, 50, 0, 0),
             Err(Error::InvalidConfig)
         );
         assert_eq!(
-            Grid::default().snap_sticky(&prev, 10, far_outside, 50, 0, 600),
+            Grid::default().snap_sticky(Some(&prev), far_outside, 50, 0, 600),
             Err(Error::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn first_sticky_position_is_its_cell() {
+        let g = Grid::default();
+        let p = ll(48.2082, 16.3738);
+        let first = g.snap_sticky(None, p, 200, 1_250, 600).unwrap();
+        assert_eq!((*first.cell(), first.slot()), (g.snap(p).unwrap(), 2));
+        assert_eq!(g.snap_sticky(None, p, 200, 0, 0), Err(Error::InvalidConfig));
+    }
+
+    /// The format of version 1. If this fails, the format changed and needs a new version byte.
+    #[test]
+    fn sticky_cell_bytes() {
+        let first = Grid::default()
+            .snap_sticky(None, ll(48.2082, 16.3738), 200, 1_250, 600)
+            .unwrap();
+        let mut known = vec![0x01, 0x11, 0, 0, 0, 0, 0, 0, 0, 2, 7];
+        known.extend(b"33UXP04");
+        assert_eq!(first.to_bytes(), known);
+        assert_eq!(StickyCell::from_bytes(&known), Ok(first));
+        // A bare reference, a truncated or extended state and another type are refused.
+        assert_eq!(
+            StickyCell::from_bytes(b"33UXP04"),
+            Err(Error::UnsupportedVersion)
+        );
+        assert_eq!(
+            StickyCell::from_bytes(&known[..known.len() - 1]),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            StickyCell::from_bytes(&[&known[..], &[0]].concat()),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            StickyCell::from_bytes(&[0x01, 0x0B, 0, 0]),
+            Err(Error::Malformed)
         );
     }
 
@@ -664,23 +747,23 @@ mod tests {
     #[test]
     fn sticky_margin_can_exceed_the_cell_size() {
         let g = Grid::mgrs(1_000).unwrap();
-        let prev = g.snap(ll(48.2082, 16.3738)).unwrap();
+        let prev = StickyCell {
+            cell: g.snap(ll(48.2082, 16.3738)).unwrap(),
+            slot: 0,
+        };
         // 10 m and 3 km beyond the middle of the east edge.
         let east = core::f64::consts::FRAC_PI_2;
-        let near = destination(prev.center_latlng().unwrap(), east, 510.0);
-        let far = destination(prev.center_latlng().unwrap(), east, 3_500.0);
-        assert_ne!(g.snap(near).unwrap(), prev);
+        let near = destination(prev.cell.center_latlng().unwrap(), east, 510.0);
+        let far = destination(prev.cell.center_latlng().unwrap(), east, 3_500.0);
+        assert_ne!(g.snap(near).unwrap(), prev.cell);
         for margin in [1_000, 1_200, 1_400, 2_000] {
-            assert_eq!(
-                g.snap_sticky(&prev, 0, near, margin, 600, 600).unwrap().0,
-                prev,
-                "margin {margin}"
-            );
-            assert_eq!(
-                g.snap_sticky(&prev, 0, far, margin, 600, 600).unwrap().0,
-                g.snap(far).unwrap(),
-                "margin {margin}"
-            );
+            let sticky = |p| {
+                *g.snap_sticky(Some(&prev), p, margin, 600, 600)
+                    .unwrap()
+                    .cell()
+            };
+            assert_eq!(sticky(near), prev.cell, "margin {margin}");
+            assert_eq!(sticky(far), g.snap(far).unwrap(), "margin {margin}");
         }
     }
 

@@ -14,6 +14,7 @@ pub(crate) const SUITE: u8 = 0x01;
 
 pub(crate) const TYPE_LIMIT_STATE: u8 = 0x0B;
 pub(crate) const TYPE_SYBIL_STATE: u8 = 0x0C;
+pub(crate) const TYPE_STICKY_CELL: u8 = 0x11;
 
 /// Defines a fixed-length message type that is checked when it is read: length, version, suite, type,
 /// and whatever `$validate` checks on top.
@@ -135,7 +136,6 @@ impl<'a> Reader<'a> {
         Ok(u32::from_be_bytes(self.array()?))
     }
 
-    #[cfg(feature = "pairing")]
     pub(crate) fn u64(&mut self) -> Result<u64, Error> {
         Ok(u64::from_be_bytes(self.array()?))
     }

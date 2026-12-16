@@ -58,24 +58,44 @@ pub(crate) const ECDSA_SIG_LEN: usize = 96;
 pub(crate) const HEADER_LEN: usize = 3;
 
 /// A 256-bit symmetric key: the pair key `k_AB` or the key a client shares with the server.
-/// Erased when dropped. It leaves the library only through [`PairKey::export`].
-pub struct PairKey(Zeroizing<[u8; 32]>);
+/// Erased when dropped. It leaves the library only through [`PairKey::export`]. A clone is erased on its own.
+#[derive(Clone)]
+pub struct PairKey {
+    key: Zeroizing<[u8; 32]>,
+    /// The key exchange ran with a peer whose identity key was checked by QR code or typed digits.
+    peer_verified: bool,
+}
 
 impl PairKey {
-    /// A key from an existing end-to-end encrypted channel, or a previously exported key.
+    /// A key from an existing end-to-end encrypted channel, or a previously exported key. Such a key counts
+    /// as unverified: the export does not carry the verification.
     pub fn from_bytes(mut k: [u8; 32]) -> PairKey {
-        let key = PairKey(Zeroizing::new(k));
+        let key = PairKey {
+            key: Zeroizing::new(k),
+            peer_verified: false,
+        };
         k.zeroize();
         key
     }
 
     /// Explicit export, for example into the platform's key store.
     pub fn export(&self) -> Zeroizing<[u8; 32]> {
-        self.0.clone()
+        self.key.clone()
+    }
+
+    /// `true` if the key exchange ran with a `Peer` verified by QR code or typed digits.
+    pub fn peer_verified(&self) -> bool {
+        self.peer_verified
+    }
+
+    /// The key from a key exchange, with the verification state of its peer.
+    /// Takes the key in its erasing wrapper, so no plain copy is left behind.
+    pub(crate) fn from_exchange(key: Zeroizing<[u8; 32]>, peer_verified: bool) -> PairKey {
+        PairKey { key, peer_verified }
     }
 
     pub(crate) fn bytes(&self) -> &[u8; 32] {
-        &self.0
+        &self.key
     }
 }
 

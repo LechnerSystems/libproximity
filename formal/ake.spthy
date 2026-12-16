@@ -1,0 +1,151 @@
+/*
+ * Copyright (c) 2026 Julian Lechner
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ *
+ * Symbolic model of the authenticated key exchange of libproximity (WHITEPAPER.md, section Authenticated
+ * key exchange; crates/libproximity/src/pairing/ake.rs).
+ *
+ * What this model shows, and what it does not:
+ *
+ * - It checks the protocol in the symbolic (Dolev-Yao) model. The primitives are perfect: the composite KEM
+ *   is one ideal KEM (a fresh key encrypted to a public key), the KDF and the MAC are free functions.
+ * - It says nothing about the Rust code, side channels, the strength of ML-KEM, ECDH or the combiner, the
+ *   signatures on the static keys, or the equality test of layer 3.
+ * - The static keys of a party are bound to its name by a trusted fact. That stands for an identity key that
+ *   the other side has checked (WHITEPAPER.md, section Checking identity keys). Without that check none of
+ *   the lemmas holds against the server that distributes the keys.
+ * - `pair_id` is the whole transcript hash here; the library takes its first 16 bytes.
+ *
+ * A proof by this model is therefore no proof of the implementation.
+ *
+ * Run: tamarin-prover --prove formal/ake.spthy
+ */
+
+theory LibproximityAKE
+begin
+
+builtins: asymmetric-encryption, hashing
+
+functions: kdf_kc/2, kdf_ab/2, mac/2
+
+// One long-term KEM key per party. It stands for the static KEM key and the identity key that signs it.
+rule Register:
+    [ Fr(~sk) ]
+  --[ Register($A) ]->
+    [ !Ltk($A, ~sk), !Pk($A, pk(~sk)), Out(pk(~sk)) ]
+
+restriction one_key_per_party:
+    "All A #i #j. Register(A) @ i & Register(A) @ j ==> #i = #j"
+
+rule Corrupt:
+    [ !Ltk($A, ~sk) ]
+  --[ Corrupted($A) ]->
+    [ Out(~sk) ]
+
+// Step 2: A sends a fresh ephemeral key ek and encapsulates to B's static key (c_B).
+rule Initiator_1:
+    let ek = pk(~esk)
+        init_msg = <ek, aenc(~kB, pkB)>
+    in
+    [ !Ltk($A, ~skA), !Pk($B, pkB), Fr(~esk), Fr(~kB) ]
+  -->
+    [ Initiator($A, $B, $P, ~skA, ~esk, ~kB, pkB), Out(init_msg) ]
+
+// Step 3: B encapsulates to ek (c) and to A's static key (c_A), decapsulates c_B and sends its confirmation.
+// The purpose $Q is chosen by B independently of A's $P.
+rule Responder_1:
+    let init_msg = <ek, aenc(kB, pk(~skB))>
+        resp = <aenc(~k, ek), aenc(~kA, pkA)>
+        tr = h(<'libproximity/v1/pair', $Q, pkA, pk(~skB), init_msg, resp>)
+        z = <~k, ~kA, kB>
+        kc = kdf_kc(z, tr)
+        kab = kdf_ab(z, tr)
+        tag_b = mac(kc, <'KC_1_D', pkA, pk(~skB), init_msg, resp>)
+    in
+    [ In(init_msg), !Ltk($B, ~skB), !Pk($A, pkA), Fr(~k), Fr(~kA) ]
+  --[ Running_R($B, $A, $Q, tr, kab) ]->
+    [ Responder($B, $A, $Q, tr, kab, kc, pkA, pk(~skB), init_msg, resp), Out(<resp, tag_b>) ]
+
+// Steps 4 to 6 for A: decapsulate c and c_A, check B's confirmation, send its own.
+rule Initiator_2:
+    let ek = pk(~esk)
+        init_msg = <ek, aenc(~kB, pkB)>
+        resp = <aenc(k, ek), aenc(kA, pk(~skA))>
+        tr = h(<'libproximity/v1/pair', $P, pk(~skA), pkB, init_msg, resp>)
+        z = <k, kA, ~kB>
+        kc = kdf_kc(z, tr)
+        kab = kdf_ab(z, tr)
+        tag_b = mac(kc, <'KC_1_D', pk(~skA), pkB, init_msg, resp>)
+        tag_a = mac(kc, <'KC_2_E', pk(~skA), pkB, init_msg, resp>)
+    in
+    [ Initiator($A, $B, $P, ~skA, ~esk, ~kB, pkB), In(<resp, tag_b>) ]
+  --[ Accept_I($A, $B, $P, tr, kab) ]->
+    [ Out(tag_a) ]
+
+// Step 6 for B: check A's confirmation.
+rule Responder_2:
+    [ Responder($B, $A, $Q, tr, kab, kc, pkA, pkB, init_msg, resp),
+      In(mac(kc, <'KC_2_E', pkA, pkB, init_msg, resp>)) ]
+  --[ Accept_R($B, $A, $Q, tr, kab) ]->
+    [ ]
+
+// The model can run: both sides accept the same key without any corruption.
+lemma honest_run:
+    exists-trace
+    "Ex A B P tr k #i #j.
+        Accept_I(A, B, P, tr, k) @ i & Accept_R(B, A, P, tr, k) @ j
+      & not (Ex X #r. Corrupted(X) @ r)"
+
+// Secrecy of k_AB while neither party is corrupted.
+lemma key_secrecy_initiator:
+    "All A B P tr k #i.
+        Accept_I(A, B, P, tr, k) @ i
+      & not (Ex #r. Corrupted(A) @ r) & not (Ex #r. Corrupted(B) @ r)
+      ==> not (Ex #j. K(k) @ j)"
+
+lemma key_secrecy_responder:
+    "All B A P tr k #i.
+        Accept_R(B, A, P, tr, k) @ i
+      & not (Ex #r. Corrupted(A) @ r) & not (Ex #r. Corrupted(B) @ r)
+      ==> not (Ex #j. K(k) @ j)"
+
+// Weak forward secrecy: corrupting both static keys after the exchange does not reveal k_AB.
+lemma weak_forward_secrecy_initiator:
+    "All A B P tr k #i.
+        Accept_I(A, B, P, tr, k) @ i
+      & not (Ex #r. Corrupted(A) @ r & #r < #i) & not (Ex #r. Corrupted(B) @ r & #r < #i)
+      ==> not (Ex #j. K(k) @ j)"
+
+lemma weak_forward_secrecy_responder:
+    "All B A P tr k #i.
+        Accept_R(B, A, P, tr, k) @ i
+      & not (Ex #r. Corrupted(A) @ r & #r < #i) & not (Ex #r. Corrupted(B) @ r & #r < #i)
+      ==> not (Ex #j. K(k) @ j)"
+
+// Injective agreement on (pair_id, k_AB, purpose, both names). Only the peer must be uncorrupted, so the
+// lemmas also show resistance to key-compromise impersonation: the own static key may be known.
+lemma agreement_initiator_kci:
+    "All A B P tr k #i.
+        Accept_I(A, B, P, tr, k) @ i
+      & not (Ex #r. Corrupted(B) @ r & #r < #i)
+      ==> (Ex #j. Running_R(B, A, P, tr, k) @ j & #j < #i)
+        & not (Ex A2 B2 P2 k2 #i2. Accept_I(A2, B2, P2, tr, k2) @ i2 & not (#i2 = #i))"
+
+lemma agreement_responder_kci:
+    "All B A P tr k #i.
+        Accept_R(B, A, P, tr, k) @ i
+      & not (Ex #r. Corrupted(A) @ r & #r < #i)
+      ==> (Ex #j. Accept_I(A, B, P, tr, k) @ j & #j < #i)
+        & not (Ex B2 A2 P2 k2 #i2. Accept_R(B2, A2, P2, tr, k2) @ i2 & not (#i2 = #i))"
+
+// No unknown key share and purpose separation: two sessions with the same key name the same two parties
+// in opposite roles and the same purpose.
+lemma no_unknown_key_share:
+    "All A B P tr C D Q tr2 k #i #j.
+        Accept_I(A, B, P, tr, k) @ i & Accept_R(D, C, Q, tr2, k) @ j
+      & not (Ex #r. Corrupted(A) @ r) & not (Ex #r. Corrupted(B) @ r)
+      ==> C = A & D = B & Q = P & tr2 = tr"
+
+end

@@ -40,17 +40,26 @@ Expect(Code(() => new Bands().Between(a, b)) == ErrorCode.InvalidConfig, "no lim
 Expect(Code(() => new Bands(25000, 10000).Between(a, b)) == ErrorCode.InvalidConfig, "descending limits");
 // A reference with a NUL byte is refused. The C string would end there and name another cell.
 Expect(Code(() => bands.Between(new Cell("33UXP04\0junk"), b)) == ErrorCode.Malformed, "NUL in a reference");
-Expect(Grid.Mgrs(10000).SnapSticky(a, 0, 48.2082, 16.3738, 200, 1_700_000_000, 600) == (a, 1_700_000_000UL / 600), "sticky cell");
+var stickyA = Grid.Mgrs(10000).SnapSticky([], 48.2082, 16.3738, 200, 1_700_000_000, 600);
+var stickyB = Grid.Mgrs(10000).SnapSticky([], 47.0707, 15.4395, 200, 1_700_000_060, 600);
+Expect(stickyA.Cell == a, "sticky cell");
+// In the same slot the cell stays, even far away.
+Expect(Grid.Mgrs(10000).SnapSticky(stickyA.Bytes, 47.0707, 15.4395, 200, 1_700_000_060, 600).Cell == a, "sticky slot");
+Expect(Code(() => grid.SnapSticky("33UXP04"u8, 48.2, 16.3, 200, 0, 600)) == ErrorCode.UnsupportedVersion, "bare reference as previous cell");
 
 // Layer 2
 var config = new LimitConfig(70, 3600, 6, 3, 86_400, 2, 86_400);
-var first = Limits.CheckMove(config, [], a, 1_700_000_000);
+Expect(Limits.CheckQuery(config, [], new byte[16], 0).Decision == Decision.Deny, "query without position");
+var first = Limits.CheckMove(config, [], stickyA.Bytes, 1_700_000_000);
 Expect(first.Decision == Decision.Allow, "first move");
-Expect(Limits.CheckMove(config, first.State, b, 1_700_000_060).Decision == Decision.Deny, "spoofed move");
-Expect(Limits.CheckQuery(config, first.State, new byte[16], a, 1_700_000_100).Decision == Decision.Allow, "query");
-Expect(Code(() => Limits.CheckQuery(config, [], new byte[15], a, 0)) == ErrorCode.Malformed, "target length");
-Expect(Code(() => Limits.CheckMove(config with { LockoutS = 0 }, [], a, 0)) == ErrorCode.InvalidConfig, "missing threshold");
+Expect(Limits.CheckMove(config, first.State, stickyB.Bytes, 1_700_000_060).Decision == Decision.Deny, "spoofed move");
+Expect(Limits.CheckQuery(config, first.State, new byte[16], 1_700_000_100).Decision == Decision.Allow, "query");
+Expect(Code(() => Limits.CheckQuery(config, [], new byte[15], 0)) == ErrorCode.Malformed, "target length");
+Expect(Code(() => Limits.CheckMove(config, [], "33UXP04"u8, 0)) == ErrorCode.UnsupportedVersion, "bare reference");
+Expect(Code(() => Limits.CheckMove(config with { LockoutS = 0 }, [], stickyA.Bytes, 0)) == ErrorCode.InvalidConfig, "missing threshold");
 Expect(!Limits.CheckSybil(config, [], new byte[16], 1_700_000_000).Signal, "sybil signal");
+// Within the cold start a new account gets degraded answers.
+Expect(Limits.CheckQuery(config with { ColdStartS = 3600 }, first.State, new byte[16], 1_700_000_100).Decision == Decision.Degrade, "cold start");
 
 // Layer 3
 const ulong now = 1_700_000_000;
@@ -67,8 +76,13 @@ using var bobSecret = bob.Secret;
 Identity.VerifyBundle(alice.Id, alice.Signed, now);
 Expect(Code(() => Identity.VerifyBundle(alice.Id, alice.Signed, now + 11)) == ErrorCode.Expired, "expired bundle");
 Expect(Code(() => Identity.VerifyBundle(bob.Id, alice.Signed, now)) == ErrorCode.SignatureInvalid, "wrong identity");
-Expect(Identity.Fingerprint(alice.Id).Length == 48 && !Identity.Fingerprint(alice.Id).AsSpan().SequenceEqual(Identity.Fingerprint(bob.Id)), "fingerprint");
+var (alicePrint, bobPrint) = (Identity.Fingerprint(alice.Id), Identity.Fingerprint(bob.Id));
+Expect(alicePrint.Length == 48 && !alicePrint.AsSpan().SequenceEqual(bobPrint), "fingerprint");
 Expect(Identity.SafetyNumber(alice.Id, bob.Id).Length == 60 && Identity.SafetyNumber(alice.Id, bob.Id) == Identity.SafetyNumber(bob.Id, alice.Id), "safety number");
+var aliceDigits = Identity.OwnDigits(alice.Id);
+Expect(aliceDigits.Length == 30 && aliceDigits.All(char.IsAsciiDigit), "own digits");
+Expect(Identity.CheckPin(null, bob.Id).AsSpan().SequenceEqual(bobPrint), "first pin");
+Expect(Code(() => Identity.CheckPin(alicePrint, bob.Id)) == ErrorCode.KeyChanged, "changed key");
 
 // A secret is an object. Its bytes leave the library only through an export.
 var exported = aliceSecret.Export();
@@ -77,65 +91,102 @@ Expect(exported.All(value => value == 0), "imported bytes erased");
 Expect(Code(() => Secret.FromBytes((SecretKind)257, new byte[32])) == ErrorCode.InvalidConfig, "secret kind");
 Expect(Code(() => Identity.SignBundle(reloaded, alice.Signed, now - 10, now + 10)) == ErrorCode.InvalidKey, "wrong kind of secret");
 
-AkeParties Parties(Purpose purpose, Secret secret, (byte[] Id, Secret Secret, byte[] Signed) own, (byte[] Id, Secret Secret, byte[] Signed) peer) =>
-    new(purpose, secret, own.Signed, own.Id, peer.Id, peer.Signed);
-Expect(Code(() => AkeState.Start(Parties((Purpose)3, aliceSecret, alice, bob), now)) == ErrorCode.InvalidConfig, "purpose");
+AkeParties Parties(Purpose purpose, Secret secret, (byte[] Id, Secret Secret, byte[] Signed) own, Peer peer, byte[] peerSigned) =>
+    new(purpose, secret, own.Signed, own.Id, peer, peerSigned);
+Expect(Code(() => AkeState.Start(Parties((Purpose)3, aliceSecret, alice, Peer.Unverified(bob.Id), bob.Signed), now)) == ErrorCode.InvalidConfig, "purpose");
+Expect(Code(() => AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.VerifiedByQr(bob.Id, alicePrint), bob.Signed), now)) == ErrorCode.KeyChanged, "wrong QR code");
 // The two sides must name the same purpose.
-using (var mixed = AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, bob), now))
-using (var other = AkeState.Respond(Parties(Purpose.Server, bobSecret, bob, alice), mixed.Message, now))
+using (var mixed = AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.Unverified(bob.Id), bob.Signed), now))
+using (var other = AkeState.Respond(Parties(Purpose.Server, bobSecret, bob, Peer.Unverified(alice.Id), alice.Signed), mixed.Message, now))
 {
     Expect(Code(() => mixed.Finish(other.Message)) == ErrorCode.ConfirmationFailed, "mixed purposes");
 }
 
-using var aliceState = AkeState.Start(Parties(Purpose.Peer, reloaded, alice, bob), now);
-using var bobState = AkeState.Respond(Parties(Purpose.Peer, bobSecret, bob, alice), aliceState.Message, now);
+// Alice scans Bob's QR code, Bob types Alice's digits.
+using var aliceState = AkeState.Start(Parties(Purpose.Peer, reloaded, alice, Peer.VerifiedByQr(bob.Id, bobPrint), bob.Signed), now);
+using var bobState = AkeState.Respond(Parties(Purpose.Peer, bobSecret, bob, Peer.VerifiedByDigits(alice.Id, aliceDigits), alice.Signed), aliceState.Message, now);
 // A call for the other role leaves the state as it was.
 Expect(Code(() => bobState.Finish(bobState.Message)) == ErrorCode.Malformed, "wrong role");
 var finished = aliceState.Finish(bobState.Message);
 var bobPair = bobState.Confirm(finished.ConfirmMessage);
 using var aliceKey = finished.PairKey;
 using var bobKey = bobPair.PairKey;
-Expect(aliceKey.Export().AsSpan().SequenceEqual(bobKey.Export()), "pair key");
 Expect(finished.PairId.AsSpan().SequenceEqual(bobPair.PairId) && finished.PairId.Any(value => value != 0), "pair id");
 Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "used state");
 
-Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, 1000, now, 60, now)) == ErrorCode.InvalidConfig, "chain without time to run");
-var (aliceChain, aliceOther) = Pet.Chains(aliceKey, finished.PairId, 1000, now + 86_400, 60, now);
-var (bobChain, bobOther) = Pet.Chains(bobKey, bobPair.PairId, 1000, now + 86_400, 60, now);
+// Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
+static Secret ServerKey(byte fill)
+{
+    using var kC = Secret.FromBytes(SecretKind.Key, Enumerable.Repeat(fill, 32).ToArray());
+    return Pet.NewServerKey(kC, (uint)(now / 86_400));
+}
+using var aliceServerKey = ServerKey(1);
+using var bobServerKey = ServerKey(2);
+Expect(Pet.ServerKeyDay(aliceServerKey) == now / 86_400, "server key day");
+Expect(Code(() => Pet.AdvanceServerKey(aliceServerKey, now, 3601)) == ErrorCode.InvalidConfig, "grace too long");
+// One object as both keys takes its lock twice on the same thread.
+Expect(Code(() => Pet.ServerEval(aliceServerKey, aliceServerKey, [], [2], now, 600)) != null, "same server key twice");
+
+// Both register the pair. The server binds it once both identities sent the same registration.
+var fromAlice = Pet.Registration(aliceServerKey, alice.Id, bob.Id, aliceState.Message, bobState.Message);
+var fromBob = Pet.Registration(bobServerKey, alice.Id, bob.Id, aliceState.Message, bobState.Message);
+Expect(Pet.RegistrationPairId(fromAlice).AsSpan().SequenceEqual(finished.PairId), "registration pair id");
+Expect(Pet.ServerRegister(aliceServerKey, alice.Id, fromAlice, now, null, false) == null, "first registration");
+Expect(Code(() => Pet.ServerRegister(aliceServerKey, bob.Id, fromBob, now, null, false)) == ErrorCode.AuthFailed, "registration with another account's key");
+var binding = Pet.ServerRegister(bobServerKey, bob.Id, fromBob, now, new EarlierRequest(fromAlice, alice.Id), false);
+Expect(binding is { } bound && bound.PairId.AsSpan().SequenceEqual(finished.PairId) && bound.Initiator.AsSpan().SequenceEqual(alicePrint) && bound.Responder.AsSpan().SequenceEqual(bobPrint), "binding");
+var claim = Pet.Claim(aliceServerKey, alice.Id, bob.Id, new byte[16]);
+Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceServerKey, alice.Id, claim, now, null, false) == null, "claim");
+
+// Alice started the exchange, so Bob responds in direction 1 and Alice asks.
+var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 60);
+petConfig = petConfig with { Canaries = Pet.MaxCandidates(petConfig) };
+Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, petConfig with { NotAfterUnixS = now }, now)) == ErrorCode.InvalidConfig, "chain without time to run");
+var (aliceOther, aliceChain) = Pet.Chains(aliceKey, finished.PairId, petConfig, now);
+var (bobOther, bobChain) = Pet.Chains(bobKey, bobPair.PairId, petConfig, now);
 using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
 {
     Expect(Code(() => aliceKey.Export()) == ErrorCode.Malformed, "pair key gone from its object");
-    using var serverKey = Secret.FromBytes(SecretKind.Key, Enumerable.Repeat((byte)5, 32).ToArray());
-    Expect(Code(() => bobChain.ResponderMsg(bobSecret, 0, 48.2082, 16.3738, now)) == ErrorCode.InvalidKey, "server key kind");
-    (double Lat, double Lng) here = (48.2082, 16.3738), elsewhere = (48.3, 16.5);
+    var status = aliceChain.Status();
+    Expect(status.Direction == 1 && status.Entries == 2 * petConfig.Canaries && status.PeerVerified && !status.Tampered, "chain status");
+    Expect(Code(() => bobChain.ResponderBatch(bobSecret, (48.2082, 16.3738), now)) == ErrorCode.InvalidKey, "server key kind");
+    (double Lat, double Lng) here = (48.2082, 16.3738), near = (48.2100, 16.3770), graz = (47.0707, 15.4395);
     byte[] state = [];
-    aliceChain.Advance(1);
     bobChain.Advance(1);
-    // Each run leaves both chains at the next counter, so no further step is needed. B waits the minimum
-    // interval between two messages in the same grid.
     var t = now;
-    foreach (var (position, expected) in new[] { (here, true), (elsewhere, false) })
+    foreach (var (position, expected) in new[] { (near, true), (graz, false) })
     {
         t += 60;
-        state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t), 1000);
-        var answer = Pet.ServerEval(serverKey, state, aliceChain.InitiatorMsg(0, position.Lat, position.Lng, t), 1600, 600);
-        state = answer.State;
-        Expect(aliceChain.Finish(0, answer.Message) == expected, $"equality test, same cell {expected}");
+        var fromB = bobChain.ResponderBatch(bobServerKey, here, t);
+        var forged = (byte[])fromB.Clone();
+        forged[^1] ^= 1;
+        Expect(Code(() => Pet.ServerStore(bobServerKey, state, forged, t)) == ErrorCode.AuthFailed, "forged tag");
+        state = Pet.ServerStore(bobServerKey, state, fromB, t);
+        foreach (var counter in Pet.ServerPending(state))
+        {
+            aliceChain.Advance(counter);
+            var answer = Pet.ServerEval(aliceServerKey, bobServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, position, t), t, 600);
+            state = answer.State;
+            Expect(aliceChain.Finish(answer.Batch) == expected, $"equality test, close {expected}");
+        }
     }
-    Expect(Code(() => bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t + 59)) == ErrorCode.TooSoon, "minimum interval");
-    Expect(Code(() => bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, now + 86_401)) == ErrorCode.Expired, "end of the chain");
+    Expect(Code(() => bobChain.ResponderBatch(bobServerKey, here, t + 59)) == ErrorCode.TooSoon, "minimum interval");
+    Expect(Code(() => bobChain.ResponderBatch(bobServerKey, here, now + 86_401)) == ErrorCode.Expired, "end of the chain");
     Expect(Pet.ServerRevision(state) == 4 && Pet.ServerRevision([]) == 0, "revision counts the changes");
-    state = Pet.ServerStore(state, bobChain.ResponderMsg(serverKey, 0, here.Lat, here.Lng, t + 60), 1000);
-    var late = aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t);
-    Expect(Code(() => Pet.ServerEval(serverKey, state, late, 1601, 600)) == ErrorCode.Expired, "an old message from B gets no answer");
-    Expect(Code(() => aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t)) == ErrorCode.StaleCounter, "one message per counter");
-    Expect(Code(() => aliceChain.Advance(2)) == ErrorCode.StaleCounter, "stale counter");
+
+    // A server that changes every entry of its answer is caught by the canaries.
+    state = Pet.ServerStore(bobServerKey, state, bobChain.ResponderBatch(bobServerKey, null, t + 60), t + 60);
+    aliceChain.Advance(3);
+    var changed = Pet.ServerEval(aliceServerKey, bobServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, here, t + 60), t + 60, 600).Batch;
+    for (var i = 28 + 4; i < changed.Length; i += 5)
+    {
+        changed[i] ^= 1;
+    }
     using var restored = Chain.FromBytes(aliceChain.Export());
-    Expect(Code(() => restored.InitiatorMsg(0, here.Lat, here.Lng, t)) == ErrorCode.StaleCounter, "restored chain keeps the used counter");
-    restored.Advance(4);
-    aliceChain.Advance(4);
-    Expect(restored.InitiatorMsg(0, here.Lat, here.Lng, t).AsSpan().SequenceEqual(aliceChain.InitiatorMsg(0, here.Lat, here.Lng, t)), "restored chain");
+    Expect(Code(() => aliceChain.Finish(changed)) == ErrorCode.RunTampered, "tampered run");
+    Expect(aliceChain.Status().Tampered && Code(() => aliceChain.Advance(4)) == ErrorCode.RunTampered, "tampered chain");
+    Expect(Code(() => restored.Finish(changed)) == ErrorCode.RunTampered, "restored chain sees the same");
 }
-Expect(Code(() => Release.Verify(new byte[4], [1, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");
+Expect(Code(() => Release.Verify(new byte[4], [2, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");
 
 Console.WriteLine("ok");

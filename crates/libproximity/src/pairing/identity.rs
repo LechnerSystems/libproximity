@@ -15,10 +15,13 @@ use crate::wire::{Reader, SUITE, VERSION, message};
 use ml_dsa::{KeyExport, Keypair, MlDsa87};
 use p384::ecdsa::signature::{Signer, Verifier};
 use sha2::{Digest, Sha384, Sha512};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-/// Context of the ML-DSA signature and prefix of the ECDSA message for signed KEM keys.
-const BUNDLE_CONTEXT: &[u8] = b"libproximity/v1/bundle";
+/// Context of the hybrid signature over signed KEM keys.
+const BUNDLE_CONTEXT: &[u8] = b"libproximity/v2/bundle";
+/// Format version of `SignedBundle` and `ReleaseSignature`: version 2 changed the ECDSA input.
+pub(crate) const SIGNATURE_VERSION: u8 = 0x02;
 const TYPE_IDENTITY_KEY: u8 = 0x01;
 const TYPE_SIGNED_BUNDLE: u8 = 0x02;
 const TYPE_IDENTITY_SECRET: u8 = 0x0F;
@@ -39,13 +42,67 @@ message!(
     |bytes| parse_point(&bytes[HEADER_LEN..HEADER_LEN + POINT_LEN]).map(drop)
 );
 
-message!(
+/// Like `wire::message!` for a fixed-length type in format version [`SIGNATURE_VERSION`].
+// shortcut: copy of wire::message! with another version byte, fold into wire.rs once it takes a version.
+macro_rules! signed_message {
+    ($(#[$doc:meta])* $name:ident, $len:expr, $msg_type:expr) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq)]
+        pub struct $name(pub(crate) Box<[u8; $len]>);
+
+        impl $name {
+            /// Length of the encoded message in bytes.
+            pub const LEN: usize = $len;
+
+            /// Reads and checks an encoded message. Only format version 2 is accepted.
+            pub fn from_bytes(bytes: &[u8]) -> Result<Self, $crate::Error> {
+                $crate::wire::Reader::header_of_version(
+                    bytes,
+                    $crate::pairing::identity::SIGNATURE_VERSION,
+                    Some($crate::wire::SUITE),
+                    $msg_type,
+                )?;
+                let array: [u8; $len] = bytes.try_into().map_err(|_| $crate::Error::Malformed)?;
+                Ok(Self(Box::new(array)))
+            }
+
+            /// The encoded message.
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0[..]
+            }
+
+            /// Builds the message from its fields. The caller guarantees that they fill it exactly.
+            pub(crate) fn build(fields: &[&[u8]]) -> Self {
+                let mut out = Box::new([0u8; $len]);
+                let header: &[u8] = &[
+                    $crate::pairing::identity::SIGNATURE_VERSION,
+                    $crate::wire::SUITE,
+                    $msg_type,
+                ];
+                let mut at = 0;
+                for field in core::iter::once(&header).chain(fields) {
+                    out[at..at + field.len()].copy_from_slice(field);
+                    at += field.len();
+                }
+                debug_assert_eq!(at, $len);
+                Self(out)
+            }
+        }
+
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, concat!(stringify!($name), "({} bytes)"), $len)
+            }
+        }
+    };
+}
+pub(crate) use signed_message;
+
+signed_message!(
     /// A static KEM key with its validity period, signed by an identity key.
     SignedBundle,
     HEADER_LEN + BUNDLE_LEN + 16 + ECDSA_SIG_LEN + MLDSA_SIG_LEN,
-    Some(SUITE),
-    TYPE_SIGNED_BUNDLE,
-    |_| Ok(())
+    TYPE_SIGNED_BUNDLE
 );
 
 impl IdentityKey {
@@ -62,10 +119,89 @@ impl IdentityKey {
 /// a key. In person, scanning a QR code with [`IdentityKey::fingerprint`] is simpler. A shorter code would
 /// not hold: someone could generate keys until a few digits match. The 30 digits per key make that cost
 /// about 2^99 keys.
+///
+/// The number is for display only and never leads to a verified status. That needs
+/// [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`].
 pub fn safety_number(own: &IdentityKey, peer: &IdentityKey) -> String {
     let mut parts = [digits(&own.fingerprint()), digits(&peer.fingerprint())];
     parts.sort();
     parts.concat()
+}
+
+/// The 30-digit block of the own key, for display on the own screen. The peer types it into
+/// [`Peer::verified_by_digits`]. Pass only the own key: the library cannot stop an application from computing
+/// the block of a peer's key, here or from the safety number. A verified status is worth only as much as the
+/// application's rule that the person types the digits read from the peer's screen.
+pub fn own_digits(own: &IdentityKey) -> String {
+    digits(&own.fingerprint())
+}
+
+/// Checks a peer's identity key against the fingerprint pinned at an earlier exchange and returns the
+/// fingerprint to store. Fails with `KeyChanged` if the key differs from `pinned`. The only way back is a
+/// new [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`].
+pub fn check_pin(pinned: Option<[u8; 48]>, peer: &IdentityKey) -> Result<[u8; 48], Error> {
+    let fingerprint = peer.fingerprint();
+    match pinned {
+        Some(pinned) if !bool::from(pinned.ct_eq(&fingerprint)) => Err(Error::KeyChanged),
+        _ => Ok(fingerprint),
+    }
+}
+
+/// The identity key of the other side of a key exchange, with the way it was checked. The key exchange
+/// carries the status into the [`PairKey`](super::PairKey).
+#[derive(Clone, Debug)]
+pub struct Peer {
+    key: IdentityKey,
+    verified: bool,
+}
+
+impl Peer {
+    /// Verified: `scanned` is the fingerprint read from the peer's QR code. Fails with `KeyChanged` unless it
+    /// equals the fingerprint of `peer`.
+    pub fn verified_by_qr(peer: IdentityKey, scanned: &[u8; 48]) -> Result<Peer, Error> {
+        if bool::from(peer.fingerprint().ct_eq(scanned)) {
+            Ok(Peer {
+                key: peer,
+                verified: true,
+            })
+        } else {
+            Err(Error::KeyChanged)
+        }
+    }
+
+    /// Verified: `typed` is the 30-digit block read from the peer's screen ([`own_digits`] there). ASCII
+    /// spaces are ignored. Fails with `KeyChanged` unless the rest equals the block of `peer`.
+    pub fn verified_by_digits(peer: IdentityKey, typed: &str) -> Result<Peer, Error> {
+        let typed: Vec<u8> = typed.bytes().filter(|&b| b != b' ').collect();
+        let expected = digits(&peer.fingerprint());
+        // The length is public: the block always has 30 digits.
+        if typed.len() == expected.len() && bool::from(typed[..].ct_eq(expected.as_bytes())) {
+            Ok(Peer {
+                key: peer,
+                verified: true,
+            })
+        } else {
+            Err(Error::KeyChanged)
+        }
+    }
+
+    /// Unverified: the key as the server delivered it.
+    pub fn unverified(peer: IdentityKey) -> Peer {
+        Peer {
+            key: peer,
+            verified: false,
+        }
+    }
+
+    /// The identity key of the peer.
+    pub fn key(&self) -> &IdentityKey {
+        &self.key
+    }
+
+    /// `true` if the key was checked by QR code or typed digits.
+    pub fn is_verified(&self) -> bool {
+        self.verified
+    }
 }
 
 /// 30 digits of one key: `SAFETY_NUMBER_ROUNDS` steps of SHA-512 over the fingerprint, then the first 30
@@ -213,19 +349,16 @@ pub fn verify_bundle(
 }
 
 /// Hybrid signature over `message` under a context. ECDSA is deterministic (FIPS 186-5, section 6.3.2)
-/// and gets the context as a prefix. ML-DSA is hedged, without pre-hashing, with the context of FIPS 204.
+/// and signs `len(context) u8 ‖ context ‖ message`, so no two pairs of context and message give the same
+/// input. ML-DSA is hedged, without pre-hashing, with the context of FIPS 204.
 pub(crate) fn sign(
     id: &IdentitySecret,
     context: &[u8],
     message: &[u8],
 ) -> Result<([u8; ECDSA_SIG_LEN], Box<[u8; MLDSA_SIG_LEN]>), Error> {
-    debug_assert!(
-        context.len() <= 255,
-        "FIPS 204 limits the context to 255 bytes"
-    );
     let ecdsa: p384::ecdsa::Signature = id
         .ecdsa_key()?
-        .try_sign(&[context, message].concat())
+        .try_sign(&ecdsa_input(context, message)?)
         .map_err(|_| Error::InvalidKey)?;
 
     // ML-DSA.Sign (FIPS 204, algorithm 2) with fresh randomness from the operating system.
@@ -250,11 +383,12 @@ pub(crate) fn verify(
 ) -> Result<(), Error> {
     let (point, mldsa_key) = id.0[HEADER_LEN..].split_at(POINT_LEN);
 
+    let input = ecdsa_input(context, message)?;
     let ecdsa_ok = match (
         p384::ecdsa::VerifyingKey::from_sec1_bytes(point),
         p384::ecdsa::Signature::from_slice(ecdsa),
     ) {
-        (Ok(key), Ok(signature)) => key.verify(&[context, message].concat(), &signature).is_ok(),
+        (Ok(key), Ok(signature)) => key.verify(&input, &signature).is_ok(),
         _ => false,
     };
 
@@ -277,6 +411,12 @@ pub(crate) fn verify(
     } else {
         Err(Error::SignatureInvalid)
     }
+}
+
+/// `len(context) u8 ‖ context ‖ message`. FIPS 204 limits the context to 255 bytes, so the length fits.
+fn ecdsa_input(context: &[u8], message: &[u8]) -> Result<Vec<u8>, Error> {
+    let len = u8::try_from(context.len()).map_err(|_| Error::InvalidConfig)?;
+    Ok([&[len], context, message].concat())
 }
 
 #[cfg(test)]
@@ -305,6 +445,80 @@ mod safety_number_tests {
         let (c, _) = generate().unwrap();
         assert_ne!(number, safety_number(&a, &c));
     }
+
+    #[test]
+    fn qr_code_verifies_only_the_matching_key() {
+        let (a, _) = generate().unwrap();
+        let (b, _) = generate().unwrap();
+        let peer = Peer::verified_by_qr(b.clone(), &b.fingerprint()).unwrap();
+        assert!(peer.is_verified());
+        assert_eq!(peer.key(), &b);
+        assert_eq!(
+            Peer::verified_by_qr(b.clone(), &a.fingerprint()).unwrap_err(),
+            Error::KeyChanged
+        );
+        let mut scanned = b.fingerprint();
+        scanned[47] ^= 1;
+        assert_eq!(
+            Peer::verified_by_qr(b.clone(), &scanned).unwrap_err(),
+            Error::KeyChanged
+        );
+        assert!(!Peer::unverified(b).is_verified());
+    }
+
+    #[test]
+    fn typed_digits_verify_only_the_peers_block() {
+        let (own, _) = generate().unwrap();
+        let (peer, _) = generate().unwrap();
+        let block = own_digits(&peer);
+        assert_eq!(block.len(), 30);
+        assert_eq!(own_digits(&own), digits(&own.fingerprint()));
+
+        let spaced: String = block
+            .as_bytes()
+            .chunks(5)
+            .map(|c| core::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            Peer::verified_by_digits(peer.clone(), &format!(" {spaced} "))
+                .unwrap()
+                .is_verified()
+        );
+        assert!(Peer::verified_by_digits(peer.clone(), &block).is_ok());
+
+        let (other, _) = generate().unwrap();
+        for typed in [
+            block[..29].to_string(),
+            format!("{block}0"),
+            own_digits(&own),
+            own_digits(&other),
+            safety_number(&own, &peer),
+            String::new(),
+        ] {
+            assert_eq!(
+                Peer::verified_by_digits(peer.clone(), &typed).unwrap_err(),
+                Error::KeyChanged,
+                "{typed}"
+            );
+        }
+        // Other whitespace is not removed.
+        assert_eq!(
+            Peer::verified_by_digits(peer, &format!("{}\t{}", &block[..5], &block[5..]))
+                .unwrap_err(),
+            Error::KeyChanged
+        );
+    }
+
+    #[test]
+    fn pin_detects_a_changed_key() {
+        let (a, _) = generate().unwrap();
+        let (b, _) = generate().unwrap();
+        let pinned = check_pin(None, &a).unwrap();
+        assert_eq!(pinned, a.fingerprint());
+        assert_eq!(check_pin(Some(pinned), &a), Ok(pinned));
+        assert_eq!(check_pin(Some(pinned), &b), Err(Error::KeyChanged));
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +538,7 @@ mod tests {
         let (id, secret) = generate().unwrap();
         let (bundle, _) = kem::keypair().unwrap();
         let signed = sign_bundle(&secret, &bundle, 1_000, 2_000).unwrap();
-        assert_eq!(&signed.as_bytes()[..3], &[0x01, 0x01, 0x02]);
+        assert_eq!(&signed.as_bytes()[..3], &[0x02, 0x01, 0x02]);
         assert_eq!(
             (signed.not_before_unix_s(), signed.not_after_unix_s()),
             (1_000, 2_000)
@@ -406,6 +620,44 @@ mod tests {
         assert_eq!(
             verify(&id, b"context a", b"messagf", &ecdsa_1, &mldsa_1[..]),
             Err(Error::SignatureInvalid)
+        );
+    }
+
+    /// Version 1 prefixed ECDSA input with the context alone, so ("ab", "c") and ("a", "bc") gave the
+    /// same input. Version 2 puts the length first.
+    #[test]
+    fn ecdsa_input_is_injective() {
+        let (id, secret) = generate().unwrap();
+        let (ecdsa_1, mldsa) = sign(&secret, b"ab", b"c").unwrap();
+        let (ecdsa_2, _) = sign(&secret, b"a", b"bc").unwrap();
+        assert_ne!(ecdsa_1, ecdsa_2);
+        assert_eq!(ecdsa_input(b"ab", b"c").unwrap(), b"\x02abc");
+        assert_eq!(
+            ecdsa_input(&[0; 256], b"").unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(verify(&id, b"ab", b"c", &ecdsa_1, &mldsa[..]), Ok(()));
+        // The ECDSA key alone, as the signature of version 1 computed it, no longer verifies.
+        let v1: p384::ecdsa::Signature = secret.ecdsa_key().unwrap().sign(b"abc");
+        assert_eq!(
+            verify(&id, b"ab", b"c", &v1.to_bytes()[..], &mldsa[..]),
+            Err(Error::SignatureInvalid)
+        );
+    }
+
+    /// A receiver accepts only version 2. It could otherwise be forced back to the old ECDSA input.
+    #[test]
+    fn version_1_bundles_are_rejected() {
+        let (_, secret) = generate().unwrap();
+        let (bundle, _) = kem::keypair().unwrap();
+        let mut bytes = sign_bundle(&secret, &bundle, 1_000, 2_000)
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        bytes[0] = 0x01;
+        assert_eq!(
+            SignedBundle::from_bytes(&bytes).unwrap_err(),
+            Error::UnsupportedVersion
         );
     }
 

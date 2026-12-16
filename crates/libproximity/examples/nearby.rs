@@ -10,21 +10,19 @@
 //! ```
 //!
 //! The library stores nothing. The byte vectors in this file stand for the rows of the application's
-//! database: one cell reference and one `LimitState` per account, one `SybilState` per target and device
+//! database: one `StickyCell` and one `LimitState` per account, one `SybilState` per target and device
 //! or network.
 
 use libproximity::{
-    Bands, Cell, Decision, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, SybilState,
-    check_move, check_query, check_sybil,
+    Bands, Decision, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell,
+    SybilState, check_move, check_query, check_sybil,
 };
 
 /// What the application keeps for one account.
 struct Account {
     id: [u8; 16],
-    /// MGRS reference of the last accepted cell, for example `33UXP04`.
-    cell_ref: String,
-    /// Time slot in which that cell was decided, for `snap_sticky`.
-    slot: u64,
+    /// `StickyCell::to_bytes` of the last accepted cell: the cell and the time slot it was decided in.
+    cell: Vec<u8>,
     /// `LimitState::to_bytes` of the account. Empty before the first position.
     limit_state: Vec<u8>,
 }
@@ -42,6 +40,7 @@ fn main() -> Result<(), Error> {
         query_window_s: Some(86_400),
         max_accounts_per_origin: Some(2),
         sybil_window_s: Some(86_400),
+        cold_start_s: None, // optional: coarser answers for new accounts
     })?;
 
     let mut now: i64 = 1_700_000_000; // the server's clock, in seconds
@@ -54,7 +53,7 @@ fn main() -> Result<(), Error> {
         lng: 15.4395,
     };
 
-    // First position of each account: snap it and store only the reference of the cell.
+    // First position of each account: snap it without a previous cell and store the result.
     let mut alice = first_position(&grid, &policy, [1; 16], vienna, now)?;
     let bob = first_position(&grid, &policy, [2; 16], graz, now)?;
     // This program prints only decisions and bands. Never log a cell, a position or an account.
@@ -83,13 +82,15 @@ fn main() -> Result<(), Error> {
 
     // Alice asks how far away Bob is.
     let state = LimitState::from_bytes(&alice.limit_state)?;
-    let own = Cell::from_reference(&alice.cell_ref)?;
-    let (decision, state) = check_query(&policy, &state, bob.id, &own, now);
+    // The query counts from the cell that `check_move` accepted last.
+    let (decision, state) = check_query(&policy, &state, bob.id, now);
     alice.limit_state = state.to_bytes();
     match decision {
         // Coarser bands for Degrade are up to the application, for example a second `Bands` value.
         Decision::Allow | Decision::Degrade => {
-            let band = bands.between(&own, &Cell::from_reference(&bob.cell_ref)?)?;
+            let own = StickyCell::from_bytes(&alice.cell)?;
+            let other = StickyCell::from_bytes(&bob.cell)?;
+            let band = bands.between(own.cell(), other.cell())?;
             match band.upper_limit_m {
                 Some(limit) => println!("bob is within {} km", limit / 1000),
                 None => println!("bob is further away than the largest limit"),
@@ -126,12 +127,11 @@ fn first_position(
     position: LatLng,
     now: i64,
 ) -> Result<Account, Error> {
-    let cell = grid.snap(position)?;
+    let cell = grid.snap_sticky(None, position, MARGIN_M, now as u64, SLOT_S)?;
     let (_, state) = check_move(policy, &LimitState::default(), &cell, now);
     Ok(Account {
         id,
-        cell_ref: cell.reference(),
-        slot: now as u64 / SLOT_S as u64,
+        cell: cell.to_bytes(),
         limit_state: state.to_bytes(),
     })
 }
@@ -149,22 +149,14 @@ fn update_position(
     position: LatLng,
     now: i64,
 ) -> Result<Decision, Error> {
-    let previous = Cell::from_reference(&account.cell_ref)?;
-    let (cell, slot) = grid.snap_sticky(
-        &previous,
-        account.slot,
-        position,
-        MARGIN_M,
-        now as u64,
-        SLOT_S,
-    )?;
+    let previous = StickyCell::from_bytes(&account.cell)?;
+    let cell = grid.snap_sticky(Some(&previous), position, MARGIN_M, now as u64, SLOT_S)?;
     let state = LimitState::from_bytes(&account.limit_state)?;
     let (decision, state) = check_move(policy, &state, &cell, now);
     // The state changes on a denied move too: it holds the lockout.
     account.limit_state = state.to_bytes();
     if decision != Decision::Deny {
-        account.cell_ref = cell.reference();
-        account.slot = slot;
+        account.cell = cell.to_bytes();
     }
     Ok(decision)
 }

@@ -27,6 +27,9 @@ public enum ErrorCode
     Expired = 11,
     Internal = 12,
     TooSoon = 13,
+    KeyChanged = 14,
+    AuthFailed = 15,
+    RunTampered = 16,
 }
 
 /// <summary>A call into libproximity failed.</summary>
@@ -38,6 +41,10 @@ public sealed class LibProximityException(ErrorCode code) : Exception($"libproxi
 
 /// <summary>A cell of the grid. The reference, for example <c>33UXP04</c>, is the only thing the app stores.</summary>
 public readonly record struct Cell(string Reference);
+
+/// <summary>A cell from <see cref="Grid.SnapSticky"/> with its time slot. Store <see cref="Bytes"/>, pass them as the
+/// previous cell of the next position and to <see cref="Limits.CheckMove"/>.</summary>
+public readonly record struct StickyCell(byte[] Bytes, Cell Cell);
 
 /// <summary>A distance band. <see cref="UpperLimitM"/> is null beyond the largest limit.</summary>
 public readonly record struct Band(byte Index, uint? UpperLimitM);
@@ -70,16 +77,17 @@ public sealed class Grid
         return new Cell(Native.TakeText(cell));
     }
 
-    /// <summary>Snaps a position, but changes the cell only in a new time slot and beyond the margin.</summary>
-    public unsafe (Cell Cell, ulong Slot) SnapSticky(Cell previous, ulong previousSlot, double lat, double lng, uint marginM, ulong atUnixS, uint intervalS)
+    /// <summary>Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+    /// <paramref name="previous"/> is the stored <see cref="StickyCell.Bytes"/>, empty for the first position.</summary>
+    public unsafe StickyCell SnapSticky(ReadOnlySpan<byte> previous, double lat, double lng, uint marginM, ulong atUnixS, uint intervalS)
     {
+        lp_buffer sticky;
         lp_buffer cell;
-        ulong slot;
-        fixed (byte* reference = Native.Text(previous))
+        fixed (byte* previousPointer = previous)
         {
-            Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, reference, lat, lng, marginM, previousSlot, atUnixS, intervalS, &cell, &slot));
+            Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, previousPointer, (nuint)previous.Length, lat, lng, marginM, atUnixS, intervalS, &sticky, &cell));
         }
-        return (new Cell(Native.TakeText(cell)), slot);
+        return new StickyCell(Native.Take(sticky), new Cell(Native.TakeText(cell)));
     }
 }
 
@@ -106,7 +114,9 @@ public sealed class Bands(params uint[] upperLimitsM)
     }
 }
 
-/// <summary>Thresholds of the limits. There are no default values: every field must be larger than 0.</summary>
+/// <summary>Thresholds of the limits. There are no default values: every field must be larger than 0, except the
+/// optional <see cref="ColdStartS"/>. Within <see cref="ColdStartS"/> of the first accepted position a query is at
+/// most degraded; 0 turns that off.</summary>
 public readonly record struct LimitConfig(
     uint MaxSpeedMS,
     uint LockoutS,
@@ -114,7 +124,8 @@ public readonly record struct LimitConfig(
     uint MaxQueryCellsPerTarget,
     uint QueryWindowS,
     uint MaxAccountsPerOrigin,
-    uint SybilWindowS);
+    uint SybilWindowS,
+    uint ColdStartS = 0);
 
 /// <summary>What the application should do with a request.</summary>
 public enum Decision : byte
@@ -133,29 +144,31 @@ public readonly record struct SybilResult(bool Signal, byte[] State);
 /// <summary>The limits of layer 2. They keep no state: the application stores it. An empty state is a new one.</summary>
 public static class Limits
 {
-    /// <summary>Checks a new own position.</summary>
-    public static unsafe LimitResult CheckMove(LimitConfig config, ReadOnlySpan<byte> state, Cell to, long atUnixS)
+    /// <summary>Checks a new own position: the <see cref="StickyCell.Bytes"/> of <see cref="Grid.SnapSticky"/>. A bare
+    /// cell reference is refused.</summary>
+    public static unsafe LimitResult CheckMove(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> to, long atUnixS)
     {
         var raw = Raw(config);
         byte decision;
         lp_buffer next;
-        fixed (byte* statePointer = state, reference = Native.Text(to))
+        fixed (byte* statePointer = state, toPointer = to)
         {
-            Native.Check(NativeMethods.lp_limits_check_move(&raw, statePointer, (nuint)state.Length, reference, atUnixS, &decision, &next));
+            Native.Check(NativeMethods.lp_limits_check_move(&raw, statePointer, (nuint)state.Length, toPointer, (nuint)to.Length, atUnixS, &decision, &next));
         }
         return new LimitResult((Decision)decision, Native.Take(next));
     }
 
-    /// <summary>Checks a query for a target (16 bytes) from the own cell.</summary>
-    public static unsafe LimitResult CheckQuery(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> target, Cell from, long atUnixS)
+    /// <summary>Checks a query for a target (16 bytes) from the cell that <see cref="CheckMove"/> accepted last.
+    /// Without one the decision is <see cref="Decision.Deny"/>.</summary>
+    public static unsafe LimitResult CheckQuery(LimitConfig config, ReadOnlySpan<byte> state, ReadOnlySpan<byte> target, long atUnixS)
     {
         Native.RequireLength(target, 16);
         var raw = Raw(config);
         byte decision;
         lp_buffer next;
-        fixed (byte* statePointer = state, targetPointer = target, reference = Native.Text(from))
+        fixed (byte* statePointer = state, targetPointer = target)
         {
-            Native.Check(NativeMethods.lp_limits_check_query(&raw, statePointer, (nuint)state.Length, targetPointer, reference, atUnixS, &decision, &next));
+            Native.Check(NativeMethods.lp_limits_check_query(&raw, statePointer, (nuint)state.Length, targetPointer, atUnixS, &decision, &next));
         }
         return new LimitResult((Decision)decision, Native.Take(next));
     }
@@ -183,6 +196,7 @@ public static class Limits
         query_window_s = config.QueryWindowS,
         max_accounts_per_origin = config.MaxAccountsPerOrigin,
         sybil_window_s = config.SybilWindowS,
+        cold_start_s = config.ColdStartS,
     };
 }
 
@@ -195,8 +209,11 @@ public enum SecretKind
     /// <summary>The secret of a KEM key pair.</summary>
     Kem = 2,
 
-    /// <summary>A pair key or a server key, 32 bytes.</summary>
+    /// <summary>A key from a key exchange or another channel, 32 bytes.</summary>
     Key = 3,
+
+    /// <summary>The daily server key of the equality test, from <see cref="Pet.NewServerKey"/>.</summary>
+    ServerKey = 4,
 }
 
 /// <summary>What a key exchange is for. Both sides must name the same purpose.</summary>
@@ -205,8 +222,38 @@ public enum Purpose
     /// <summary>Two parties agree on a pair key.</summary>
     Peer = 1,
 
-    /// <summary>A client and the server agree on the server key of the equality test.</summary>
+    /// <summary>A client and the server agree on the key behind the server key of the equality test.</summary>
     Server = 2,
+}
+
+/// <summary>How the identity key of the peer of a key exchange was checked.</summary>
+public enum PeerCheck
+{
+    /// <summary>Not at all: the key as the server delivered it.</summary>
+    Unverified = 1,
+
+    /// <summary>By the fingerprint scanned from the peer's QR code.</summary>
+    Qr = 2,
+
+    /// <summary>By the 30-digit block typed from the peer's screen.</summary>
+    Digits = 3,
+}
+
+/// <summary>The peer of a key exchange: its identity key and how it was checked. The agreed key and the chains made
+/// from it are verified only if the peer is. Create it with <see cref="Unverified"/>, <see cref="VerifiedByQr"/> or
+/// <see cref="VerifiedByDigits"/>; a proof that does not match the key throws <see cref="ErrorCode.KeyChanged"/> at
+/// the start of the exchange.</summary>
+public readonly record struct Peer(PeerCheck Check, byte[] IdentityKey, byte[] Proof)
+{
+    /// <summary>The key as the server delivered it.</summary>
+    public static Peer Unverified(byte[] identityKey) => new(PeerCheck.Unverified, identityKey, []);
+
+    /// <summary>The key checked against the 48-byte fingerprint scanned from the peer's QR code.</summary>
+    public static Peer VerifiedByQr(byte[] identityKey, byte[] scannedFingerprint) => new(PeerCheck.Qr, identityKey, scannedFingerprint);
+
+    /// <summary>The key checked against the 30 digits typed from the peer's screen (<see cref="Identity.OwnDigits"/>
+    /// there). Spaces are ignored.</summary>
+    public static Peer VerifiedByDigits(byte[] identityKey, string typed) => new(PeerCheck.Digits, identityKey, Encoding.UTF8.GetBytes(typed));
 }
 
 /// <summary>A secret key in the memory of the library. Its bytes leave the library only through <see cref="Export"/>.</summary>
@@ -249,6 +296,9 @@ public sealed unsafe class Secret : IDisposable
 
     internal HandleLease Lease() => _handle.Lease();
 
+    /// <summary>The native pointer, only to order the locks of two secrets.</summary>
+    internal nint Address => _handle.DangerousGetHandle();
+
     /// <summary>Erases and frees the secret.</summary>
     public void Dispose() => _handle.Dispose();
 }
@@ -290,7 +340,7 @@ public static class Identity
         }
     }
 
-    /// <summary>SHA-384 of the identity key, 48 bytes. Two people compare it over a channel the server does not control.</summary>
+    /// <summary>SHA-384 of the identity key, 48 bytes: the content of the QR code that the peer scans.</summary>
     public static unsafe byte[] Fingerprint(ReadOnlySpan<byte> identityKey)
     {
         var fingerprint = new byte[48];
@@ -302,7 +352,7 @@ public static class Identity
     }
 
     /// <summary>Safety number of two identity keys: 60 digits, the same whichever key is <paramref name="own"/>.
-    /// Two people compare it at a distance to detect a swapped key.</summary>
+    /// For display only: it never makes a peer verified.</summary>
     public static unsafe string SafetyNumber(ReadOnlySpan<byte> own, ReadOnlySpan<byte> peer)
     {
         lp_buffer number;
@@ -311,6 +361,35 @@ public static class Identity
             Native.Check(NativeMethods.lp_identity_safety_number(ownPointer, (nuint)own.Length, peerPointer, (nuint)peer.Length, &number));
         }
         return Native.TakeText(number);
+    }
+
+    /// <summary>The 30-digit block of the own identity key, for display on the own screen. The peer types it into
+    /// <see cref="Peer.VerifiedByDigits"/>.</summary>
+    public static unsafe string OwnDigits(ReadOnlySpan<byte> ownIdentityKey)
+    {
+        lp_buffer digits;
+        fixed (byte* own = ownIdentityKey)
+        {
+            Native.Check(NativeMethods.lp_identity_own_digits(own, (nuint)ownIdentityKey.Length, &digits));
+        }
+        return Native.TakeText(digits);
+    }
+
+    /// <summary>Checks a peer's identity key against the fingerprint pinned at an earlier exchange and returns the
+    /// fingerprint to store. Without a pin (<paramref name="pinned"/> null) the key is pinned now.</summary>
+    /// <exception cref="LibProximityException"><see cref="ErrorCode.KeyChanged"/> if the key differs from the pin.</exception>
+    public static unsafe byte[] CheckPin(byte[]? pinned, ReadOnlySpan<byte> peerIdentityKey)
+    {
+        if (pinned != null)
+        {
+            Native.RequireLength(pinned, 48);
+        }
+        var fingerprint = new byte[48];
+        fixed (byte* pin = pinned, peer = peerIdentityKey, output = fingerprint)
+        {
+            Native.Check(NativeMethods.lp_identity_check_pin(pinned != null, pin, peer, (nuint)peerIdentityKey.Length, output));
+        }
+        return fingerprint;
     }
 }
 
@@ -327,9 +406,9 @@ public static class Kem
     }
 }
 
-/// <summary>The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the identity key
-/// and signed bundle of the peer.</summary>
-public readonly record struct AkeParties(Purpose Purpose, Secret OwnSecret, byte[] OwnSigned, byte[] OwnId, byte[] PeerId, byte[] PeerSigned);
+/// <summary>The purpose of the exchange, the own KEM secret, signed bundle and identity key, then the peer and its
+/// signed bundle.</summary>
+public readonly record struct AkeParties(Purpose Purpose, Secret OwnSecret, byte[] OwnSigned, byte[] OwnId, Peer Peer, byte[] PeerSigned);
 
 /// <summary>The agreed key, the identifier of the pair (16 bytes) and the confirmation message for the other side.
 /// The key is the pair key, or the server key after an exchange with the server.</summary>
@@ -357,14 +436,16 @@ public sealed unsafe class AkeState : IDisposable
     {
         ArgumentNullException.ThrowIfNull(parties.OwnSecret);
         var purpose = Native.Byte((int)parties.Purpose);
+        var check = Native.Byte((int)parties.Peer.Check);
         lp_ake_state* state;
         lp_buffer message;
         using var secret = parties.OwnSecret.Lease();
-        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned)
+        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.Peer.IdentityKey, proof = parties.Peer.Proof, peerSigned = parties.PeerSigned)
         {
             Native.Check(NativeMethods.lp_ake_start(
                 purpose, (lp_secret*)secret.Pointer, ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
-                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
+                check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
+                peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
     }
@@ -374,14 +455,16 @@ public sealed unsafe class AkeState : IDisposable
     {
         ArgumentNullException.ThrowIfNull(parties.OwnSecret);
         var purpose = Native.Byte((int)parties.Purpose);
+        var check = Native.Byte((int)parties.Peer.Check);
         lp_ake_state* state;
         lp_buffer message;
         using var secret = parties.OwnSecret.Lease();
-        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.PeerId, peerSigned = parties.PeerSigned, init = initMessage)
+        fixed (byte* ownSigned = parties.OwnSigned, ownId = parties.OwnId, peerId = parties.Peer.IdentityKey, proof = parties.Peer.Proof, peerSigned = parties.PeerSigned, init = initMessage)
         {
             Native.Check(NativeMethods.lp_ake_respond(
                 purpose, (lp_secret*)secret.Pointer, ownSigned, Native.Length(parties.OwnSigned), ownId, Native.Length(parties.OwnId),
-                peerId, Native.Length(parties.PeerId), peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
+                check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
+                peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
         }
         return new AkeState(state, Native.Take(message));
     }
@@ -419,53 +502,136 @@ public sealed unsafe class AkeState : IDisposable
 }
 
 /// <summary>The answer of the server for A and the new state of the server.</summary>
-public readonly record struct ServerAnswer(byte[] Message, byte[] State);
+public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
+
+/// <summary>Settings of the chains of a pair. There are no default values. Every field must be the same on both
+/// sides. <see cref="Canaries"/> equal to
+/// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
+/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.</summary>
+public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS)
+{
+    internal lp_pet_config Raw() => new()
+    {
+        side_m = SideM,
+        radius_m = RadiusM,
+        margin_m = MarginM,
+        slot_s = SlotS,
+        canaries = Canaries,
+        not_after_unix_s = NotAfterUnixS,
+        min_interval_s = MinIntervalS,
+    };
+}
+
+/// <summary>A pair bound to two identities, given by the 48-byte fingerprints of their identity keys. In direction 0
+/// the initiator of the key exchange responds, in direction 1 the responder.</summary>
+public readonly record struct PairBinding(byte[] PairId, byte[] Initiator, byte[] Responder);
+
+/// <summary>An earlier registration or claim that the server stored, with the identity key of its sender.</summary>
+public readonly record struct EarlierRequest(byte[] Message, byte[] SenderId);
+
+/// <summary>What a chain reports about itself. <see cref="Entries"/> is <c>K + C</c>. <see cref="PeerVerified"/>: the
+/// key exchange ran with a verified peer. <see cref="Tampered"/>: a canary failed, every later call throws
+/// <see cref="ErrorCode.RunTampered"/>, and the parties need a new key exchange.</summary>
+public readonly record struct ChainStatus(ulong Counter, byte Direction, ulong NotAfterUnixS, byte Entries, bool PeerVerified, bool Tampered);
 
 /// <summary>The private equality test of layer 3.</summary>
 public static unsafe class Pet
 {
+    /// <summary>Starts the daily server key from the key of an exchange of purpose <see cref="Purpose.Server"/> and
+    /// takes that key out of <paramref name="kC"/>, which is used up. <paramref name="day0"/> is the UTC day of the
+    /// exchange, the same on client and server. On an error <paramref name="kC"/> keeps the key.</summary>
+    public static Secret NewServerKey(Secret kC, uint day0)
+    {
+        ArgumentNullException.ThrowIfNull(kC);
+        lp_secret* key;
+        using (var lease = kC.Lease())
+        {
+            Native.Check(NativeMethods.lp_pet_server_key_new((lp_secret*)lease.Pointer, day0, &key));
+        }
+        return new Secret(key);
+    }
+
+    /// <summary>Moves the server key to the UTC day of <paramref name="nowUnixS"/>. <paramref name="graceS"/> is the time
+    /// after midnight for which the key of the previous day stays, at most 3600; a client passes 0.</summary>
+    public static void AdvanceServerKey(Secret serverKey, ulong nowUnixS, uint graceS)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        using var lease = serverKey.Lease();
+        Native.Check(NativeMethods.lp_pet_server_key_advance((lp_secret*)lease.Pointer, nowUnixS, graceS));
+    }
+
+    /// <summary>UTC day of the current server key.</summary>
+    public static uint ServerKeyDay(Secret serverKey)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        uint day;
+        using var lease = serverKey.Lease();
+        Native.Check(NativeMethods.lp_pet_server_key_day((lp_secret*)lease.Pointer, &day));
+        return day;
+    }
+
+    /// <summary><c>K</c>, the largest number of candidate cells of the settings.</summary>
+    public static byte MaxCandidates(PetConfig config)
+    {
+        var raw = config.Raw();
+        byte k;
+        Native.Check(NativeMethods.lp_pet_max_candidates(&raw, &k));
+        return k;
+    }
+
     /// <summary>Starts one chain per direction and takes the pair key out of <paramref name="pairKey"/>, which is
-    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange. Both sides use the same
-    /// <paramref name="sideM"/>, at least 1000. The chains give no message after <paramref name="notAfterUnixS"/>,
-    /// which lies after <paramref name="nowUnixS"/> and at most 30 days later. B sends at most one message per grid
-    /// every <paramref name="minIntervalS"/> seconds, not 0. On an error the pair key stays in its object.</summary>
-    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, uint sideM, ulong notAfterUnixS, uint minIntervalS, ulong nowUnixS)
+    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange. The chain of direction 0 is
+    /// for runs in which the side that started the key exchange responds. On an error the pair key stays in its
+    /// object.</summary>
+    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS)
     {
         ArgumentNullException.ThrowIfNull(pairKey);
         Native.RequireLength(pairId, 16);
+        var raw = config.Raw();
         lp_chain* direction0, direction1;
         using var key = pairKey.Lease();
         fixed (byte* pair = pairId)
         {
-            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, sideM, notAfterUnixS, minIntervalS, nowUnixS, &direction0, &direction1));
+            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, &direction0, &direction1));
         }
         return (new Chain(direction0), new Chain(direction1));
     }
 
-    /// <summary>Server: keeps a message from B and returns the new state. The state is empty before the first message. <paramref name="atUnixS"/> is the server's clock.</summary>
-    public static byte[] ServerStore(ReadOnlySpan<byte> state, ReadOnlySpan<byte> responderMessage, ulong atUnixS)
+    /// <summary>Server: keeps a batch from B and returns the new state. <paramref name="bKey"/> is the server key of
+    /// the account that holds B's role, advanced to <paramref name="atUnixS"/>, the server's clock. The state is empty
+    /// before the first batch. Throws <see cref="ErrorCode.AuthFailed"/> for a wrong tag.</summary>
+    public static byte[] ServerStore(Secret bKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> responderBatch, ulong atUnixS)
     {
+        ArgumentNullException.ThrowIfNull(bKey);
         lp_buffer next;
-        fixed (byte* statePointer = state, message = responderMessage)
+        using var key = bKey.Lease();
+        fixed (byte* statePointer = state, batch = responderBatch)
         {
-            Native.Check(NativeMethods.lp_pet_server_store(statePointer, (nuint)state.Length, message, (nuint)responderMessage.Length, atUnixS, &next));
+            Native.Check(NativeMethods.lp_pet_server_store((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, batch, (nuint)responderBatch.Length, atUnixS, &next));
         }
         return Native.Take(next);
     }
 
     /// <summary>
-    /// Server: answers a message from A. A message from B that arrived more than <paramref name="maxAgeS"/> seconds
-    /// before <paramref name="atUnixS"/> fails with <c>Expired</c>. Save the new state before the answer goes out,
+    /// Server: answers a batch from A. <paramref name="aKey"/> and <paramref name="bKey"/> are the server keys of the
+    /// two accounts. A batch from B that arrived more than <paramref name="maxAgeS"/> seconds before
+    /// <paramref name="atUnixS"/> throws <see cref="ErrorCode.Expired"/>. Save the new state before the answer goes out,
     /// and only if the stored state still has the revision of <paramref name="state"/> (<see cref="ServerRevision"/>).
     /// </summary>
-    public static ServerAnswer ServerEval(Secret serverKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorMessage, ulong atUnixS, uint maxAgeS)
+    public static ServerAnswer ServerEval(Secret aKey, Secret bKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorBatch, ulong atUnixS, uint maxAgeS)
     {
-        ArgumentNullException.ThrowIfNull(serverKey);
+        ArgumentNullException.ThrowIfNull(aKey);
+        ArgumentNullException.ThrowIfNull(bKey);
         lp_buffer answer, next;
-        using var key = serverKey.Lease();
-        fixed (byte* statePointer = state, message = initiatorMessage)
+        // Locks in address order, so two calls with the keys in opposite order cannot block each other. The lock is
+        // reentrant, so one object as both keys works too.
+        var (first, second) = aKey.Address <= bKey.Address ? (aKey, bKey) : (bKey, aKey);
+        using var firstLease = first.Lease();
+        using var secondLease = second.Lease();
+        var (a, b) = ReferenceEquals(first, aKey) ? (firstLease.Pointer, secondLease.Pointer) : (secondLease.Pointer, firstLease.Pointer);
+        fixed (byte* statePointer = state, batch = initiatorBatch)
         {
-            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, message, (nuint)initiatorMessage.Length, atUnixS, maxAgeS, &answer, &next));
+            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)a, (lp_secret*)b, statePointer, (nuint)state.Length, batch, (nuint)initiatorBatch.Length, atUnixS, maxAgeS, &answer, &next));
         }
         return new ServerAnswer(Native.Take(answer), Native.Take(next));
     }
@@ -479,6 +645,110 @@ public static unsafe class Pet
             Native.Check(NativeMethods.lp_pet_server_revision(statePointer, (nuint)state.Length, &revision));
         }
         return revision;
+    }
+
+    /// <summary>Server: the counters of the batches from B that A can still answer. The server tells A these.</summary>
+    public static ulong[] ServerPending(ReadOnlySpan<byte> state)
+    {
+        lp_buffer counters;
+        fixed (byte* statePointer = state)
+        {
+            Native.Check(NativeMethods.lp_pet_server_pending(statePointer, (nuint)state.Length, &counters));
+        }
+        var bytes = Native.Take(counters);
+        var result = new ulong[bytes.Length / 8];
+        for (var i = 0; i < result.Length; i++)
+        {
+            result[i] = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(8 * i));
+        }
+        return result;
+    }
+
+    /// <summary>Client: the registration after a key exchange of purpose <see cref="Purpose.Peer"/>.
+    /// <paramref name="initiatorId"/> sent <paramref name="initMessage"/>, <paramref name="responderId"/> sent
+    /// <paramref name="respMessage"/>. <paramref name="serverKey"/> is this client's server key of today.</summary>
+    public static byte[] Registration(Secret serverKey, ReadOnlySpan<byte> initiatorId, ReadOnlySpan<byte> responderId, ReadOnlySpan<byte> initMessage, ReadOnlySpan<byte> respMessage)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        lp_buffer registration;
+        using var key = serverKey.Lease();
+        fixed (byte* initiator = initiatorId, responder = responderId, init = initMessage, resp = respMessage)
+        {
+            Native.Check(NativeMethods.lp_pet_registration((lp_secret*)key.Pointer, initiator, (nuint)initiatorId.Length, responder, (nuint)responderId.Length,
+                init, (nuint)initMessage.Length, resp, (nuint)respMessage.Length, &registration));
+        }
+        return Native.Take(registration);
+    }
+
+    /// <summary>Client: the claim of a pair whose key came over an existing channel. Both clients name the same
+    /// initiator and responder.</summary>
+    public static byte[] Claim(Secret serverKey, ReadOnlySpan<byte> initiatorId, ReadOnlySpan<byte> responderId, ReadOnlySpan<byte> pairId)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        Native.RequireLength(pairId, 16);
+        lp_buffer claim;
+        using var key = serverKey.Lease();
+        fixed (byte* initiator = initiatorId, responder = responderId, pair = pairId)
+        {
+            Native.Check(NativeMethods.lp_pet_claim((lp_secret*)key.Pointer, initiator, (nuint)initiatorId.Length, responder, (nuint)responderId.Length, pair, &claim));
+        }
+        return Native.Take(claim);
+    }
+
+    /// <summary>Server: the <c>pair_id</c> under which to store a registration and look up an earlier one.</summary>
+    public static byte[] RegistrationPairId(ReadOnlySpan<byte> registration)
+    {
+        var pairId = new byte[16];
+        fixed (byte* message = registration, output = pairId)
+        {
+            Native.Check(NativeMethods.lp_pet_registration_pair_id(message, (nuint)registration.Length, output));
+        }
+        return pairId;
+    }
+
+    /// <summary>Server: the <c>pair_id</c> a claim names.</summary>
+    public static byte[] ClaimPairId(ReadOnlySpan<byte> claim)
+    {
+        var pairId = new byte[16];
+        fixed (byte* message = claim, output = pairId)
+        {
+            Native.Check(NativeMethods.lp_pet_claim_pair_id(message, (nuint)claim.Length, output));
+        }
+        return pairId;
+    }
+
+    /// <summary>
+    /// Server: handles a registration from the account with the identity key <paramref name="senderId"/> and the
+    /// server key <paramref name="serverKey"/>. Without <paramref name="earlier"/> it returns null: store the
+    /// registration and its sender under <see cref="RegistrationPairId"/>. With the stored registration of that pair it
+    /// returns the binding once two different named identities sent the same content. Throws
+    /// <see cref="ErrorCode.AuthFailed"/> for a wrong tag, a sender the registration does not name, or a pair that
+    /// <paramref name="alreadyBound"/> says is bound.
+    /// </summary>
+    public static PairBinding? ServerRegister(Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> registration, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
+        Bind(true, serverKey, senderId, registration, atUnixS, earlier, alreadyBound);
+
+    /// <summary>Server: <see cref="ServerRegister"/> for a claim.</summary>
+    public static PairBinding? ServerClaim(Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> claim, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
+        Bind(false, serverKey, senderId, claim, atUnixS, earlier, alreadyBound);
+
+    private static PairBinding? Bind(bool registration, Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> request, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        var (pairId, initiator, responder) = (new byte[16], new byte[48], new byte[48]);
+        bool bound;
+        using var key = serverKey.Lease();
+        fixed (byte* sender = senderId, message = request, earlierMessage = earlier?.Message, earlierSender = earlier?.SenderId,
+            pairOut = pairId, initiatorOut = initiator, responderOut = responder)
+        {
+            var (earlierLength, earlierSenderLength) = (Native.Length(earlier?.Message), Native.Length(earlier?.SenderId));
+            Native.Check(registration
+                ? NativeMethods.lp_pet_server_register((lp_secret*)key.Pointer, sender, (nuint)senderId.Length, message, (nuint)request.Length, atUnixS,
+                    earlier != null, earlierMessage, earlierLength, earlierSender, earlierSenderLength, alreadyBound, &bound, pairOut, initiatorOut, responderOut)
+                : NativeMethods.lp_pet_server_claim((lp_secret*)key.Pointer, sender, (nuint)senderId.Length, message, (nuint)request.Length, atUnixS,
+                    earlier != null, earlierMessage, earlierLength, earlierSender, earlierSenderLength, alreadyBound, &bound, pairOut, initiatorOut, responderOut));
+        }
+        return bound ? new PairBinding(pairId, initiator, responder) : null;
     }
 }
 
@@ -501,7 +771,8 @@ public sealed unsafe class Chain : IDisposable
         return new Chain(chain);
     }
 
-    /// <summary>Exports the chain so a device can keep it across restarts. Store the bytes like a key.</summary>
+    /// <summary>Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes
+    /// like a key, on the device only.</summary>
     public byte[] Export()
     {
         lp_buffer exported;
@@ -511,51 +782,63 @@ public sealed unsafe class Chain : IDisposable
     }
 
     /// <summary>Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
-    /// does nothing as long as that counter has not given its message.</summary>
+    /// does nothing as long as that counter has not given its batch.</summary>
     public void Advance(ulong toCounter)
     {
         using var lease = _handle.Lease();
         Native.Check(NativeMethods.lp_pet_chain_advance((lp_chain*)lease.Pointer, toCounter));
     }
 
-    /// <summary>B: masks the own position, the chain computes its cell. <paramref name="nowUnixS"/> is the clock of
-    /// this device. The call moves the chain to the next counter and erases the chain key of this run, so the
-    /// message cannot be created again: keep it until it is sent. Throws <see cref="ErrorCode.Expired"/> after the
-    /// end of the chain and <see cref="ErrorCode.TooSoon"/> within the minimum interval of the grid. On an error the
-    /// chain stays as it was.</summary>
-    public byte[] ResponderMsg(Secret serverKey, byte grid, double lat, double lng, ulong nowUnixS)
+    /// <summary>What the chain reports about itself.</summary>
+    public ChainStatus Status()
+    {
+        ulong counter, notAfter;
+        byte direction, entries;
+        bool verified, tampered;
+        using var lease = _handle.Lease();
+        Native.Check(NativeMethods.lp_pet_chain_status((lp_chain*)lease.Pointer, &counter, &direction, &notAfter, &entries, &verified, &tampered));
+        return new ChainStatus(counter, direction, notAfter, entries, verified, tampered);
+    }
+
+    /// <summary>B: masks the own sticky cell of <paramref name="position"/>, or without a position a value that
+    /// matches nothing. <paramref name="serverKey"/> is B's server key of today. Upload on a fixed schedule, never
+    /// because the position changed. The call moves the chain to the next counter, so the batch cannot be created
+    /// again: keep it until it is sent. Throws <see cref="ErrorCode.Expired"/> after the end of the chain and
+    /// <see cref="ErrorCode.TooSoon"/> within the minimum interval. On an error the chain stays as it was.</summary>
+    public byte[] ResponderBatch(Secret serverKey, (double Lat, double Lng)? position, ulong nowUnixS) =>
+        Batch(serverKey, position, nowUnixS, responder: true);
+
+    /// <summary>A: masks every cell near <paramref name="position"/>, or without a position padding only. Advance the
+    /// chain to B's counter first. A counter gives one batch: a second call throws
+    /// <see cref="ErrorCode.StaleCounter"/>.</summary>
+    public byte[] InitiatorBatch(Secret serverKey, (double Lat, double Lng)? position, ulong nowUnixS) =>
+        Batch(serverKey, position, nowUnixS, responder: false);
+
+    private byte[] Batch(Secret serverKey, (double Lat, double Lng)? position, ulong nowUnixS, bool responder)
     {
         ArgumentNullException.ThrowIfNull(serverKey);
-        lp_buffer message;
+        var (lat, lng) = position ?? (0, 0);
+        lp_buffer batch;
         using var lease = _handle.Lease();
         using var key = serverKey.Lease();
-        Native.Check(NativeMethods.lp_pet_responder_msg((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, grid, lat, lng, nowUnixS, &message));
-        return Native.Take(message);
+        Native.Check(responder
+            ? NativeMethods.lp_pet_responder_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, position.HasValue, lat, lng, nowUnixS, &batch)
+            : NativeMethods.lp_pet_initiator_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, position.HasValue, lat, lng, nowUnixS, &batch));
+        return Native.Take(batch);
     }
 
-    /// <summary>A: masks the own position, the chain computes its cell. A counter gives one message: a second call
-    /// at the same counter throws <see cref="ErrorCode.StaleCounter"/>. The chain stays at this counter until
-    /// <see cref="Finish"/> has read the answer. Throws <see cref="ErrorCode.Expired"/> after the end of the
-    /// chain.</summary>
-    public byte[] InitiatorMsg(byte grid, double lat, double lng, ulong nowUnixS)
+    /// <summary>A: true if one of A's candidate cells equals B's cell. A result moves the chain to the next counter.
+    /// Throws <see cref="ErrorCode.RunTampered"/> if a canary failed; the chain then refuses every call, store its
+    /// export too.</summary>
+    public bool Finish(ReadOnlySpan<byte> serverBatch)
     {
-        lp_buffer message;
+        bool close;
         using var lease = _handle.Lease();
-        Native.Check(NativeMethods.lp_pet_initiator_msg((lp_chain*)lease.Pointer, grid, lat, lng, nowUnixS, &message));
-        return Native.Take(message);
-    }
-
-    /// <summary>A: true when both sides are in the same cell of this grid. A result moves the chain to the next
-    /// counter and erases the chain key of this run.</summary>
-    public bool Finish(byte grid, ReadOnlySpan<byte> serverMessage)
-    {
-        bool equal;
-        using var lease = _handle.Lease();
-        fixed (byte* message = serverMessage)
+        fixed (byte* batch = serverBatch)
         {
-            Native.Check(NativeMethods.lp_pet_finish((lp_chain*)lease.Pointer, grid, message, (nuint)serverMessage.Length, &equal));
+            Native.Check(NativeMethods.lp_pet_finish((lp_chain*)lease.Pointer, batch, (nuint)serverBatch.Length, &close));
         }
-        return equal;
+        return close;
     }
 
     /// <summary>Erases and frees the chain key.</summary>

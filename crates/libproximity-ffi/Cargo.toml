@@ -14,10 +14,13 @@ name = "proximity"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-libproximity = { path = "../libproximity", features = ["pairing"] }
+libproximity = { path = "../libproximity" }
 zeroize = "1.9.2"
 
 [features]
+default = ["pairing"]
+# Layer 3 and the release signature. The browser package is built without it.
+pairing = ["libproximity/pairing"]
 # Regenerates bindings/dotnet/LibProximity/NativeMethods.g.cs from this crate: cargo build -p libproximity-ffi --features csharp
 csharp = ["dep:csbindgen"]
 

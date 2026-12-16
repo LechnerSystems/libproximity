@@ -3,8 +3,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Layer 3 from the first key to the answer "same cell or not", with both devices and the server in
-//! one process.
+//! Layer 3 from the first key to the answer "close or not", with both devices and the server in one
+//! process.
 //!
 //! ```text
 //! cargo run --example pairing --features pairing -p libproximity
@@ -12,19 +12,20 @@
 //!
 //! In an application each block runs on the device or the server its comment names, and the messages
 //! travel as bytes (`as_bytes` and `from_bytes`) over an authenticated, encrypted connection. The
-//! library has no network code. WHITEPAPER.md, "Binding to accounts" and "Server state", lists what the
-//! server must check around these calls.
+//! library has no network code.
 
-use libproximity::pairing::ake::{self, InitMsg, Purpose};
-use libproximity::pairing::identity::{self, IdentityKey, SignedBundle};
+use libproximity::pairing::ake::{self, InitMsg, Purpose, RespMsg};
+use libproximity::pairing::identity::{self, IdentityKey, Peer, SignedBundle};
 use libproximity::pairing::kem::{self, SecretBundle};
-use libproximity::pairing::pet::{self, ChainKey, PetServerState, ResponderMsg};
+use libproximity::pairing::pet::{
+    self, ChainKey, PairRegistration, PetConfig, PetServerState, ResponderBatch, ServerKey,
+};
 use libproximity::pairing::{PairId, PairKey};
 use libproximity::{Error, LatLng};
 
 /// The long-term keys of one device or of the server.
 struct Party {
-    /// Public. The peer must learn it over a channel it trusts, or compare the fingerprint.
+    /// Public. The peer checks it by scanning the QR code of its fingerprint.
     id: IdentityKey,
     /// Public: the KEM key, signed by the identity key, with a validity period.
     signed: SignedBundle,
@@ -44,20 +45,32 @@ fn party(now: u64) -> Result<Party, Error> {
     })
 }
 
-/// The authenticated key exchange in three messages. `a` starts, `b` responds.
+/// The result of one key exchange for both sides.
+struct Exchange {
+    a_key: PairKey,
+    b_key: PairKey,
+    pair_id: PairId,
+    init: InitMsg,
+    resp: RespMsg,
+}
+
+/// The authenticated key exchange in three messages. `a` starts, `b` responds. `peer_of_a` is what `a` knows
+/// about `b`, `peer_of_b` what `b` knows about `a`.
 fn exchange(
     purpose: Purpose,
     a: &Party,
+    peer_of_a: &Peer,
     b: &Party,
+    peer_of_b: &Peer,
     now: u64,
-) -> Result<(PairKey, PairKey, PairId), Error> {
+) -> Result<Exchange, Error> {
     // A
     let (a_state, init) = ake::start(
         purpose,
         &a.kem_secret,
         &a.signed,
         &a.id,
-        &b.id,
+        peer_of_a,
         &b.signed,
         now,
     )?;
@@ -69,7 +82,7 @@ fn exchange(
         &b.kem_secret,
         &b.signed,
         &b.id,
-        &a.id,
+        peer_of_b,
         &a.signed,
         &init,
         now,
@@ -79,32 +92,93 @@ fn exchange(
     // B: gets the key only if A's confirmation is correct.
     let (b_key, b_pair_id) = ake::confirm(b_state, &confirm)?;
     assert_eq!(pair_id, b_pair_id);
-    Ok((a_key, b_key, pair_id))
+    Ok(Exchange {
+        a_key,
+        b_key,
+        pair_id,
+        init,
+        resp,
+    })
 }
 
 fn main() -> Result<(), Error> {
     let now = 1_700_000_000; // unix time in seconds
+    let day = (now / 86_400) as u32;
     let (alice, bob, server) = (party(now)?, party(now)?, party(now)?);
-    // Before they trust each other's identity key, Alice and Bob check it: in person by scanning a QR code
-    // with `fingerprint()`, at a distance by comparing the safety number. Both see the same 60 digits. The
-    // app keeps the checked key and stops the pairing if it ever changes.
-    let number = identity::safety_number(&alice.id, &bob.id);
-    assert_eq!(number, identity::safety_number(&bob.id, &alice.id));
-    println!("safety number of alice and bob has {} digits", number.len());
 
-    // Once per pair: Alice and Bob agree on the pair key.
-    let (alice_key, bob_key, pair_id) = exchange(Purpose::Peer, &alice, &bob, now)?;
-    // Once per device: Bob and the server agree on Bob's server key with the same exchange. The purpose
-    // keeps the two kinds of key apart.
-    let (bob_server_key, server_key_for_bob, _) = exchange(Purpose::Server, &bob, &server, now)?;
+    // In person, Alice and Bob each scan the QR code of the other's fingerprint. A scanned fingerprint that
+    // does not belong to the key would fail with `KeyChanged`.
+    let bob_for_alice = Peer::verified_by_qr(bob.id.clone(), &bob.id.fingerprint())?;
+    let alice_for_bob = Peer::verified_by_qr(alice.id.clone(), &alice.id.fingerprint())?;
 
-    // Each device starts one chain per direction and stores them. The pair key is used up. Both sides use
-    // the same side length of the hexagons, at least 1000 m. The chains end after 7 days, at most 30 are
-    // allowed, and then the two run a new key exchange. Bob sends at most one message per grid every 15
-    // minutes. Alice started the key exchange. In the runs below Bob responds, so both use the second chain.
-    let (side_m, ends, interval_s) = (1000, now + 7 * 86_400, 15 * 60);
-    let (_, mut alice_chain) = pet::chains(alice_key, pair_id, side_m, ends, interval_s, now)?;
-    let (_, mut bob_chain) = pet::chains(bob_key, pair_id, side_m, ends, interval_s, now)?;
+    // Once per device: each device and the server agree on its server key. The app ships the server's
+    // identity key. The purpose keeps the two kinds of key apart. Client and server ratchet the key daily.
+    let server_keys = |device: &Party| -> Result<(ServerKey, ServerKey), Error> {
+        let (device_peer, server_peer) = (
+            Peer::unverified(device.id.clone()),
+            Peer::unverified(server.id.clone()),
+        );
+        let x = exchange(
+            Purpose::Server,
+            device,
+            &server_peer,
+            &server,
+            &device_peer,
+            now,
+        )?;
+        Ok((ServerKey::new(x.a_key, day), ServerKey::new(x.b_key, day)))
+    };
+    let (alice_srv, mut server_alice) = server_keys(&alice)?;
+    let (bob_srv, mut server_bob) = server_keys(&bob)?;
+
+    // Once per pair: Alice and Bob agree on the pair key. Alice starts.
+    let pair = exchange(
+        Purpose::Peer,
+        &alice,
+        &bob_for_alice,
+        &bob,
+        &alice_for_bob,
+        now,
+    )?;
+
+    // Both register the pair. The server computes the pair and the roles from the exchange itself and binds
+    // them once both identities sent the same registration.
+    let from_alice = pet::registration(&alice_srv, &alice.id, &bob.id, &pair.init, &pair.resp);
+    let from_bob = pet::registration(&bob_srv, &alice.id, &bob.id, &pair.init, &pair.resp);
+    // Server
+    let first = PairRegistration::from_bytes(from_alice.as_bytes())?;
+    assert!(pet::server_register(&server_alice, &alice.id, &first, now, None, false)?.is_none());
+    let binding = pet::server_register(
+        &server_bob,
+        &bob.id,
+        &PairRegistration::from_bytes(from_bob.as_bytes())?,
+        now,
+        Some((&first, &alice.id)),
+        false,
+    )?
+    .ok_or(Error::Internal)?;
+    assert_eq!(binding.pair_id, pair.pair_id);
+    // Alice started the exchange, so Bob responds in direction 1 and Alice asks.
+    assert_eq!(binding.responder_of(1), Some(bob.id.fingerprint()));
+
+    // Each device starts one chain per direction and stores them. The pair key is used up. Both sides use the
+    // same settings, which all enter the chain keys. The chains end after 7 days, at most 30 are allowed, and
+    // then the two run a new key exchange. Bob uploads at most every 15 minutes, and his cell changes at most
+    // once per 15-minute slot; the minimum interval may not be shorter than the slot.
+    let mut config = PetConfig {
+        side_m: 4000,
+        radius_m: 1000,
+        margin_m: 500,
+        slot_s: 15 * 60,
+        canaries: 0,
+        not_after_unix_s: now + 7 * 86_400,
+        min_interval_s: 15 * 60,
+    };
+    // As many canaries as candidates, as recommended.
+    config.canaries = config.max_candidates()?;
+    let (_, mut alice_chain) = pet::chains(pair.a_key, pair.pair_id, &config, now)?;
+    let (_, mut bob_chain) = pet::chains(pair.b_key, pair.pair_id, &config, now)?;
+    assert!(alice_chain.peer_verified() && bob_chain.peer_verified());
     // A chain survives a restart through its export. Store it like a key, on the device only: in the iOS
     // keychain with kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, on Android encrypted with a key from
     // the Android Keystore and excluded from backups.
@@ -114,65 +188,84 @@ fn main() -> Result<(), Error> {
     // A new chain stands before its first counter. Counters start at 1.
     bob_chain.advance(1)?;
 
-    let bob_position = LatLng {
+    let vienna = LatLng {
         lat: 48.2082,
         lng: 16.3738,
     };
-    // The server keeps one state per pair and direction. `Default` is the state before the first message.
-    let mut server_state = PetServerState::default().to_bytes();
+    // The server keeps one state per pair and direction. Empty bytes are the state before the first batch.
+    let mut server_state = Vec::new();
 
     let mut clock = now;
-    for (name, alice_position) in [
+    for (name, bob_position, alice_position, expected) in [
         (
             "300 m away",
-            LatLng {
+            Some(vienna),
+            Some(LatLng {
                 lat: 48.2100,
                 lng: 16.3770,
-            },
+            }),
+            true,
         ),
         (
             "in Graz",
-            LatLng {
+            Some(vienna),
+            Some(LatLng {
                 lat: 47.0707,
                 lng: 15.4395,
-            },
+            }),
+            false,
         ),
+        ("bob without a position", None, Some(vienna), false),
     ] {
-        // Bob's device, on a fixed schedule and never because the position changed: mask the own position
-        // in each of the three grids and upload the three messages. The chain computes the cells. Each call
-        // moves the chain to the next counter.
-        clock += u64::from(interval_s);
-        for grid in 0..3 {
-            let upload =
-                pet::responder_msg(&mut bob_chain, &bob_server_key, grid, bob_position, clock)?;
-            let upload = upload.as_bytes().to_vec();
+        clock += u64::from(config.min_interval_s);
+        // Server: move both day keys to the server's clock. The key of yesterday stays 600 s after midnight.
+        server_alice.advance(clock, 600)?;
+        server_bob.advance(clock, 600)?;
 
-            // Server: store each message with the time it arrived.
-            let state = PetServerState::from_bytes(&server_state)?;
-            let state = pet::server_store(&state, &ResponderMsg::from_bytes(&upload)?, clock)?;
-            server_state = state.to_bytes();
-        }
+        // Bob's device, on a fixed schedule and never because the position changed: one batch with the own
+        // sticky cell, or without a position one that matches nothing.
+        let upload = pet::responder_batch(&mut bob_chain, &bob_srv, bob_position, clock)?;
+        let upload = upload.as_bytes().to_vec();
 
-        // Alice's device: ask the server for the counter and grid of each message Bob left, and answer
-        // each with the own masked cell. Two parties are close if they share a cell in at least one grid.
+        // Server: the batch came over Bob's account, which holds the responder role of direction 1. Check
+        // its tag with Bob's key, store it with the time it arrived.
+        let state = PetServerState::from_bytes(&server_state)?;
+        let state = pet::server_store(
+            &server_bob,
+            &state,
+            &ResponderBatch::from_bytes(&upload)?,
+            clock,
+        )?;
+        server_state = state.to_bytes();
+
+        // Alice's device: ask the server for the counter of Bob's batch and answer it with every cell within
+        // radius and margin of the own position.
         let mut close = false;
-        for (counter, grid) in PetServerState::from_bytes(&server_state)?.pending() {
+        for counter in PetServerState::from_bytes(&server_state)?.pending() {
             alice_chain.advance(counter)?;
-            let question = pet::initiator_msg(&mut alice_chain, grid, alice_position, clock)?;
+            let question =
+                pet::initiator_batch(&mut alice_chain, &alice_srv, alice_position, clock)?;
 
-            // Server: answer once, and only while Bob's message is younger than 600 seconds. Store the
-            // new state before the answer goes out, and only if the stored one still has the revision
-            // this call started from, for example with `UPDATE ... WHERE revision = ?`.
+            // Server: answer once, and only while Bob's batch is younger than 600 seconds. Store the new state
+            // before the answer goes out, and only if the stored one still has the revision this call started
+            // from, for example with `UPDATE ... WHERE revision = ?`.
             let state = PetServerState::from_bytes(&server_state)?;
-            let (answer, state) =
-                pet::server_eval(&server_key_for_bob, &state, &question, clock + 30, 600)?;
+            let (answer, state) = pet::server_eval(
+                &server_alice,
+                &server_bob,
+                &state,
+                &question,
+                clock + 30,
+                600,
+            )?;
             server_state = state.to_bytes();
 
-            // Alice's device: only Alice learns the result. Bob and the server learn nothing.
-            close |= pet::finish(&mut alice_chain, grid, &answer)?;
+            // Alice's device: only Alice learns the result, and only whether one of her cells is Bob's. A
+            // canary that failed would end the chain with `RunTampered`.
+            close |= pet::finish(&mut alice_chain, &answer)?;
         }
-        println!("alice is {name}: close to bob = {close}");
-        assert_eq!(close, name == "300 m away");
+        println!("alice and bob, {name}: close = {close}");
+        assert_eq!(close, expected);
     }
     Ok(())
 }

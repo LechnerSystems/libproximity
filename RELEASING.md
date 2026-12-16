@@ -38,6 +38,19 @@ If a publish step fails, choose "Re-run failed jobs" on that run. The release jo
 first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same
 commit stops when its Swift binary differs from the one in the tag. In that case release a newer commit.
 
+## Reproducible builds
+
+The job "Reproducible build" of every CI run builds the C library for Linux twice, in two different
+directories, and fails if the two files differ. The paths of the checkout and of the Cargo home are
+remapped, so they do not end up in the file. The check covers only that library built with cargo. The
+published packages come from other tools (cargo-zigbuild, wasm-pack, Xcode, Gradle) and are not compared.
+
+So the check shows that the code builds deterministically. It does not yet let a user rebuild a published
+package byte for byte.
+
+The release job also publishes SLSA build provenance for every file. `gh attestation verify <file> --repo
+LechnerSystems/libproximity` checks which workflow run on which commit built it.
+
 ## Release signature
 
 Every release carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`. To set it
@@ -52,7 +65,9 @@ cargo run --example release --features pairing -p libproximity -- keygen <folder
    means a new one, and users have to learn to trust it first.
 3. Copy `release-key.pub` to the repository root, commit it, and publish its SHA-256 hash in a second place
    that does not depend on this repository.
-4. Create the environment `release` in the repository settings and give it required reviewers. Under
+4. Create the environment `release` in the repository settings and give it required reviewers: at least one
+   person besides the one who starts releases, with "Prevent self-review" turned on, so that nobody signs a
+   release alone. Under
    "Deployment branches and tags", allow only the branch `main`, so that a workflow on another branch
    cannot ask for the key. Turn off "Allow administrators to bypass configured protection rules".
 5. Store the content of `release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, then delete

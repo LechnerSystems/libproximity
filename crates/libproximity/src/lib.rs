@@ -45,7 +45,7 @@ mod wire;
 
 pub use bands::{Band, Bands};
 pub use error::Error;
-pub use grid::{Cell, Grid, GridPoint, LatLng};
+pub use grid::{Cell, Grid, GridPoint, LatLng, StickyCell};
 pub use limits::{
     AccountId, Decision, LimitConfig, LimitPolicy, LimitState, SybilState, TargetId, check_move,
     check_query, check_sybil,

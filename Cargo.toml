@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/uniffi", "bindings/node", "bindings/wasm"]
+members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/uniffi", "bindings/node", "bindings/wasm", "examples/reference-server"]
 # The Node.js binding needs a Node.js import library on some hosts and the browser binding targets wasm32.
-# Build those two with -p or --workspace.
+# The reference server compiles SQLite. Build those three with -p or --workspace.
 default-members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/uniffi"]
 # A patched copy of a dependency, not a member: see vendor/napi-derive-backend/PATCHED.md.
 exclude = ["vendor"]

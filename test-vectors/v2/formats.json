@@ -1,0 +1,33 @@
+{
+  "description": "StickyCell (v1) and LimitState (v2) of layers 1 and 2",
+  "sticky_cell": {
+    "precision_m": 10000,
+    "position": {
+      "lat": "48.2082",
+      "lng": "16.3738"
+    },
+    "margin_m": 200,
+    "at_unix_s": 1250,
+    "interval_s": 600,
+    "reference": "33UXP04",
+    "slot": 2,
+    "bytes": "011100000000000000020733335558503034"
+  },
+  "limit_state": {
+    "config": {
+      "max_speed_m_s": 70,
+      "lockout_s": 600,
+      "max_cells_per_hour": 3,
+      "max_query_cells_per_target": 2,
+      "query_window_s": 86400,
+      "max_accounts_per_origin": 2,
+      "sybil_window_s": 3600
+    },
+    "move_at_unix_s": 1250,
+    "move_decision": "Allow",
+    "query_target": "09090909090909090909090909090909",
+    "query_at_unix_s": 1300,
+    "query_decision": "Allow",
+    "bytes": "020b00000000000000000100000000000004e201073333555850303400000000000004e20001073333555850303400000000000004e200010909090909090909090909090909090907333355585030340000000000000514"
+  }
+}

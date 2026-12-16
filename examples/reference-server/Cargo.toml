@@ -1,0 +1,14 @@
+[package]
+name = "libproximity-reference-server"
+description = "Reference server for layer 3 of libproximity: request handlers over SQLite, without a network listener"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+libproximity = { path = "../../crates/libproximity", features = ["pairing"] }
+# SQLite compiled from the bundled sources, so every build and CI job tests the same SQLite.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }

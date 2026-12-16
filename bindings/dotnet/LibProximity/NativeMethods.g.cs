@@ -35,10 +35,12 @@ namespace LibProximity
         internal static extern int lp_grid_snap(uint precision_m, double lat, double lng, lp_buffer* cell_ref_out);
 
         /// <summary>
-        ///  Snaps a position, but changes the cell only in a new time slot and beyond the margin.
+        ///  Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
+        ///  `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
+        ///  `lp_limits_check_move`. `cell_ref_out` is its cell, for example for `lp_bands_between`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_grid_snap_sticky", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_grid_snap_sticky(uint precision_m, byte* prev_cell_ref, double lat, double lng, uint margin_m, ulong prev_slot, ulong at_unix_s, uint interval_s, lp_buffer* cell_ref_out, ulong* slot_out);
+        internal static extern int lp_grid_snap_sticky(uint precision_m, byte* prev, nuint prev_len, double lat, double lng, uint margin_m, ulong at_unix_s, uint interval_s, lp_buffer* sticky_out, lp_buffer* cell_ref_out);
 
         /// <summary>
         ///  Index of the band between two cells. An index equal to `n` means: beyond the largest limit.
@@ -47,16 +49,19 @@ namespace LibProximity
         internal static extern int lp_bands_between(uint* limits_m, nuint n, byte* cell_ref_a, byte* cell_ref_b, byte* band_out);
 
         /// <summary>
-        ///  Checks a new own position. Store `state_out` in place of `state`.
+        ///  Checks a new own position, the `sticky_out` of `lp_grid_snap_sticky`. A bare cell reference is refused.
+        ///  Store `state_out` in place of `state`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_limits_check_move", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_limits_check_move(lp_limit_config* config, byte* state, nuint state_len, byte* to_cell_ref, long at_unix_s, byte* decision_out, lp_buffer* state_out);
+        internal static extern int lp_limits_check_move(lp_limit_config* config, byte* state, nuint state_len, byte* to, nuint to_len, long at_unix_s, byte* decision_out, lp_buffer* state_out);
 
         /// <summary>
-        ///  Checks a query for a target from the own cell. Store `state_out` in place of `state`.
+        ///  Checks a query for a target from the cell that `lp_limits_check_move` accepted last. Without one the
+        ///  decision is deny. Within `cold_start_s` of the first accepted position it is at most degrade. Store
+        ///  `state_out` in place of `state`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_limits_check_query", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_limits_check_query(lp_limit_config* config, byte* state, nuint state_len, byte* target, byte* from_cell_ref, long at_unix_s, byte* decision_out, lp_buffer* state_out);
+        internal static extern int lp_limits_check_query(lp_limit_config* config, byte* state, nuint state_len, byte* target, long at_unix_s, byte* decision_out, lp_buffer* state_out);
 
         /// <summary>
         ///  Counts the accounts of one device or network that query the same target. `signal_out` is true when
@@ -66,9 +71,15 @@ namespace LibProximity
         internal static extern int lp_limits_check_sybil(lp_limit_config* config, byte* state, nuint state_len, byte* account, long at_unix_s, bool* signal_out, lp_buffer* state_out);
 
         /// <summary>
+        ///  Erases and frees a buffer of the library.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_buffer_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void lp_buffer_free(lp_buffer buf);
+
+        /// <summary>
         ///  Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
-        ///  value gives `InvalidConfig` (2). A pair key or server key from another channel is loaded as 32 bytes
-        ///  with `LP_SECRET_KEY`.
+        ///  value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
+        ///  `LP_SECRET_KEY`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_secret_import", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_secret_import(byte kind, byte* secret, nuint secret_len, lp_secret** secret_out);
@@ -95,33 +106,50 @@ namespace LibProximity
         internal static extern int lp_identity_verify_bundle(byte* id_public, nuint id_len, byte* signed_bundle, nuint signed_len, ulong now_unix_s);
 
         /// <summary>
-        ///  SHA-384 of the identity key, 48 bytes. Two people compare it over a channel the server does not control.
+        ///  SHA-384 of the identity key, 48 bytes. The content of the QR code that the peer scans.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_identity_fingerprint", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_identity_fingerprint(byte* id_public, nuint id_len, byte* fingerprint_out);
 
         /// <summary>
-        ///  Safety number of two identity keys: 60 digits, the same whichever key is `own_id`. Two people compare it
-        ///  at a distance to detect a swapped key.
+        ///  Safety number of two identity keys: 60 digits, the same whichever key is `own_id`. For display only: it
+        ///  never makes a peer verified.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_identity_safety_number", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_identity_safety_number(byte* own_id, nuint own_len, byte* peer_id, nuint peer_len, lp_buffer* number_out);
+
+        /// <summary>
+        ///  The 30-digit block of the own identity key, for display on the own screen. The peer types it in as the
+        ///  proof of `LP_PEER_DIGITS`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_identity_own_digits", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_identity_own_digits(byte* own_id, nuint own_len, lp_buffer* digits_out);
+
+        /// <summary>
+        ///  Checks a peer's identity key against the fingerprint pinned at an earlier exchange and writes the
+        ///  fingerprint to store. Without a pin (`has_pinned` false, `pinned` may then be null) the key is pinned
+        ///  now. Gives `KeyChanged` (14) if the key differs from the pin.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_identity_check_pin", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_identity_check_pin([MarshalAs(UnmanagedType.U1)] bool has_pinned, byte* pinned, byte* peer_id, nuint peer_len, byte* fingerprint_out);
 
         [DllImport(__DllName, EntryPoint = "lp_kem_keypair", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_kem_keypair(lp_buffer* public_out, lp_secret** secret_out);
 
         /// <summary>
         ///  A, step 2. `purpose` is one of the `LP_PURPOSE_` values, any other value gives `InvalidConfig` (2). Both
-        ///  sides must name the same purpose, or the exchange fails with `ConfirmationFailed` (7).
+        ///  sides must name the same purpose, or the exchange fails with `ConfirmationFailed` (7). `peer_kind` is one
+        ///  of the `LP_PEER_` values with its proof; the agreed key and the chains from it are verified if the peer
+        ///  is.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_start", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_start(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
+        internal static extern int lp_ake_start(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte peer_kind, byte* peer_id, nuint peer_id_len, byte* peer_proof, nuint peer_proof_len, byte* peer_signed, nuint peer_signed_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* init_msg_out);
 
         /// <summary>
-        ///  B, step 3. `purpose` as in `lp_ake_start`.
+        ///  B, step 3. `purpose` and the peer as in `lp_ake_start`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_ake_respond", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_ake_respond(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte* peer_id, nuint peer_id_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
+        internal static extern int lp_ake_respond(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte peer_kind, byte* peer_id, nuint peer_id_len, byte* peer_proof, nuint peer_proof_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
 
         /// <summary>
         ///  A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, `pair_id_out` the
@@ -144,24 +172,63 @@ namespace LibProximity
         internal static extern void lp_ake_state_free(lp_ake_state* state);
 
         /// <summary>
+        ///  Starts the daily server key from the key of an exchange of purpose `LP_PURPOSE_SERVER` and takes that
+        ///  key out of `k_c`: the handle is used up and must still be freed. `day0` is the UTC day of the exchange,
+        ///  `floor(unix_s / 86400)`, the same on client and server. `server_key_out` is a secret of the kind
+        ///  `LP_SECRET_SERVER_KEY`.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_key_new", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_key_new(lp_secret* k_c, uint day0, lp_secret** server_key_out);
+
+        /// <summary>
+        ///  Moves the server key to the UTC day of `now_unix_s` and erases the keys of the days before. `grace_s` is
+        ///  the time after midnight UTC for which the key of the previous day stays, at most 3600: a client passes 0,
+        ///  the server its setting. Gives `InvalidConfig` (2) for a larger `grace_s` and `Expired` (11) more than 400
+        ///  days ahead. On an error the key stays as it was.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_key_advance", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_key_advance(lp_secret* server_key, ulong now_unix_s, uint grace_s);
+
+        /// <summary>
+        ///  UTC day of the current server key.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_key_day", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_key_day(lp_secret* server_key, uint* day_out);
+
+        /// <summary>
+        ///  `K`, the largest number of candidate cells for `side_m`, `radius_m` and `margin_m`. A batch has
+        ///  `K + canaries` entries; `canaries = K` is recommended. Gives `InvalidConfig` (2) for settings out of range.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_max_candidates", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_max_candidates(lp_pet_config* config, byte* k_out);
+
+        /// <summary>
         ///  Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
-        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange. Both sides use the same `side_m`, at
-        ///  least 1000. The chains give no message after `not_after_unix_s`, which lies after `now_unix_s` and at
-        ///  most 30 days later. B sends at most one message per grid every `min_interval_s` seconds, not 0. On an
-        ///  error, for example `InvalidConfig` (2), `k_ab` keeps the key.
+        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange. The chains are verified if the key
+        ///  exchange ran with a verified peer. On an error, for example `InvalidConfig` (2), `k_ab` keeps the key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, uint side_m, ulong not_after_unix_s, uint min_interval_s, ulong now_unix_s, lp_chain** dir0_out, lp_chain** dir1_out);
+        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_pet_config* config, ulong now_unix_s, lp_chain** dir0_out, lp_chain** dir1_out);
 
         /// <summary>
         ///  Advances the chain to a larger counter and erases the old chain keys. A step to the current counter does
-        ///  nothing as long as that counter has not given its message. On an error the chain stays as it was.
+        ///  nothing as long as that counter has not given its batch. `RunTampered` (16) on a tampered chain. On an
+        ///  error the chain stays as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chain_advance", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chain_advance(lp_chain* chain, ulong to_ctr);
 
         /// <summary>
-        ///  Exports the chain so a device can keep it across restarts. Store the bytes like a key.
+        ///  What the chain reports about itself: the counter, the direction (0 or 1), the end of the chain, the number
+        ///  of entries `K + C` of a batch, whether the key exchange ran with a verified peer, and whether a canary
+        ///  failed.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_chain_status", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_chain_status(lp_chain* chain, ulong* counter_out, byte* direction_out, ulong* not_after_unix_s_out, byte* entries_out, bool* peer_verified_out, bool* tampered_out);
+
+        /// <summary>
+        ///  Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes like a
+        ///  key, on the device only.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chain_export", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chain_export(lp_chain* chain, lp_buffer* chain_out);
@@ -173,65 +240,120 @@ namespace LibProximity
         internal static extern void lp_pet_chain_free(lp_chain* chain);
 
         /// <summary>
-        ///  B. `k_srv` is the server key, a secret of the kind `LP_SECRET_KEY`. `lat` and `lng` are the own
-        ///  position, the chain computes its cell. `now_unix_s` is the clock of this device. The call moves the chain
-        ///  to the next counter and erases the chain key of this run, so the message cannot be created again: keep
-        ///  it until it is sent. Gives `Expired` (11) after the end of the chain and `TooSoon` (13) within the
-        ///  minimum interval of the grid. On an error the chain stays as it was.
+        ///  B. `server_key` is B's server key of today. With `has_position` the batch holds the own sticky cell of
+        ///  `lat` and `lng`, without it a value that matches nothing. Upload on a fixed schedule, never because the
+        ///  position changed. The call moves the chain to the next counter and erases the chain key of this run, so
+        ///  the batch cannot be created again: keep it until it is sent. `RunTampered` (16) on a tampered chain,
+        ///  `Expired` (11) after the end of the chain or with a key of another day, `TooSoon` (13) within the minimum
+        ///  interval. On an error the chain stays as it was.
         /// </summary>
-        [DllImport(__DllName, EntryPoint = "lp_pet_responder_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_responder_msg(lp_chain* chain, lp_secret* k_srv, byte grid, double lat, double lng, ulong now_unix_s, lp_buffer* msg_out);
+        [DllImport(__DllName, EntryPoint = "lp_pet_responder_batch", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_responder_batch(lp_chain* chain, lp_secret* server_key, [MarshalAs(UnmanagedType.U1)] bool has_position, double lat, double lng, ulong now_unix_s, lp_buffer* batch_out);
 
         /// <summary>
-        ///  A. `lat` and `lng` are the own position, `now_unix_s` the clock of this device. A counter gives one
-        ///  message: a second call at the same counter gives `StaleCounter` (8). The chain stays at this counter until
-        ///  `lp_pet_finish` has read the answer. Gives `Expired` (11) after the end of the chain.
+        ///  A. Advance the chain to B's counter first. `server_key` is A's server key of today. Without
+        ///  `has_position` the batch holds padding only and has the same size. A counter gives one batch: a second
+        ///  call gives `StaleCounter` (8). The chain stays at this counter until `lp_pet_finish` has read the answer.
+        ///  `RunTampered` (16) and `Expired` (11) as in `lp_pet_responder_batch`.
         /// </summary>
-        [DllImport(__DllName, EntryPoint = "lp_pet_initiator_msg", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_initiator_msg(lp_chain* chain, byte grid, double lat, double lng, ulong now_unix_s, lp_buffer* msg_out);
+        [DllImport(__DllName, EntryPoint = "lp_pet_initiator_batch", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_initiator_batch(lp_chain* chain, lp_secret* server_key, [MarshalAs(UnmanagedType.U1)] bool has_position, double lat, double lng, ulong now_unix_s, lp_buffer* batch_out);
 
         /// <summary>
-        ///  Server: keeps a message from B. `state` is empty before the first message. Rejects old counters.
-        ///  `at_unix_s` is the server's clock.
+        ///  Server: keeps a batch from B. `b_key` is the server key of the account that holds B's role, advanced to
+        ///  `at_unix_s`, the server's clock. `state` is empty before the first batch. `AuthFailed` (15) for a wrong
+        ///  tag, `Expired` (11) for a key day out of grace, `StaleCounter` (8) for a counter that is not larger.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_store", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_store(byte* state, nuint state_len, byte* b_msg, nuint b_len, ulong at_unix_s, lp_buffer* state_out);
+        internal static extern int lp_pet_server_store(lp_secret* b_key, byte* state, nuint state_len, byte* b_batch, nuint b_len, ulong at_unix_s, lp_buffer* state_out);
 
         /// <summary>
-        ///  Server: answers a message from A and uses up the message from B. Gives `Expired` if the message from B
-        ///  arrived more than `max_age_s` seconds before `at_unix_s`, the server's clock. Save `state_out` before
-        ///  the answer goes out, and only if the stored state still has the revision of `state`
-        ///  (`lp_pet_server_revision`). `k_srv` is the server key of B, a secret of the kind `LP_SECRET_KEY`.
+        ///  Server: answers a batch from A and uses up the batch from B. `a_key` and `b_key` are the server keys of
+        ///  the two accounts, advanced to `at_unix_s`. A batch from B that arrived more than `max_age_s` seconds
+        ///  before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
+        ///  still has the revision of `state` (`lp_pet_server_revision`).
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_eval", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_eval(lp_secret* k_srv, byte* state, nuint state_len, byte* a_msg, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* msg_out, lp_buffer* state_out);
+        internal static extern int lp_pet_server_eval(lp_secret* a_key, lp_secret* b_key, byte* state, nuint state_len, byte* a_batch, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* batch_out, lp_buffer* state_out);
 
         /// <summary>
-        ///  Server: number of changes of a state so far, 0 for an empty one. Each store and each answer returns a
-        ///  state with the next revision. Store a state only if the stored one still has the revision the call
-        ///  started from.
+        ///  Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored one
+        ///  still has the revision the call started from.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_revision", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_server_revision(byte* state, nuint state_len, ulong* revision_out);
 
         /// <summary>
-        ///  A: reads the result. A result moves the chain to the next counter and erases the chain key of this run.
-        ///  On an error the chain stays as it was.
+        ///  Server: the counters of the batches from B that A can still answer, 8 bytes each, big-endian. The server
+        ///  tells A these.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_pending", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_pending(byte* state, nuint state_len, lp_buffer* counters_out);
+
+        /// <summary>
+        ///  A: `close_out` is true if one of A's candidate cells equals B's cell. A result moves the chain to the next
+        ///  counter. A failed canary gives `RunTampered` (16), erases the chain key and marks the chain, so every later
+        ///  call fails the same way: store its export then too. `Malformed` (3) and `StaleCounter` (8) leave the chain
+        ///  as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_finish", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_finish(lp_chain* chain, byte grid, byte* server_msg, nuint len, bool* equal_out);
+        internal static extern int lp_pet_finish(lp_chain* chain, byte* server_batch, nuint len, bool* close_out);
+
+        /// <summary>
+        ///  Client: the registration after a key exchange of purpose `LP_PURPOSE_PEER`. `initiator_id` sent
+        ///  `init_msg`, `responder_id` sent `resp_msg`. `server_key` is this client's server key of today.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_registration", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_registration(lp_secret* server_key, byte* initiator_id, nuint initiator_len, byte* responder_id, nuint responder_len, byte* init_msg, nuint init_len, byte* resp_msg, nuint resp_len, lp_buffer* registration_out);
+
+        /// <summary>
+        ///  Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
+        ///  and responder.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_claim", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_claim(lp_secret* server_key, byte* initiator_id, nuint initiator_len, byte* responder_id, nuint responder_len, byte* pair_id, lp_buffer* claim_out);
+
+        /// <summary>
+        ///  Server: the `pair_id` a registration names, computed from its transcript. The server looks up an earlier
+        ///  registration with it.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_registration_pair_id", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_registration_pair_id(byte* registration, nuint len, byte* pair_id_out);
+
+        /// <summary>
+        ///  Server: the `pair_id` a claim names.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_claim_pair_id", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_claim_pair_id(byte* claim, nuint len, byte* pair_id_out);
+
+        /// <summary>
+        ///  Server: handles a registration that arrived over the authenticated channel of the account with the
+        ///  identity key `sender_id` and the server key `server_key`, advanced to `at_unix_s`.
+        ///
+        ///  Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and its
+        ///  sender under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of that `pair_id`
+        ///  and its sender, `bound_out` is true once the two senders differ and sent the same content; the other
+        ///  outputs then hold the `pair_id` and the fingerprints of initiator and responder, otherwise zeros. In
+        ///  direction 0 the initiator responds, in direction 1 the responder. `already_bound` tells whether this
+        ///  `pair_id` is bound.
+        ///
+        ///  `Expired` (11) for a key day out of grace, `AuthFailed` (15) for a wrong tag, a sender the registration
+        ///  does not name, one identity in both roles or a bound `pair_id`, `Malformed` (3) for other content.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_register", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_register(lp_secret* server_key, byte* sender_id, nuint sender_len, byte* registration, nuint registration_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_registration, nuint earlier_len, byte* earlier_sender_id, nuint earlier_sender_len, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
+
+        /// <summary>
+        ///  Server: `lp_pet_server_register` for a claim of a pair key from an existing channel.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_claim", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_claim(lp_secret* server_key, byte* sender_id, nuint sender_len, byte* claim, nuint claim_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_claim, nuint earlier_len, byte* earlier_sender_id, nuint earlier_sender_len, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
 
         /// <summary>
         ///  Verifies the signature file of a release over its checksum file.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_release_verify", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_release_verify(byte* checksums, nuint checksums_len, byte* signature, nuint signature_len, byte* release_key, nuint key_len);
-
-        /// <summary>
-        ///  Erases and frees a buffer of the library.
-        /// </summary>
-        [DllImport(__DllName, EntryPoint = "lp_buffer_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern void lp_buffer_free(lp_buffer buf);
 
 
     }
@@ -244,6 +366,26 @@ namespace LibProximity
     {
         public byte* ptr;
         public nuint len;
+    }
+
+    /// <summary>
+    ///  Thresholds of the limits. There are no default values: a field with the value 0 counts as missing,
+    ///  except the optional `cold_start_s`.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe partial struct lp_limit_config
+    {
+        public uint max_speed_m_s;
+        public uint lockout_s;
+        public uint max_cells_per_hour;
+        public uint max_query_cells_per_target;
+        public uint query_window_s;
+        public uint max_accounts_per_origin;
+        public uint sybil_window_s;
+        /// <summary>
+        ///  Optional: 0 turns the cold start off.
+        /// </summary>
+        public uint cold_start_s;
     }
 
     /// <summary>
@@ -263,7 +405,7 @@ namespace LibProximity
     }
 
     /// <summary>
-    ///  A secret key of one of the three kinds below. Opaque, erased when freed.
+    ///  A secret key of one of the four kinds below. Opaque, erased when freed.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct lp_secret
@@ -271,18 +413,19 @@ namespace LibProximity
     }
 
     /// <summary>
-    ///  Thresholds of the limits. There are no default values: a field with the value 0 counts as missing.
+    ///  Settings of the chains of a pair. There are no default values. Every field enters the chain keys and must be
+    ///  the same on both sides. `min_interval_s` is at least `slot_s`.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
-    internal unsafe partial struct lp_limit_config
+    internal unsafe partial struct lp_pet_config
     {
-        public uint max_speed_m_s;
-        public uint lockout_s;
-        public uint max_cells_per_hour;
-        public uint max_query_cells_per_target;
-        public uint query_window_s;
-        public uint max_accounts_per_origin;
-        public uint sybil_window_s;
+        public uint side_m;
+        public uint radius_m;
+        public uint margin_m;
+        public uint slot_s;
+        public byte canaries;
+        public ulong not_after_unix_s;
+        public uint min_interval_s;
     }
 
 
