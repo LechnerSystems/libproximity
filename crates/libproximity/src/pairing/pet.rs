@@ -94,8 +94,8 @@ pub struct PetConfig {
     /// Slot length of the sticky rule, at least 1 s and at most `min_interval_s`. B's cell changes at most
     /// once per slot.
     pub slot_s: u32,
-    /// Number `C` of canary entries, 0 to [`MAX_CANARIES`]. `C = K` is recommended; [`ChainKey::entries`]
-    /// shows `K + C`.
+    /// Number `C` of canary entries, 1 to [`MAX_CANARIES`]. Without canaries A would never detect a server
+    /// that changes the answers. `C = K` is recommended; [`ChainKey::entries`] shows `K + C`.
     pub canaries: u8,
     /// After this time the chains give no batch. It lies after the start and at most
     /// [`MAX_CHAIN_LIFETIME_S`] later.
@@ -103,6 +103,10 @@ pub struct PetConfig {
     /// Shortest time between two batches of B, at least `slot_s`, so every batch starts a new slot of the
     /// sticky rule. [`client::Client`] uses it as its schedule.
     pub min_interval_s: u32,
+    /// Starts chains from a pair key whose peer was not verified ([`PairKey::peer_verified`]). Without the
+    /// check, a server that delivers the identity keys can swap them and read every position. A local
+    /// setting: it does not enter the chain keys.
+    pub allow_unverified: bool,
 }
 
 impl PetConfig {
@@ -125,6 +129,7 @@ fn settings_k(
     let k = entries_for(side_m, radius_m, margin_m)?;
     if slot_s == 0
         || min_interval_s < slot_s
+        || canaries == 0
         || canaries > MAX_CANARIES
         || usize::from(k) + usize::from(canaries) > MAX_ENTRIES
     {
@@ -186,16 +191,16 @@ impl core::fmt::Debug for ChainKey {
 /// The chains take over whether the key exchange ran with a verified peer ([`PairKey::peer_verified`]).
 /// `now_unix_s` is the clock of this device.
 ///
-/// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]) or if `k_ab` is not a key of
-/// purpose `Peer`: the server knows a `Server` key, and chains from it would show it every position. The pair
-/// key is dropped then too.
+/// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
+/// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), or if
+/// its peer was not verified and `allow_unverified` is not set. The pair key is dropped then too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
     config: &PetConfig,
     now_unix_s: u64,
 ) -> Result<(ChainKey, ChainKey), Error> {
-    if k_ab.purpose() != Purpose::Peer {
+    if k_ab.purpose() != Purpose::Peer || !(k_ab.peer_verified() || config.allow_unverified) {
         return Err(Error::InvalidConfig);
     }
     let k = settings_k(
@@ -540,7 +545,8 @@ struct Batch {
     bytes: Vec<u8>,
     header: Header,
     day: u32,
-    salt: [u8; 16],
+    /// Only B's batches carry a salt.
+    salt: Option<[u8; 16]>,
     values: Vec<u64>,
 }
 
@@ -583,7 +589,7 @@ impl Batch {
         };
         let day = if layout.day { r.u32()? } else { 0 };
         let n = usize::from(r.u8()?);
-        let salt = if layout.salt { r.array()? } else { [0; 16] };
+        let salt = if layout.salt { Some(r.array()?) } else { None };
         let mut values = Vec::with_capacity(n);
         for _ in 0..n {
             values.push(
@@ -609,12 +615,13 @@ impl Batch {
         })
     }
 
-    /// Encodes a batch. `tag_key` is the sender's day key for the layouts with a tag.
+    /// Encodes a batch. `salt` is given for the layout with a salt only, `tag_key` is the sender's day key for
+    /// the layouts with a tag.
     fn build(
         layout: &Layout,
         header: Header,
         day: u32,
-        salt: [u8; 16],
+        salt: Option<[u8; 16]>,
         values: Vec<u64>,
         tag_key: Option<&[u8; 32]>,
     ) -> Batch {
@@ -627,7 +634,7 @@ impl Batch {
         }
         // A chain has at most MAX_ENTRIES entries.
         bytes.push(values.len() as u8);
-        if layout.salt {
+        if let Some(salt) = salt {
             bytes.extend(salt);
         }
         for v in &values {
@@ -824,7 +831,7 @@ fn respond(
             add(mul(blinding(&k_r, &run, i, &salt), add(v, k1)), k2)
         })
         .collect();
-    let batch = Batch::build(&RESPONDER, run, day, salt, values, Some(day_key));
+    let batch = Batch::build(&RESPONDER, run, day, Some(salt), values, Some(day_key));
     chain.step();
     Ok(ResponderBatch(batch))
 }
@@ -833,8 +840,11 @@ fn respond(
 /// counter. Advance the chain to B's counter first. `key` is A's server key of today, `p` the own position or
 /// `None` without one: the batch then holds padding only and has the same size. The padding is fresh and
 /// random per entry, so a peer cannot send a value that matches it. A position outside the range of
-/// layer 3 counts as `None`. `now_unix_s` is the clock of
-/// this device.
+/// layer 3 counts as `None`. `now_unix_s` is the clock of this device.
+///
+/// A position with more candidate cells than `K`, which the tests have never found, also gives a batch of
+/// padding only, so the slot looks like every other one to the server. [`client::Client::tick`] reports it
+/// in [`client::Outgoing::candidates_dropped`].
 ///
 /// A counter gives one batch: a second call at the same counter fails with `StaleCounter`. The chain stays at
 /// this counter until [`finish`] has read the answer. Fails with `RunTampered` on a tampered chain and with
@@ -846,14 +856,41 @@ pub fn initiator_batch(
     p: Option<LatLng>,
     now_unix_s: u64,
 ) -> Result<InitiatorBatch, Error> {
+    initiator_batch_with_overflow(chain, key, p, now_unix_s).map(|(batch, _)| batch)
+}
+
+/// [`initiator_batch`], and whether the position had more candidates than `K` and the batch holds padding
+/// only.
+pub(crate) fn initiator_batch_with_overflow(
+    chain: &mut ChainKey,
+    key: &ServerKey,
+    p: Option<LatLng>,
+    now_unix_s: u64,
+) -> Result<(InitiatorBatch, bool), Error> {
     chain.check(now_unix_s)?;
     let day_key = key.own_key(now_unix_s)?;
     let rho = f64::from(chain.radius_m) + f64::from(chain.margin_m);
-    let set = Zeroizing::new(match within_range(p) {
+    let set = match within_range(p) {
         Some(p) => candidates(chain.side_m, p, rho)?,
         None => Vec::new(),
-    });
-    ask(chain, day_key, key.day(), &set, &*fill(PAD_BASE)?)
+    };
+    let (set, overflow) = at_most_k(set, chain.k);
+    let set = Zeroizing::new(set);
+    Ok((
+        ask(chain, day_key, key.day(), &set, &*fill(PAD_BASE)?)?,
+        overflow,
+    ))
+}
+
+/// The candidates, or none if there are more than `k`. An error there would leave the slot without a batch,
+/// and the server would see that the position lies where the candidate set is unusually large.
+fn at_most_k(mut set: Vec<u32>, k: u8) -> (Vec<u32>, bool) {
+    if set.len() > usize::from(k) {
+        set.zeroize();
+        set.clear();
+        return (set, true);
+    }
+    (set, false)
 }
 
 /// A's batch for the candidate cells `set`, padded with `pads`, without the checks of time and position.
@@ -888,14 +925,7 @@ fn ask(
             add(a, chain.masks(i).0)
         })
         .collect();
-    let batch = Batch::build(
-        &INITIATOR,
-        chain.header(),
-        day,
-        [0; 16],
-        values,
-        Some(day_key),
-    );
+    let batch = Batch::build(&INITIATOR, chain.header(), day, None, values, Some(day_key));
     Ok(InitiatorBatch(batch))
 }
 
@@ -1052,7 +1082,8 @@ pub fn server_store(
         counter: b.header.counter,
         day: b.day,
         received_unix_s: at_unix_s,
-        salt: b.salt,
+        // A ResponderBatch always has a salt: its layout reads one.
+        salt: b.salt.ok_or(Error::Malformed)?,
         m_b: b.values.clone(),
     });
     let excess = s.pending.len().saturating_sub(MAX_PENDING);
@@ -1111,7 +1142,7 @@ pub fn server_eval(
     let mut s = s.clone();
     s.revision = s.revision.wrapping_add(1);
     s.pending.remove(at);
-    let answer = Batch::build(&SERVER, a.header, 0, [0; 16], values, None);
+    let answer = Batch::build(&SERVER, a.header, 0, None, values, None);
     Ok((ServerBatch(answer), s))
 }
 

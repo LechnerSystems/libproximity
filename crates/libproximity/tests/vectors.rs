@@ -9,7 +9,7 @@
 #![cfg(feature = "pairing")]
 
 use libproximity::pairing::PairKey;
-use libproximity::pairing::ake::{InitMsg, Purpose, RespMsg};
+use libproximity::pairing::ake::{InitMsg, RespMsg};
 use libproximity::pairing::identity::{self, IdentitySecret};
 use libproximity::pairing::kem::PublicBundle;
 use libproximity::pairing::pet::client::Client;
@@ -243,6 +243,7 @@ impl Json {
             canaries: self["canaries"].u64().try_into().unwrap(),
             not_after_unix_s: self["not_after_unix_s"].u64(),
             min_interval_s: self["min_interval_s"].u32(),
+            allow_unverified: true,
         }
     }
 }
@@ -261,12 +262,16 @@ fn load(name: &str) -> Json {
 }
 
 fn server_key(k_c: &Json, day: &Json) -> ServerKey {
-    ServerKey::new(PairKey::from_bytes(k_c.array(), Purpose::Server), day.u32()).unwrap()
+    ServerKey::new(
+        PairKey::from_bytes(&[&[2, 0x19, 2, 0][..], &k_c.array::<32>()[..]].concat()).unwrap(),
+        day.u32(),
+    )
+    .unwrap()
 }
 
 /// Both chains of a vector file, before the first run.
 fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
-    let k_ab = PairKey::from_bytes(v["k_ab"].array(), Purpose::Peer);
+    let k_ab = PairKey::from_channel(v["k_ab"].array());
     pet::chains(
         k_ab,
         v["pair_id"].array(),

@@ -29,9 +29,11 @@ static int make_side(side *s) {
 
 /* A server key from fixed bytes. A real one comes from a key exchange of purpose LP_PURPOSE_SERVER. */
 static lp_secret *server_key(uint8_t fill) {
-    uint8_t bytes[32];
+    /* The export of k_C: version 2, type 0x19, purpose LP_PURPOSE_SERVER, unverified, the key. */
+    uint8_t bytes[36];
     lp_secret *k_c = NULL, *key = NULL;
     memset(bytes, fill, sizeof bytes);
+    bytes[0] = 2; bytes[1] = 0x19; bytes[2] = LP_PURPOSE_SERVER; bytes[3] = 0;
     if (lp_secret_import(LP_SECRET_SERVER_EXCHANGE_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
     if (lp_pet_server_key_new(k_c, (uint32_t)(NOW / 86400), &key) != 0) key = NULL;
     lp_secret_free(k_c);
@@ -125,7 +127,7 @@ int main(void) {
     if (memcmp(bound_pair, pair_id, 16) != 0 || memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 36;
 
     /* Alice started the exchange, so Bob responds in direction 1 and Alice asks. */
-    lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 60};
+    lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 60, 0};
     if (lp_pet_max_candidates(&pet, &pet.canaries) != 0 || pet.canaries == 0) return 40;
     lp_chain *alice_dir0 = NULL, *alice_chain = NULL, *bob_dir0 = NULL, *bob_chain = NULL;
     if (lp_pet_chains(alice_key, pair_id, &pet, NOW, &alice_dir0, &alice_chain) != 0) return 41;

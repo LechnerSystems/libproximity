@@ -173,6 +173,8 @@ fn main() -> Result<(), Error> {
         canaries: 0,
         not_after_unix_s: now + 7 * 86_400,
         min_interval_s: 15 * 60,
+        // Alice and Bob verified each other by QR code. An unverified pair would need this set to true.
+        allow_unverified: false,
     };
     // As many canaries as candidates, as recommended.
     config.canaries = config.max_candidates()?;

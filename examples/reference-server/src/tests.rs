@@ -32,6 +32,7 @@ const PET: PetConfig = PetConfig {
     canaries: 2,
     not_after_unix_s: AT + 86_400,
     min_interval_s: SCHEDULE,
+    allow_unverified: true,
 };
 const CLAIMED: PairId = [3; 16];
 const VIENNA: LatLng = LatLng {
@@ -97,7 +98,11 @@ impl Drop for Db {
 
 /// The server key device `seed` shares with the server. Both sides start the ratchet on the same day.
 fn key(seed: u8) -> ServerKey {
-    ServerKey::new(PairKey::from_bytes([seed; 32], Purpose::Server), DAY).unwrap()
+    ServerKey::new(
+        PairKey::from_bytes(&[&[2, 0x19, 2, 0][..], &[seed; 32][..]].concat()).unwrap(),
+        DAY,
+    )
+    .unwrap()
 }
 
 /// The key seed of each account.
@@ -163,7 +168,7 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
                 .as_bytes()
                 .to_vec()
         });
-        let k = || PairKey::from_bytes([0x11; 32], Purpose::Peer);
+        let k = || PairKey::from_channel([0x11; 32]);
         (CLAIMED, k(), k(), messages)
     };
     let handle = |server: &mut Server, account, message: &[u8]| {
@@ -411,20 +416,8 @@ fn the_server_keys_follow_the_clock_across_midnight() {
     }
     let now = slot_time(first_after);
     let out = next(&mut pair, first_after);
-    // y's pending batch was made with the key of yesterday. Without grace that key is gone at midnight.
-    let mut strict = Server::open(
-        &db.0,
-        Config {
-            grace_s: 0,
-            ..CONFIG
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        strict.answer_initiator(X, out[0].initiator.as_bytes(), now + 1),
-        Err(ServerError::Proximity(Error::Expired))
-    ));
-    drop(strict);
+    // y's pending batch was made with the key of yesterday. The grace keeps that key past midnight, and the
+    // configuration check makes sure it lasts as long as the batch can be answered.
     for (account, o) in [X, Y].iter().zip(&out) {
         server
             .store_responder(*account, o.responder.as_bytes(), now)
@@ -468,6 +461,11 @@ fn settings_out_of_range_are_refused() {
         },
         Config {
             pending_ttl_s: 0,
+            ..CONFIG
+        },
+        // A batch of B from just before midnight would outlive the key that gives its r.
+        Config {
+            grace_s: CONFIG.max_age_s - 1,
             ..CONFIG
         },
     ] {

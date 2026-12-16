@@ -715,13 +715,22 @@ mod tests {
             canaries: 0,
             not_after_unix_s: NOW + 86_400,
             min_interval_s: 60,
+            // The keys of this test are loaded from bytes and therefore unverified.
+            allow_unverified: 1,
         };
         c.canaries = pet_max_candidates(&c).unwrap();
         c
     }
 
+    /// The export of a key: version 2, type 0x19, purpose, unverified, the key filled with `byte`.
+    fn key_export(purpose: u8, byte: u8) -> [u8; 36] {
+        let mut out = [byte; 36];
+        out[..4].copy_from_slice(&[2, 0x19, purpose, 0]);
+        out
+    }
+
     fn server_key(byte: u8) -> Secret {
-        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [byte; 32]).unwrap();
+        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(2, byte)).unwrap();
         pet_server_key(&mut k_c, DAY).unwrap()
     }
 
@@ -734,9 +743,28 @@ mod tests {
         let mut bytes = [5u8; 32];
         let mut k_ab = Secret::import(SECRET_KEY, &mut bytes).unwrap();
         assert_eq!(bytes, [0; 32]);
-        assert_eq!(k_ab.export().unwrap(), [5; 32]);
+        assert_eq!(k_ab.export().unwrap(), key_export(1, 5));
+        let mut again = k_ab.export().unwrap();
+        assert_eq!(
+            Secret::import(SECRET_KEY, &mut again)
+                .unwrap()
+                .export()
+                .unwrap(),
+            key_export(1, 5)
+        );
+        // The kind must name the purpose of the export, and k_C has no raw form.
+        assert_eq!(
+            Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(1, 5)).err(),
+            Some(5)
+        );
+        assert_eq!(
+            Secret::import(SECRET_KEY, &mut key_export(2, 5)).err(),
+            Some(5)
+        );
+        assert!(Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [5; 32]).is_err());
         assert_eq!(Secret::import(6, &mut [0; 32]).err(), Some(2));
-        assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(3));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(4));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [2; 31]).err(), Some(3));
         assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
         assert_eq!(
             Secret::import(SECRET_SERVER_KEY, &mut [0; 39]).err(),
@@ -747,16 +775,16 @@ mod tests {
         // leave the key in its handle.
         let mut wrong = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
         assert_eq!(pet_server_key(&mut wrong, DAY).err(), Some(2));
-        assert_eq!(wrong.export().unwrap(), [7; 32]);
-        let mut wrong = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [5; 32]).unwrap();
+        assert_eq!(wrong.export().unwrap(), key_export(1, 7));
+        let mut wrong = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(2, 5)).unwrap();
         assert_eq!(
             pet_chains(&mut wrong, &[0; 16], &config(), NOW).err(),
             Some(2)
         );
-        assert_eq!(wrong.export().unwrap(), [5; 32]);
+        assert_eq!(wrong.export().unwrap(), key_export(2, 5));
 
         // The server key takes the key out of its handle and survives an export.
-        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [7; 32]).unwrap();
+        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(2, 7)).unwrap();
         let mut a_srv = pet_server_key(&mut k_c, DAY).unwrap();
         assert_eq!(k_c.export().err(), Some(3));
         assert_eq!(pet_server_key(&mut k_c, DAY).err(), Some(3));
@@ -794,10 +822,23 @@ mod tests {
                 canaries: 17,
                 ..config
             },
+            PetConfig {
+                canaries: 0,
+                ..config
+            },
+            // The key is unverified, and allow_unverified takes only 0 and 1.
+            PetConfig {
+                allow_unverified: 0,
+                ..config
+            },
+            PetConfig {
+                allow_unverified: 2,
+                ..config
+            },
         ] {
             assert_eq!(pet_chains(&mut k_ab, &[9; 16], &bad, NOW).err(), Some(2));
         }
-        assert_eq!(k_ab.export().unwrap(), [5; 32]);
+        assert_eq!(k_ab.export().unwrap(), key_export(1, 5));
         let (mut b_chain, _) = pet_chains(&mut k_ab, &[9; 16], &config, NOW).unwrap();
         assert_eq!(k_ab.export().err(), Some(3));
         let (mut a_chain, _) = pet_chains(

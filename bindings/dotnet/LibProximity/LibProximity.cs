@@ -510,8 +510,9 @@ public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
 /// <summary>Settings of the chains of a pair. There are no default values. Every field must be the same on both
 /// sides. <see cref="Canaries"/> equal to
 /// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
-/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.</summary>
-public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS)
+/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.
+/// <see cref="AllowUnverified"/> lets chains start from a key whose peer was not verified; it is local and need not match.</summary>
+public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS, bool AllowUnverified)
 {
     internal lp_pet_config Raw() => new()
     {
@@ -522,6 +523,7 @@ public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, 
         canaries = Canaries,
         not_after_unix_s = NotAfterUnixS,
         min_interval_s = MinIntervalS,
+        allow_unverified = (byte)(AllowUnverified ? 1 : 0),
     };
 }
 

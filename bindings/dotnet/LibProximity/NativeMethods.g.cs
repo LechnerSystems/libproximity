@@ -79,9 +79,9 @@ namespace LibProximity
         /// <summary>
         ///  Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
         ///  value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-        ///  `LP_SECRET_KEY`. An exported key keeps its purpose only through `kind`: load `k_C` with
-        ///  `LP_SECRET_SERVER_EXCHANGE_KEY`, because `lp_pet_chains` refuses it and `lp_pet_server_key_new` refuses a
-        ///  pair key.
+        ///  `LP_SECRET_KEY`. An exported key (36 bytes) carries its purpose and whether its peer was verified;
+        ///  `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and `LP_SECRET_SERVER_EXCHANGE_KEY` for
+        ///  `k_C`, otherwise `InvalidKey` (5).
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_secret_import", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_secret_import(byte kind, byte* secret, nuint secret_len, lp_secret** secret_out);
@@ -417,8 +417,9 @@ namespace LibProximity
     }
 
     /// <summary>
-    ///  Settings of the chains of a pair. There are no default values. Every field enters the chain keys and must be
-    ///  the same on both sides. `min_interval_s` is at least `slot_s`.
+    ///  Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
+    ///  chain keys and must be the same on both sides. `min_interval_s` is at least `slot_s`. `allow_unverified` is
+    ///  1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2).
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct lp_pet_config
@@ -430,6 +431,7 @@ namespace LibProximity
         public byte canaries;
         public ulong not_after_unix_s;
         public uint min_interval_s;
+        public byte allow_unverified;
     }
 
 

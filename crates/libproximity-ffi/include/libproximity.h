@@ -96,9 +96,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
-#define LP_SECRET_KEY        3   /* k_AB from a key exchange of purpose LP_PURPOSE_PEER or another channel, 32 bytes */
+#define LP_SECRET_KEY        3   /* k_AB: its export (36 bytes) or 32 bytes from another channel */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
-#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER, 32 bytes */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 36 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -110,9 +110,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
    other value gives InvalidConfig (2). A pair key from another channel is loaded as 32 bytes with
-   LP_SECRET_KEY. An exported key keeps its purpose only through kind: load k_C with
-   LP_SECRET_SERVER_EXCHANGE_KEY, because lp_pet_chains refuses it and lp_pet_server_key_new refuses a pair
-   key (InvalidConfig). */
+   LP_SECRET_KEY. An exported key (36 bytes) carries its purpose and whether its peer was verified; kind must
+   name the same purpose, LP_SECRET_KEY for k_AB and LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise
+   InvalidKey (5). */
 
 int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
 int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
@@ -183,10 +183,11 @@ int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
 
 /* private equality test */
 
-/* Settings of the chains of a pair, no default values. Every field enters the chain keys and must be the same on
-   both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 0 to 16, K (lp_pet_max_candidates)
-   recommended; not_after_unix_s after the start and at most 30 days later; slot_s not 0; min_interval_s at least
-   slot_s. */
+/* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
+   must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 1 to 16, K
+   (lp_pet_max_candidates) recommended; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
+   min_interval_s at least slot_s. allow_unverified 1 starts chains from a key whose peer was not verified, 0
+   refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
     uint32_t side_m;
     uint32_t radius_m;
@@ -195,6 +196,7 @@ typedef struct {
     uint8_t  canaries;
     uint64_t not_after_unix_s;
     uint32_t min_interval_s;
+    uint8_t  allow_unverified;
 } lp_pet_config;
 
 /* K, the largest number of candidate cells of the settings. A batch has K + canaries entries.

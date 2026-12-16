@@ -311,7 +311,8 @@ pub struct Pair {
 
 /// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
 /// chains give no batch after `not_after_unix_s`, at most 30 days after the start, and B sends at most one
-/// batch every `min_interval_s` seconds, which is at least `slot_s`.
+/// batch every `min_interval_s` seconds, which is at least `slot_s`. `allow_unverified` lets chains start from
+/// a key whose peer was not verified; it is local and need not match.
 #[derive(Clone, uniffi::Record)]
 pub struct PetConfig {
     pub side_m: u32,
@@ -321,6 +322,7 @@ pub struct PetConfig {
     pub canaries: u8,
     pub not_after_unix_s: u64,
     pub min_interval_s: u32,
+    pub allow_unverified: bool,
 }
 
 impl PetConfig {
@@ -333,6 +335,7 @@ impl PetConfig {
             canaries: self.canaries,
             not_after_unix_s: self.not_after_unix_s,
             min_interval_s: self.min_interval_s,
+            allow_unverified: self.allow_unverified.into(),
         }
     }
 }
@@ -893,7 +896,11 @@ mod tests {
     #[test]
     fn one_secret_for_both_keys_does_not_block() {
         let key = |byte| {
-            let k_c = Secret::from_bytes(SecretKind::ServerExchangeKey, vec![byte; 32]).unwrap();
+            let k_c = Secret::from_bytes(
+                SecretKind::ServerExchangeKey,
+                [vec![2, 0x19, 2, 0], vec![byte; 32]].concat(),
+            )
+            .unwrap();
             pet_server_key_new(k_c, 19_675).unwrap()
         };
         let (a, b) = (key(1), key(2));

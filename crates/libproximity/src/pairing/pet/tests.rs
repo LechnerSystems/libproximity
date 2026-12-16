@@ -25,6 +25,7 @@ const CONFIG: PetConfig = PetConfig {
     canaries: 2,
     not_after_unix_s: AT + 86_400,
     min_interval_s: 600,
+    allow_unverified: true,
 };
 
 const VIENNA: LatLng = LatLng {
@@ -39,19 +40,21 @@ const GRAZ: LatLng = LatLng {
 /// The server keys of A and of B on day `DAY`.
 fn keys() -> (ServerKey, ServerKey) {
     (
-        ServerKey::new(PairKey::from_bytes([0x44; 32], Purpose::Server), DAY).unwrap(),
-        ServerKey::new(PairKey::from_bytes([0x22; 32], Purpose::Server), DAY).unwrap(),
+        ServerKey::new(
+            PairKey::from_exchange(Zeroizing::new([0x44; 32]), Purpose::Server, false),
+            DAY,
+        )
+        .unwrap(),
+        ServerKey::new(
+            PairKey::from_exchange(Zeroizing::new([0x22; 32]), Purpose::Server, false),
+            DAY,
+        )
+        .unwrap(),
     )
 }
 
 fn chains_with(config: &PetConfig, pair_id: PairId) -> (ChainKey, ChainKey) {
-    super::chains(
-        PairKey::from_bytes([0x11; 32], Purpose::Peer),
-        pair_id,
-        config,
-        AT,
-    )
-    .unwrap()
+    super::chains(PairKey::from_channel([0x11; 32]), pair_id, config, AT).unwrap()
 }
 
 /// The chain after a step to `counter`.
@@ -134,13 +137,7 @@ fn fresh(config: &PetConfig) -> (ChainKey, ChainKey) {
 #[test]
 fn chains_need_a_valid_config() {
     let start = |config: PetConfig| {
-        super::chains(
-            PairKey::from_bytes([1; 32], Purpose::Peer),
-            PAIR,
-            &config,
-            AT,
-        )
-        .map(|_| ())
+        super::chains(PairKey::from_channel([1; 32]), PAIR, &config, AT).map(|_| ())
     };
     assert_eq!(start(CONFIG), Ok(()));
     let lifetime = PetConfig {
@@ -328,14 +325,49 @@ fn an_answer_without_an_own_batch_is_refused() {
 
 /// The key the server knows never becomes a pair key, and a pair key never reaches the server.
 #[test]
+fn unverified_peers_need_permission() {
+    let strict = PetConfig {
+        allow_unverified: false,
+        ..CONFIG
+    };
+    let unverified = PairKey::from_channel([0x11; 32]);
+    assert_eq!(
+        super::chains(unverified, PAIR, &strict, AT).unwrap_err(),
+        Error::InvalidConfig
+    );
+    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true);
+    assert!(super::chains(verified, PAIR, &strict, AT).is_ok());
+}
+
+#[test]
 fn keys_are_used_only_for_their_purpose() {
-    let k_c = PairKey::from_bytes([0x44; 32], Purpose::Server);
+    let k_c = PairKey::from_exchange(Zeroizing::new([0x44; 32]), Purpose::Server, false);
     assert_eq!(
         super::chains(k_c, PAIR, &CONFIG, AT).unwrap_err(),
         Error::InvalidConfig
     );
-    let k_ab = PairKey::from_bytes([0x11; 32], Purpose::Peer);
+    let k_ab = PairKey::from_channel([0x11; 32]);
     assert_eq!(ServerKey::new(k_ab, DAY).unwrap_err(), Error::InvalidConfig);
+}
+
+/// More candidates than K give padding only instead of an error, so the slot still has its batch.
+#[test]
+fn too_many_candidates_give_padding_only() {
+    assert_eq!(at_most_k(vec![1, 2, 3, 4], 4), (vec![1, 2, 3, 4], false));
+    assert_eq!(at_most_k(vec![1, 2, 3, 4, 5], 4), (vec![], true));
+}
+
+/// Without canaries A would never detect a server that changes the answers.
+#[test]
+fn a_pair_needs_canaries() {
+    let config = PetConfig {
+        canaries: 0,
+        ..CONFIG
+    };
+    assert_eq!(
+        super::chains(PairKey::from_channel([1; 32]), PAIR, &config, AT).unwrap_err(),
+        Error::InvalidConfig
+    );
 }
 
 #[test]
@@ -395,13 +427,6 @@ fn different_settings_never_match() {
             run_at(&mut b, &mut a, Some(VIENNA), Some(VIENNA), AT),
             Err(Error::RunTampered)
         );
-        let none = |c: PetConfig| PetConfig { canaries: 0, ..c };
-        let mut b = at(chains_with(&none(CONFIG), PAIR).0, 1);
-        let mut a = chains_with(&none(other), PAIR).0;
-        assert_eq!(
-            run_at(&mut b, &mut a, Some(VIENNA), Some(VIENNA), AT),
-            Ok(false)
-        );
     }
     // Another number of canaries gives another batch size, which the server refuses.
     let mut b = at(chains_with(&CONFIG, PAIR).0, 1);
@@ -449,7 +474,7 @@ fn a_shifted_entry_is_detected_at_rate_c_over_n() {
             &SERVER,
             answer.0.header,
             0,
-            [0; 16],
+            None,
             values,
             None,
         ));
@@ -971,7 +996,7 @@ fn a_copied_chain_does_not_show_the_move() {
     let k_r = r_key(kb.current());
     let canaries = chain_at(1).canaries();
     let entry = (0..6).find(|&i| !bool::from(canaries[i])).unwrap();
-    let r = blinding(&k_r, &first.header, entry, &first.salt);
+    let r = blinding(&k_r, &first.header, entry, &first.salt.unwrap());
     assert_ne!(sub(second.values[entry], first.values[entry]), mul(r, 7));
 }
 
@@ -1270,7 +1295,11 @@ fn exchange(a: &Party, b: &Party) -> (ake::InitMsg, ake::RespMsg, PairId) {
 fn a_pair_binds_once_both_identities_registered() {
     let (alice, bob, mallory) = (party(), party(), party());
     let (ka, kb) = keys();
-    let km = ServerKey::new(PairKey::from_bytes([0x66; 32], Purpose::Server), DAY).unwrap();
+    let km = ServerKey::new(
+        PairKey::from_exchange(Zeroizing::new([0x66; 32]), Purpose::Server, false),
+        DAY,
+    )
+    .unwrap();
     let (init, resp, pair_id) = exchange(&alice, &bob);
     let from_alice = registration(&ka, &alice.id, &bob.id, &init, &resp);
     let from_bob = registration(&kb, &alice.id, &bob.id, &init, &resp);
