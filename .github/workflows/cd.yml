@@ -322,10 +322,14 @@ jobs:
             fi
           done
       # Last, because this registry has no check for an existing version that works with the workflow token.
+      # Publishes the AAR from dist, the file checked against the signed SHA384SUMS, instead of building it again
+      # on this runner.
       - name: Maven package
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: gradle --no-daemon -p bindings/android publish -PlibVersion="$VERSION"
+        run: |
+          gradle --no-daemon -p bindings/android publish -PlibVersion="$VERSION" \
+            -PprebuiltAar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
 
   # The API documentation of the release on GitHub Pages. Built without the token that deploys it.
   docs:
