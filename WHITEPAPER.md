@@ -990,36 +990,36 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 
 - [FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf), NIST, 2024
 - [FIPS 204: Module-Lattice-Based Digital Signature Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf), NIST, 2024
-- [FIPS 186-5: Digital Signature Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.186-5.pdf), NIST
-- [FIPS 202: SHA-3 Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.202.pdf), NIST, August 2015
-- [FIPS 180-4: Secure Hash Standard](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf), NIST, August 2015
+- [FIPS 186-5: Digital Signature Standard (DSS)](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.186-5.pdf), NIST, February 2023
+- [FIPS 202: SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.202.pdf), NIST, August 2015
+- [FIPS 180-4: Secure Hash Standard (SHS)](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf), NIST, August 2015
 - [FIPS 198-1: The Keyed-Hash Message Authentication Code (HMAC)](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.198-1.pdf), NIST, July 2008
-- [NIST SP 800-224: Keyed-Hash Message Authentication Code (HMAC)](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-224.ipd.pdf), draft, June 2024
+- [NIST SP 800-224 (Initial Public Draft): Keyed-Hash Message Authentication Code (HMAC): Specification of HMAC and Recommendations for Message Authentication](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-224.ipd.pdf), draft, June 2024
 - [NIST SP 800-227: Recommendations for Key-Encapsulation Mechanisms](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-227.pdf), September 2025
-- [NIST SP 800-56A Rev. 3: Pair-Wise Key-Establishment Schemes Using Discrete Logarithm Cryptography](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Ar3.pdf)
-- [NIST SP 800-56C Rev. 2: Recommendation for Key-Derivation Methods in Key-Establishment Schemes](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf)
-- [NIST SP 800-57 Part 1 Rev. 5: Recommendation for Key Management](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf), May 2020
-- [NIST SP 800-108r1: Recommendation for Key Derivation Using Pseudorandom Functions](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-108r1-upd1.pdf)
-- [NIST SP 800-186: Elliptic Curve Domain Parameters](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-186.pdf), February 2023
+- [NIST SP 800-56A Rev. 3: Recommendation for Pair-Wise Key-Establishment Schemes Using Discrete Logarithm Cryptography](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Ar3.pdf), April 2018
+- [NIST SP 800-56C Rev. 2: Recommendation for Key-Derivation Methods in Key-Establishment Schemes](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf), August 2020
+- [NIST SP 800-57 Part 1 Rev. 5: Recommendation for Key Management: Part 1 – General](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf), May 2020
+- [NIST SP 800-108r1: Recommendation for Key Derivation Using Pseudorandom Functions](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-108r1-upd1.pdf), August 2022, updated February 2024
+- [NIST SP 800-186: Recommendations for Discrete Logarithm-based Cryptography: Elliptic Curve Domain Parameters](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-186.pdf), February 2023
 - [NIST SP 800-90C: Recommendation for Random Bit Generator (RBG) Constructions](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-90C.pdf), September 2025
 - [NIST IR 8547: Transition to Post-Quantum Cryptography Standards](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf), October 2026
-- [BSI TR-02102-1: Cryptographic Mechanisms, Recommendations and Key Lengths](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TG02102/BSI-TR-02102-1.pdf?__blob=publicationFile), version 2026-01
+- [BSI TR-02102-1: Cryptographic Mechanisms: Recommendations and Key Lengths](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TG02102/BSI-TR-02102-1.pdf?__blob=publicationFile), version 2026-01
 - [BSI TR-02102-2: Use of Transport Layer Security (TLS)](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TG02102/BSI-TR-02102-2.pdf?__blob=publicationFile), version 2026-01
-- [BSI TR-03111: Elliptic Curve Cryptography](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TR03111/BSI-TR-03111_V-2-1_pdf.pdf?__blob=publicationFile), version 2.10
-- [RFC 10024: Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/), Proposed Standard, August 2026
+- [BSI TR-03111: Elliptic Curve Cryptography](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TR03111/BSI-TR-03111_V-2-1_pdf.pdf?__blob=publicationFile), version 2.10, June 2018
+- [RFC 10024: Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3](https://www.rfc-editor.org/rfc/rfc10024.txt), Proposed Standard, August 2026
 - [RFC 9846: The Transport Layer Security (TLS) Protocol Version 1.3](https://www.rfc-editor.org/rfc/rfc9846.txt), Standards Track, July 2026
-- [RFC 5639: ECC Brainpool Standard Curves and Curve Generation](https://www.rfc-editor.org/rfc/rfc5639.txt), Informational, March 2010
+- [RFC 5639: Elliptic Curve Cryptography (ECC) Brainpool Standard Curves and Curve Generation](https://www.rfc-editor.org/rfc/rfc5639.txt), Informational, March 2010
 - [NGA.STND.0037, version 2.0.0: Universal Grids and Grid Reference Systems](https://legallandconverter.com/files/NGA.STND.0037_2.0.0_GRIDS.pdf), National Geospatial-Intelligence Agency, 28 February 2014
-- [FGDC-STD-011-2001: United States National Grid](https://www.fgdc.gov/standards/projects/usng/fgdc_std_011_2001_usng.pdf), Federal Geographic Data Committee
-- [IOGP Publication 373-7-2: Geomatics Guidance Note 7, part 2](https://www.iogp.org/wp-content/uploads/2019/09/373-07-02.pdf), September 2019
-- [W3C Web Cryptography Level 2](https://www.w3.org/TR/WebCryptoAPI/), First Public Working Draft, 22 April 2025
-- [KEM Combiners](https://eprint.iacr.org/2018/024), Giacon, Heuer and Poettering, PKC 2018, cited by NIST SP 800-227 for the key combiner
-- Strongly Secure Authenticated Key Exchange from Factoring, Codes, and Lattices, Fujioka, Suzuki, Xagawa and Yoneyama, PKC 2012, the generic KEM-based exchange that the authenticated key exchange follows
-- CRYSTALS-Kyber: a CCA-secure module-lattice-based KEM, Bos et al., IEEE EuroS&P 2018, with the instance Kyber.AKE of that exchange
+- [FGDC-STD-011-2001: United States National Grid](https://www.fgdc.gov/standards/projects/usng/fgdc_std_011_2001_usng.pdf), Federal Geographic Data Committee, December 2001
+- [IOGP Publication 373-7-2: Geomatics Guidance Note 7, part 2: Coordinate Conversions and Transformations including Formulas](https://www.iogp.org/wp-content/uploads/2019/09/373-07-02.pdf), September 2019
+- [W3C Web Cryptography Level 2](https://www.w3.org/TR/2025/WD-webcrypto-2-20250422/), First Public Working Draft, 22 April 2025
+- [KEM Combiners](https://eprint.iacr.org/2018/024), Giacon, Heuer and Poettering, PKC 2018, the construction of the key combiner
+- [Strongly Secure Authenticated Key Exchange from Factoring, Codes, and Lattices](https://doi.org/10.1007/978-3-642-30057-8_28), Fujioka, Suzuki, Xagawa and Yoneyama, PKC 2012, the generic KEM-based exchange that the authenticated key exchange follows
+- [CRYSTALS-Kyber: a CCA-secure module-lattice-based KEM](https://doi.org/10.1109/EuroSP.2018.00032), Bos et al., IEEE EuroS&P 2018 ([ePrint 2017/634](https://eprint.iacr.org/2017/634)), with the instance Kyber.AKE of that exchange
 - [The PQXDH Key Agreement Protocol](https://signal.org/docs/specifications/pqxdh/), Signal, revision 3
 - [Swipe Left for Identity Theft: An Analysis of User Data Privacy Risks on Location-based Dating Apps](https://people.cs.kuleuven.be/~stijn.volckaert/papers/2024_USENIX_Dating.pdf), Dhondt et al., USENIX Security 2024
 - [Location Privacy via Private Proximity Testing](https://crypto.stanford.edu/~dabo/pubs/papers/locpriv.pdf), Narayanan et al., NDSS 2011
 - [MaxPace: Speed-Constrained Location Queries](https://www.cse.chalmers.se/~andrei/cns16.pdf), Hallgren, Ochoa and Sabelfeld, IEEE CNS 2016
-- Operating system random number generators: [Microsoft BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptgenrandom), [Microsoft FIPS 140 for Windows 11](https://learn.microsoft.com/en-us/windows/security/security-foundations/certification/validations/fips-140-windows11), [Apple Platform Security](https://support.apple.com/guide/security/random-number-generation-seca0c73a75b/web), [Apple certifications](https://support.apple.com/guide/certifications/apple-cryptographic-module-validation-apc30d0ed034/web), [Linux getrandom(2)](https://man7.org/linux/man-pages/man2/getrandom.2.html)
+- Operating system random number generators: [Microsoft BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptgenrandom), [Microsoft FIPS 140 for Windows 11](https://learn.microsoft.com/en-us/windows/security/security-foundations/certification/validations/fips-140-windows11), [Apple Platform Security](https://support.apple.com/guide/security/random-number-generation-seca0c73a75b/web), [Apple certifications](https://support.apple.com/guide/certifications/cryptographic-module-validation-status-apc33ea4bd77/web), [Linux getrandom(2)](https://man7.org/linux/man-pages/man2/getrandom.2.html)
 - Package registries: [NuGet Signed packages reference](https://learn.microsoft.com/en-us/nuget/reference/signed-packages-reference), [npm Generating provenance statements](https://docs.npmjs.com/generating-provenance-statements), [Maven Central Requirements](https://central.sonatype.org/publish/requirements/)
-- Documentation of the Rust crates on docs.rs: [ml-kem](https://docs.rs/ml-kem/latest/ml_kem/), [p384](https://docs.rs/p384/latest/p384/), [bp384](https://docs.rs/bp384/latest/bp384/), [ml-dsa](https://docs.rs/ml-dsa/latest/ml_dsa/), [hmac-drbg](https://docs.rs/hmac-drbg/latest/hmac_drbg/), [geoconvert](https://docs.rs/geoconvert/latest/geoconvert/), [zeroize](https://docs.rs/zeroize/latest/zeroize/), [getrandom](https://docs.rs/getrandom/latest/getrandom/)
+- Documentation of the Rust crates on docs.rs: [ml-kem](https://docs.rs/ml-kem/latest/ml_kem/), [p384](https://docs.rs/p384/latest/p384/), [bp384](https://docs.rs/bp384/latest/bp384/), [ml-dsa](https://docs.rs/ml-dsa/latest/ml_dsa/), [geoconvert](https://docs.rs/geoconvert/latest/geoconvert/), [zeroize](https://docs.rs/zeroize/latest/zeroize/), [getrandom](https://docs.rs/getrandom/latest/getrandom/)
