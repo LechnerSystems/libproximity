@@ -96,8 +96,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
-#define LP_SECRET_KEY        3   /* a key from a key exchange or another channel, 32 bytes */
+#define LP_SECRET_KEY        3   /* k_AB from a key exchange of purpose LP_PURPOSE_PEER or another channel, 32 bytes */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER, 32 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -109,7 +110,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
    other value gives InvalidConfig (2). A pair key from another channel is loaded as 32 bytes with
-   LP_SECRET_KEY. */
+   LP_SECRET_KEY. An exported key keeps its purpose only through kind: load k_C with
+   LP_SECRET_SERVER_EXCHANGE_KEY, because lp_pet_chains refuses it and lp_pet_server_key_new refuses a pair
+   key (InvalidConfig). */
 
 int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
 int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
@@ -142,9 +145,9 @@ int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
    for LP_PEER_UNVERIFIED gives Malformed (3); a proof that does not match the peer's key gives KeyChanged (14).
    The agreed key, and the chains made from it, are verified only if the peer is.
 
-   lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY and the
-   identifier of the pair. lp_pet_chains takes both, lp_pet_server_key_new takes the key of an exchange with
-   the server. A state of the other role and a message of the wrong length or type give Malformed (3) and leave
+   lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY, or
+   LP_SECRET_SERVER_EXCHANGE_KEY for LP_PURPOSE_SERVER, and the identifier of the pair. lp_pet_chains takes
+   both, lp_pet_server_key_new takes the key of an exchange with the server. A state of the other role and a message of the wrong length or type give Malformed (3) and leave
    the state as it was. Any other message uses up the state, which must still be freed: after
    ConfirmationFailed (7) the exchange starts again. */
 
@@ -169,7 +172,8 @@ void    lp_ake_state_free(lp_ake_state *state);
 
 /* Takes the key of an exchange of purpose LP_PURPOSE_SERVER out of k_c: the handle is used up and must still
    be freed. day0 is the UTC day of the exchange, unix_s / 86400, the same on client and server. server_key_out
-   is a secret of the kind LP_SECRET_SERVER_KEY. On an error k_c keeps the key. */
+   is a secret of the kind LP_SECRET_SERVER_KEY. A key of purpose LP_PURPOSE_PEER gives InvalidConfig (2). On
+   an error k_c keeps the key. */
 int32_t lp_pet_server_key_new(lp_secret *k_c, uint32_t day0, lp_secret **server_key_out);
 /* Moves the key to the UTC day of now_unix_s. grace_s: time after midnight for which the key of the previous day
    stays, at most 3600; a client passes 0. InvalidConfig (2) for a larger grace_s, Expired (11) more than 400
@@ -197,8 +201,8 @@ typedef struct {
    InvalidConfig (2) for settings out of range. */
 int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
 /* Takes the pair key out of k_ab: the handle is used up and must still be freed. The chain of direction 0 is for
-   runs in which the side that started the key exchange responds. On an error, for example InvalidConfig (2),
-   k_ab keeps the key. */
+   runs in which the side that started the key exchange responds. A key of purpose LP_PURPOSE_SERVER gives
+   InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       lp_chain **dir0_out, lp_chain **dir1_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)

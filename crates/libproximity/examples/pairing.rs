@@ -126,7 +126,7 @@ fn main() -> Result<(), Error> {
             &device_peer,
             now,
         )?;
-        Ok((ServerKey::new(x.a_key, day), ServerKey::new(x.b_key, day)))
+        Ok((ServerKey::new(x.a_key, day)?, ServerKey::new(x.b_key, day)?))
     };
     let (alice_srv, mut server_alice) = server_keys(&alice)?;
     let (bob_srv, mut server_bob) = server_keys(&bob)?;

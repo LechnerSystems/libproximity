@@ -86,13 +86,14 @@ Each value has one of three sources:
 B's value is 7 and A's candidates are 7 and 9, so the result is a match. The library makes B's batch only
 with a random salt and A's batch only from a position. So this test does not create these two batches. It
 passes them to `server_store` and `server_eval`, whose tag checks pass only with the library's day keys, and
-then to `finish` on the library's chain. The unit test `formats_have_known_answers` in
+then to `finish` on the library's chain. `finish` takes an answer only at a counter at which the chain sent a
+batch, so the test first lets the chain send a batch without a position. The unit test `formats_have_known_answers` in
 `crates/libproximity/src/pairing/pet/tests.rs` creates the same bytes through the private functions.
 
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `k_ab`, `pair_id`, `config`, `chain_start_unix_s`, `direction`, `counter`, `k_c_initiator`, `k_c_responder`, `day`, `salt`, `responder_value`, `candidates`, `at_unix_s`, `max_age_s` | inputs | input |
-| `intermediate` | canary entries, masks `[k1, k2]`, blinding factors `r`, A's value `a` per entry before masking, and `z = m + k2` (0 means equal). The library does not expose them; the test checks that they agree with the batches | Python |
+| `intermediate` | canary entries, masks `[k1, k2]`, blinding factors `r`, A's value `a` per entry before masking, and `z = m + k2` (0 means equal). The library does not expose them; the test checks that they agree with the batches. The library pads A's unused entries with random values from `[180 · 2^24, 180 · 2^24 + 2^29)`; the file fixes the `k`-th entry that is not a canary, counted from 0, to `180 · 2^24 + k` | Python |
 | `responder_batch`, `initiator_batch` | B's and A's batch | Python |
 | `state_after_store`, `server_batch`, `state_after_eval` | server state after B's batch, answer, state after the answer | Python |
 | `result`, `initiator_chain_after` | what `finish` returns and A's chain afterwards | Python |
@@ -101,8 +102,10 @@ then to `finish` on the library's chain. The unit test `formats_have_known_answe
 
 The same settings and keys, at counter 1, through `responder_batch` and `initiator_batch`. B's salt is
 random, so `recorded_responder_batch` uses the salt of one batch the library made. The test creates a new
-batch and checks that it equals the recorded one up to the salt and that B's chain afterwards is the same. It
-then replays the recorded batch.
+batch and checks that it equals the recorded one up to the salt and that B's chain afterwards is the same. A's
+padding is random too: the test creates A's batch and checks that it equals the recorded `initiator_batch` in
+the header and in every entry that is not padding, and that its padding lies in the padding range. It then
+replays both recorded batches.
 
 | Field | Meaning | Source |
 | --- | --- | --- |
@@ -111,7 +114,7 @@ then replays the recorded batch.
 | `intermediate.salt`, `intermediate.responder_cell` | salt from the batch, B's sticky cell from its chain export (bytes 57 to 60) | Library |
 | other `intermediate` fields | as in `batch_run.json`; the cell numbers in `a` come from the library | Python |
 | `responder_chain_after` | B's chain with its last cell, given that cell | Python |
-| `initiator_batch` | A's batch. Python computes it from A's candidate cells, which come from the library | Python |
+| `initiator_batch` | A's batch. Python computes it from A's candidate cells, which come from the library, and the fixed padding of `batch_run.json` | Python |
 | `state_after_store`, `server_batch`, `state_after_eval`, `result`, `initiator_chain_after` | as in `batch_run.json` | Python |
 
 ### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 2)

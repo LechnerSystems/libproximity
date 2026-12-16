@@ -97,7 +97,7 @@ impl Drop for Db {
 
 /// The server key device `seed` shares with the server. Both sides start the ratchet on the same day.
 fn key(seed: u8) -> ServerKey {
-    ServerKey::new(PairKey::from_bytes([seed; 32]), DAY)
+    ServerKey::new(PairKey::from_bytes([seed; 32], Purpose::Server), DAY).unwrap()
 }
 
 /// The key seed of each account.
@@ -163,7 +163,7 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
                 .as_bytes()
                 .to_vec()
         });
-        let k = || PairKey::from_bytes([0x11; 32]);
+        let k = || PairKey::from_bytes([0x11; 32], Purpose::Peer);
         (CLAIMED, k(), k(), messages)
     };
     let handle = |server: &mut Server, account, message: &[u8]| {

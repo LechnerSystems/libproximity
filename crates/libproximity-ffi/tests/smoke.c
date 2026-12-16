@@ -32,7 +32,7 @@ static lp_secret *server_key(uint8_t fill) {
     uint8_t bytes[32];
     lp_secret *k_c = NULL, *key = NULL;
     memset(bytes, fill, sizeof bytes);
-    if (lp_secret_import(LP_SECRET_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
+    if (lp_secret_import(LP_SECRET_SERVER_EXCHANGE_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
     if (lp_pet_server_key_new(k_c, (uint32_t)(NOW / 86400), &key) != 0) key = NULL;
     lp_secret_free(k_c);
     return key;

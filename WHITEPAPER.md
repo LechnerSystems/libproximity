@@ -12,7 +12,7 @@ Each statement in this paper that holds only under a condition points back to th
 | --- | --- | --- | --- |
 | Other users, through layers 1 and 2 | The position within the cell. Spoofed positions and query series gain little within the limits | The application uses `snap_sticky` with every position and sets the limits | The cell the application reveals, and every change of it. Over weeks this shows home and work (Limitations) |
 | Several fake accounts | The same as above for each account | The application acts on the Sybil signal | Accounts that spread their queries get more answers. The signal blocks nothing |
-| Paired peer, through layer 3 | The position finer than the cell of layer 3, a hexagon of side s. B's cell changes at most once per `slot_s` | `min_interval_s`, which is also the schedule of the client, sets how fast it learns. It tests K cells per run | That hexagon, after a few runs, and every later change of it (Query budget) |
+| Paired peer, through layer 3 | The position finer than the cell of layer 3, a hexagon of side s. B's cell changes at most once per `slot_s` | `min_interval_s`, which is also the schedule of the client, sets how fast it learns. It tests K cells per run | That hexagon, after a few runs or, with a modified application within ρ of B, after one run, and every later change of it (Query budget) |
 | Server operator, honest but curious | The positions in the equality test | Both sides checked each other's identity key, both use a native app, the operator controls no account paired with the user, and the application does not react to a match in a way the server sees | Which pairs test and when, when a device is online, the positions of layers 1 and 2, and every web client (Limitations) |
 | Server operator that changes messages | Detection, not prevention: A detects each shifted entry of a batch with probability C/n and a shift of every entry always | The pair uses C > 0 canaries | A shifted entry that is not a canary goes unnoticed and makes A test another cell. A detected change names no culprit, because a cheating B looks the same, and it ends the pair (Limitations) |
 | Server and peer together | Nothing in the equality test | Not applicable | Everything the peer learns, combined with everything the server sees |
@@ -40,7 +40,7 @@ Goal: A single query of layers 1 and 2 locates a device no more precisely than t
 | --- | --- | --- |
 | Foreign client | Any spoofed positions, many queries, scripts | Grid, distance bands, limits (layers 1 and 2) |
 | Several fake accounts (Sybil) | Spreads queries across accounts | Limits per device and target, only partly (see Limitations and Guarantees at a glance) |
-| Authorized peer | Knows the shared key, chooses the value it sends freely | Each run tells it only whether B's cell is one of the K cells it sent. It needs no spoofed position to test any cells it likes, K guesses per batch from B. A malicious peer finds the cell of B within a few runs, depending on the upload rate and what it already knows (section Query budget). Pairing is trust |
+| Authorized peer | Knows the shared key, chooses the value it sends freely | Each run tells it whether B's cell is one of the K cells it sent, and a modified application also which one. It needs no spoofed position to test any cells it likes, K guesses per batch from B. A malicious peer finds the cell of B within a few runs, depending on the upload rate and what it already knows (section Query budget). Pairing is trust |
 | Server operator, honest but curious | Sees all messages to the server | See Guarantees at a glance. Only if both sides have checked the identity key of the other (section Checking identity keys) and use a native app, and no account paired with the user belongs to the operator. Then it learns nothing about the locations in the equality test as long as it colludes with neither side. It learns the result only if the application acts differently after a match (see Limitations). It sees which pairs test and when |
 | Server and peer together | Share their knowledge | Not covered |
 | Active attacker in the network, also with a quantum computer | Swaps public keys or impersonates the peer | Static keys are signed with ECDSA P-384 and ML-DSA-87. Both sides prove possession of their key. This protects only if each side has checked whom the identity key of the other belongs to, for example by comparing its fingerprint over another channel. Without that check, a server that delivers the keys can swap them and read along (see What the signature does not provide) |
@@ -179,21 +179,21 @@ Because d is at least 1000 m, the smallest side length a pair can use is about 1
 
 ### One run: a batch
 
-A run is one batch of n = K + C entries at one counter. Each entry i, counted from 0, is an independent instance of protocol 2 of the paper with masks of its own. C is the number of canary entries, from 0 to 16, and n is at most 32. The recommended value is C = K. Three special values fill the entries that hold no cell:
+A run is one batch of n = K + C entries at one counter. Each entry i, counted from 0, is an independent instance of protocol 2 of the paper with masks of its own. C is the number of canary entries, from 0 to 16, and n is at most 32. The recommended value is C = K. Three kinds of values fill the entries that hold no cell:
 
 | Name | Value | Use |
 | --- | --- | --- |
-| `PAD` | 2^32 + 1 | A's value in entries without a candidate |
+| Padding | random from [180 · 2^24, 180 · 2^24 + 2^29), fresh per entry | A's value in entries without a candidate |
 | `CANARY` | 2^32 + 2 | The value of A and B in canary entries |
-| `NOWHERE` | 2^32 + 3 | B's value in every other entry when B has no position |
+| No position | random from [180 · 2^24 + 2^29, 180 · 2^24 + 2^30), fresh per entry | B's value in every other entry when B has no position |
 
-Every cell number is smaller than 180 · 2^24 and therefore smaller than 2^32, so no special value equals a cell. All three are smaller than p. `PAD` and `NOWHERE` differ, so a batch of B without a position never matches A's padding.
+Every cell number is smaller than 180 · 2^24, so neither range and not `CANARY` equals a cell. All values are smaller than p. The two ranges do not overlap, so a batch of B without a position never matches A's padding. The random values come from the generator of the operating system (section Random numbers). A peer that sends a guess instead of a cell hits one of them with probability 2^-29 per entry. With fixed values, a malicious B could send A's padding and make A read a match whenever A has fewer than K candidates, even without a position, and a malicious A could test whether B has no position.
 
 **Canary positions.** For each entry, both sides compute `h_i = HMAC(c_n, "libproximity/v4/canary" ‖ pair_id ‖ direction ‖ counter ‖ i)`, with the counter as u64 and i as one byte. They sort the entries by `h_i` as a big-endian number, ties by i. The first C entries of this order are the canaries of the run. The library computes the order without a branch on it. The server does not know `c_n`, so it cannot tell canaries from other entries.
 
-**Values.** B puts `CANARY` into the canary entries and its cell b into all others, or `NOWHERE` without a position. A puts `CANARY` into the canary entries and fills the others in ascending order of the index with its candidates in ascending order, then with `PAD`.
+**Values.** B puts `CANARY` into the canary entries and its cell b into all others, or a fresh value without a position into each of them. A puts `CANARY` into the canary entries and fills the others in ascending order of the index with its candidates in ascending order, then with fresh padding.
 
-**Result.** A computes `z_i = m_i + k2_i` for every entry, without an early exit and without a branch on a result. If `z_i = 0` holds in every canary entry, `finish` returns whether `z_i = 0` holds in any other entry. The API never tells which entry matched. If a canary entry is not 0, `finish` fails with `RunTampered`, erases the chain key and marks the chain, so every later call on that chain fails with `RunTampered`. The parties then need a new key exchange.
+**Result.** A computes `z_i = m_i + k2_i` for every entry, without an early exit and without a branch on a result. If `z_i = 0` holds in every canary entry, `finish` returns whether `z_i = 0` holds in any other entry. The API never tells which entry matched. That holds for the library only: A knows `k2_i`, so a modified application computes each `z_i` itself and sees which entry matched. `finish` takes an answer only at a counter at which the chain sent a batch and returns `StaleCounter` otherwise, so an answer without a question cannot end the chain. If a canary entry is not 0, `finish` fails with `RunTampered`, erases the chain key and marks the chain, so every later call on that chain fails with `RunTampered`. The parties then need a new key exchange.
 
 ```mermaid
 sequenceDiagram
@@ -229,7 +229,7 @@ Flow, numbered as in the figure:
 4. The server checks A's tag, finds B's batch with the same counter and the same number of entries, computes `r_i` with B's day key of the batch's day and its salt, answers with `m_i = r_i·m_A,i - m_B,i`, and deletes B's batch in the same step. For each batch from B there is exactly one answer. The server answers only while B's batch is younger than the maximum age (section Server state).
 5. A computes `z_i = m_i + k2_i`, checks the canaries and reads the result. A then advances the chain to `c_{n+1}` and deletes `c_n`.
 
-A learns one bit per run: whether B's cell is one of A's candidates. A match means that B's cell has a point within ρ of A, so B itself can be up to about ρ plus the diameter of a hexagon, `2 · s`, away from A, and further at a merged cell. No match means that B was more than d away from A's position when B made its batch, or that B had no position in the range of layer 3. B can have moved since (section The client). A malicious A that sends other values than its candidates learns whether B's cell is one of these K values. The canary entries tell it nothing, because B sends `CANARY` there.
+Through `finish`, A learns one bit per run: whether B's cell is one of A's candidates. A match means that B's cell has a point within ρ of A, so B itself can be up to about ρ plus the diameter of a hexagon, `2 · s`, away from A, and further at a merged cell. No match means that B was more than d away from A's position when B made its batch, or that B had no position in the range of layer 3. B can have moved since (section The client). A malicious A, a modified application, learns which of the K values it sent is B's cell, if any. Within ρ of B, it therefore learns B's hexagon in one run, not only that B is close. It may also send other values than its candidates. The canary entries tell it nothing, because B sends `CANARY` there. A malicious B can make A read a match by sending a cell it guesses among A's candidates instead of its own. It cannot hit A's padding except by chance (2^-29 per entry).
 
 The paper shows the following properties for one instance of this protocol:
 
@@ -252,7 +252,7 @@ The stored cell is location data. The chain is stored like a key, on the device 
 
 ### Positions outside the range
 
-Layer 3 covers the same range as layer 1, from 80 degrees south to below 84 degrees north. A valid position outside it counts as no position: B sends `NOWHERE` and A a batch of padding only. Such a batch looks like every other one, so the server cannot see that the device is in a polar region. An invalid position, such as `NaN`, stays an error.
+Layer 3 covers the same range as layer 1, from 80 degrees south to below 84 degrees north. A valid position outside it counts as no position: B sends `NOWHERE` and A a batch of padding only. Such a batch looks like every other one, so the server cannot see that the device is in a polar region. The peer cannot test for it either, because the values without a position are random: it reads no match, as for a peer that is far away. An invalid position, such as `NaN`, stays an error.
 
 ### History
 
@@ -292,7 +292,7 @@ These rules are the project's own definitions.
 
 ### Server keys
 
-Each client shares the key `k_C` with the server, from a key exchange of purpose `Server`. `ServerKey::new` turns it into a key per UTC day, `day = floor(unix_s / 86400)`, and erases `k_C`:
+Each client shares the key `k_C` with the server, from a key exchange of purpose `Server`. `ServerKey::new` turns it into a key per UTC day, `day = floor(unix_s / 86400)`, and erases `k_C`. A `PairKey` carries the purpose of its exchange: `ServerKey::new` refuses a key of purpose `Peer` and `pet::chains` one of purpose `Server`, both with `InvalidConfig`, so the key the server knows never becomes a pair key:
 
 ```latex
 k_{C,d_0} = \operatorname{HMAC}\big(k_C,\; \text{libproximity/v2/server-start} \,\|\, d_0\big), \qquad k_{C,d} = \operatorname{HMAC}\big(k_{C,d-1},\; \text{libproximity/v2/server-step}\big)
@@ -321,7 +321,7 @@ The server also stores when each batch of B arrived and answers it only up to a 
 
 ### Query budget
 
-A can test at most as often as B uploads batches, because each batch from B allows exactly one answer. A chooses the values it sends freely. It needs neither to be near B nor to spoof a position, so every batch from B gives K guesses at any cells. A city of 415 km² has about 40 cells at s = 2000 m, where a hexagon covers about 10.4 km². With d = 1000 m and a margin of 500 m, K is 7. Without any prior knowledge A covers the city in 6 runs and hits the cell of B after about 3.4 runs on average. At one run every 15 minutes that is less than an hour. After that, A follows B through the neighbouring cells, and B's cell changes at most once per `slot_s`.
+A can test at most as often as B uploads batches, because each batch from B allows exactly one answer. A chooses the values it sends freely. It needs neither to be near B nor to spoof a position, so every batch from B gives K guesses at any cells. A city of 415 km² has about 40 cells at s = 2000 m, where a hexagon covers about 10.4 km². With d = 1000 m and a margin of 500 m, K is 7. Without any prior knowledge A covers the city in 6 runs and hits the cell of B after about 3.4 runs on average. A hit names the cell: `finish` reports one bit, but A knows the masks and can compute which entry matched. At one run every 15 minutes that is less than an hour. After that, A follows B through the neighbouring cells, and B's cell changes at most once per `slot_s`.
 
 The chain therefore carries a minimum interval that the application sets when it starts the chains. `responder_batch` refuses a second batch within this interval with `TooSoon`. B is the party this protects, so B's own clock is used. The application uploads on a fixed schedule and never because the position changed: batches after a cell change would show A, through the counters that the server reports, that B moved. The client does this (section The client).
 
@@ -419,7 +419,7 @@ c_0 = \operatorname{HMAC}\big(k_{AB},\; \text{libproximity/v4/chain} \,\|\, \tex
 
 HMAC is HMAC-SHA-256. As soon as `c_n` is computed, the device deletes `c_{n-1}`. No earlier chain key can be computed from `c_n` as long as HMAC is a PRF. B advances its chain as soon as it has created its batch, and A as soon as it has read the answer of the server. After a finished run neither device holds `c_n`. If no answer reaches A, A keeps `c_n` until it advances the chain for a later run. If A skips counter values, A advances the chain by several steps, at most 2^20 in one call. A step to the counter value at which the chain already stands changes nothing, as long as that value has not given its batch. The largest 64-bit counter value is never used, so the step after a run always exists. The chain is the project's own definition. The server key is ratcheted separately, once per UTC day (section Server keys).
 
-`pet::chains` takes the settings of the pair in a `PetConfig`, which has no default values. `side_m` is the side length s of the hexagons, `radius_m` the detection radius d and `margin_m` the margin of the sticky rule, each as u32. K follows from them (section Candidate set), and C is the number of canaries. `not_after_unix_s` is the end of the chains, `slot_s` the slot of the sticky rule and `min_interval_s` the least time between two batches of a chain, at least `slot_s`, otherwise `InvalidConfig`. Every batch therefore starts a new slot. All eight enter `c_0`: the lengths and `slot_s` and `min_interval_s` as u32, K and C as one byte each, `not_after_unix_s` as u64. Both sides must use the same values. If they do not, their masks differ and every run reads "no match". With C > 0 the canaries also fail with `RunTampered`, and with a different n the server rejects the batch with `Malformed`. With the client, different settings can also give different counters; the server then answers `StaleCounter` in every slot. With C > 0, or with a different n, the application sees an error instead of a pair that never matches. With C = 0 and the same n, a difference shows only as a pair that never matches. A wrong setting therefore never produces a false match. The chain stores the settings and computes the cells of a position itself, so the application never passes a cell number. The chain also takes over from the pair key whether the peer was verified, and `ChainKey::peer_verified` reads it.
+`pet::chains` takes the settings of the pair in a `PetConfig`, which has no default values. `side_m` is the side length s of the hexagons, `radius_m` the detection radius d and `margin_m` the margin of the sticky rule, each as u32. K follows from them (section Candidate set), and C is the number of canaries. `not_after_unix_s` is the end of the chains, `slot_s` the slot of the sticky rule and `min_interval_s` the least time between two batches of a chain, at least `slot_s`, otherwise `InvalidConfig`. Every batch therefore starts a new slot. All eight enter `c_0`: the lengths and `slot_s` and `min_interval_s` as u32, K and C as one byte each, `not_after_unix_s` as u64. Both sides must use the same values. If they do not, their masks differ and every run reads "no match". With C > 0 the canaries also fail with `RunTampered`, and with a different n the server rejects the batch with `Malformed`. With the client, different settings can also give different counters; the server then answers `StaleCounter` in every slot. With C > 0, or with a different n, the application sees an error instead of a pair that never matches. With C = 0 and the same n, a difference shows only as a pair that never matches. A wrong setting therefore never produces a false match. A malicious peer can still make A read a match on purpose (section One run: a batch). The chain stores the settings and computes the cells of a position itself, so the application never passes a cell number. The chain also takes over from the pair key whether the peer was verified, and `ChainKey::peer_verified` reads it.
 
 A chain has an end. The application sets `not_after` when it starts the chains, at most 30 days later. After that `responder_batch` and `initiator_batch` fail with `Expired`, and the two parties run a new key exchange, which gives a new `k_AB`, a new `pair_id` and new chains. A stolen chain key ignores this limit, because its holder can compute the HMAC itself. The limit works because the honest side stops using the old chain. The device deletes the old chains only after the new exchange is confirmed, so an aborted exchange cannot cut the pair off. The server retires the old `pair_id` and never binds it again. The server key is renewed on the same schedule with an exchange of purpose `Server`.
 
@@ -438,7 +438,7 @@ The time of the last batch and the last cell are local to the chain and not part
 
 ### Random numbers
 
-FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. libproximity takes every random value directly from the generator of the operating system: key generation, encapsulation, ML-DSA signatures and the salts of the equality test. ECDSA signs deterministically and needs no random value. The library keeps no generator state of its own, so a fork or a restored VM snapshot cannot duplicate one inside it.
+FIPS 203 and FIPS 204 require random values from an approved generator with at least 256 bits of security strength. libproximity takes every random value directly from the generator of the operating system: key generation, encapsulation, ML-DSA signatures, and the salts, padding and values without a position of the equality test. ECDSA signs deterministically and needs no random value. The library keeps no generator state of its own, so a fork or a restored VM snapshot cannot duplicate one inside it.
 
 If the operating system delivers no random values, the call fails with `RandomFailure`. One call differs: the crate `ml-kem` accepts only a generator that cannot fail, so a failure during the ML-KEM encapsulation is a panic. The C ABI returns `Internal` for it, and WebAssembly traps. The library draws the ECDH value of the same encapsulation first and with error handling, so a generator that is down fails there.
 
@@ -467,13 +467,13 @@ Two ways let people detect a swapped key, and both lead to a verified peer. `ake
 | `Peer::verified_by_digits(peer, typed)` | Yes | At a distance, one device shows its own 30-digit block from `identity::own_digits`, and the person on the other side types it in. The call removes ASCII spaces and compares the rest in constant time with the block of `peer`. A difference fails with `KeyChanged` |
 | `Peer::unverified(peer)` | No | None, the key as the server delivered it |
 
-`own_digits` is meant for the own key. The library cannot stop an application from computing the block of a peer's key, with `own_digits` or from the safety number, and it cannot see where typed digits came from. A verified status therefore depends on the application asking the person to type the digits read from the peer's screen. `identity::safety_number` gives 60 digits that are the same on both sides, the two blocks sorted and joined. It is for display only and never leads to a verified status.
+`own_digits` is meant for the own key. The library cannot stop an application from computing the block of a peer's key with `own_digits`, and it cannot see where typed digits came from. A verified status therefore depends on the application asking the person to type the digits read from the peer's screen. `identity::safety_number` gives 60 digits that are the same on both sides, from a hash over both fingerprints, so it holds neither block and copying it gives nothing to type. It is for display only and never leads to a verified status.
 
-The exchange carries the status into the `PairKey` (`PairKey::peer_verified`), and the chains take it over (`ChainKey::peer_verified`). An unverified peer is accepted, so the application decides what it allows such a pair. A `PairKey` from `PairKey::from_bytes`, from an existing channel or an import, is always unverified.
+The exchange carries the status into the `PairKey` (`PairKey::peer_verified`), and the chains take it over (`ChainKey::peer_verified`). An unverified peer is accepted, so the application decides what it allows such a pair. A `PairKey` from `PairKey::from_bytes`, from an existing channel or an import, is always unverified and has the purpose the application names.
 
-For each identity key: `h_1 = SHA-512("libproximity/v1/safety-number" ‖ fp)` and `h_i = SHA-512(h_{i-1} ‖ fp)` up to `h_5200`, where fp is the fingerprint. The first 30 bytes of `h_5200` form six numbers of 5 bytes each, big-endian. Each is reduced modulo 100,000 and written with five digits. The two strings of 30 digits are sorted as text and joined.
+The block of one identity key: `h_1 = SHA-512("libproximity/v1/safety-number" ‖ fp)` and `h_i = SHA-512(h_{i-1} ‖ fp)` up to `h_5200`, where fp is the fingerprint. The first 30 bytes of `h_5200` form six numbers of 5 bytes each, big-endian. Each is reduced modulo 100,000 and written with five digits. The safety number: the two fingerprints sorted as byte strings, `fp_1 ≤ fp_2`, `h_1 = SHA-512("libproximity/v2/safety-number" ‖ fp_1 ‖ fp_2)` and `h_i = SHA-512(h_{i-1} ‖ fp_1 ‖ fp_2)` up to `h_5200`, then twelve numbers from the first 60 bytes in the same way.
 
-30 digits per key hold about 99 bits. Someone who wants a key of their own with the same digits must try about 2^99 keys, each with 5200 hash steps. A short code of 4 to 8 digits would not hold: the attacker can generate keys until the digits match. The construction follows the numeric fingerprint of Signal (libsignal, `fingerprint.rs`). It hashes the fingerprint instead of the key and no account identifier, because the library has no accounts. It is the project's own definition and not compatible with Signal.
+30 digits per key hold about 99 bits. Someone who wants a key of their own with the same block must try about 2^99 keys, each with 5200 hash steps. The 60 digits of the safety number hold about 199 bits. An attacker in the middle needs keys with the same number on both sides, a collision, which takes about 2^99 attempts of 5200 hash steps each. A short code of 4 to 8 digits would not hold: the attacker can generate keys until the digits match. The construction follows the numeric fingerprint of Signal (libsignal, `fingerprint.rs`). It hashes the fingerprint instead of the key and no account identifier, because the library has no accounts. It is the project's own definition and not compatible with Signal.
 
 The application pins the identity key of each contact. `identity::check_pin(pinned, peer)` returns the fingerprint to store, or fails with `KeyChanged` if the key differs from the pinned fingerprint. Without a pinned fingerprint it pins the key it is given. After `KeyChanged` the application stops the pairing. The only way back is a new `Peer::verified_by_qr` or `Peer::verified_by_digits` with the new key. The application must not offer a single tap that accepts the new key, because that is exactly what a server that swapped the key needs.
 
@@ -581,20 +581,21 @@ ake::respond(purpose: Purpose, own: &SecretBundle, own_signed: &SignedBundle, ow
              peer_signed: &SignedBundle, msg: &InitMsg, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>   // B
 ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, ConfirmMsg), Error>   // A, the pair_id comes from the exchange
 ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error>           // B
-PairKey::from_bytes(k: [u8; 32]) -> PairKey   // k_AB from an existing channel, unverified
+PairKey::from_bytes(k: [u8; 32], purpose: Purpose) -> PairKey   // a key from an existing channel or an import, unverified
+PairKey::purpose(&self) -> Purpose             // Peer for k_AB, Server for k_C
 PairKey::peer_verified(&self) -> bool          // the exchange ran with a verified Peer
 
 // pairing::pet: equality test after Narayanan et al., protocol 2, in batches, with the deviations from layer 3
 PetConfig { side_m: u32, radius_m: u32, margin_m: u32, slot_s: u32, canaries: u8, not_after_unix_s: u64, min_interval_s: u32 }
 PetConfig::max_candidates(&self) -> Result<u8, Error>                 // K, InvalidConfig for settings out of range
 pet::chains(k_ab: PairKey, pair_id: PairId, config: &PetConfig, now_unix_s: u64)
-    -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB, one chain per direction, at most 30 days
+    -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB of purpose Peer, one chain per direction, at most 30 days
 ChainKey::counter(&self) -> u64, ChainKey::direction(&self) -> u8, ChainKey::not_after_unix_s(&self) -> u64
 ChainKey::entries(&self) -> usize                                     // n = K + C
 ChainKey::peer_verified(&self) -> bool, ChainKey::tampered(&self) -> bool
 ChainKey::advance(&mut self, to_ctr: u64) -> Result<(), Error>        // deletes the old chain keys, on an error the chain stays as it was
 ChainKey::export(&self) -> Zeroizing<Vec<u8>>, ChainKey::from_bytes(bytes: &[u8]) -> Result<ChainKey, Error>   // keeps a chain across restarts
-ServerKey::new(k_c: PairKey, day0: u32) -> ServerKey                  // consumes k_C, key of the UTC day day0
+ServerKey::new(k_c: PairKey, day0: u32) -> Result<ServerKey, Error>  // consumes k_C of purpose Server, key of the UTC day day0
 ServerKey::advance(&mut self, now_unix_s: u64, grace_s: u32) -> Result<(), Error>   // client: grace_s 0, server: its setting, at most 3600
 ServerKey::day(&self) -> u32
 ServerKey::export(&self) -> Zeroizing<Vec<u8>>, ServerKey::from_bytes(bytes: &[u8]) -> Result<ServerKey, Error>
@@ -656,7 +657,7 @@ int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t pr
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
 
-/* Layer 3 and the release signature: only with the Cargo feature pairing, on by default. */
+/* Layer 3 and the release signature: only with the Cargo feature pairing, on by default in libproximity-ffi. */
 
 typedef struct lp_ake_state lp_ake_state;   /* opaque, contains secret values */
 typedef struct lp_chain lp_chain;           /* opaque, chain key of one direction */
@@ -664,8 +665,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
-#define LP_SECRET_KEY        3   /* a key from a key exchange or another channel, 32 bytes */
+#define LP_SECRET_KEY        3   /* k_AB from a key exchange of purpose LP_PURPOSE_PEER or another channel, 32 bytes */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER, 32 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -677,7 +679,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
    other value gives InvalidConfig (2). A pair key from another channel is loaded as 32 bytes with
-   LP_SECRET_KEY. */
+   LP_SECRET_KEY. An exported key keeps its purpose only through kind: load k_C with
+   LP_SECRET_SERVER_EXCHANGE_KEY, because lp_pet_chains refuses it and lp_pet_server_key_new refuses a pair
+   key (InvalidConfig). */
 
 int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
 int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
@@ -710,9 +714,9 @@ int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
    for LP_PEER_UNVERIFIED gives Malformed (3); a proof that does not match the peer's key gives KeyChanged (14).
    The agreed key, and the chains made from it, are verified only if the peer is.
 
-   lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY and the
-   identifier of the pair. lp_pet_chains takes both, lp_pet_server_key_new takes the key of an exchange with
-   the server. A state of the other role and a message of the wrong length or type give Malformed (3) and leave
+   lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY, or
+   LP_SECRET_SERVER_EXCHANGE_KEY for LP_PURPOSE_SERVER, and the identifier of the pair. lp_pet_chains takes
+   both, lp_pet_server_key_new takes the key of an exchange with the server. A state of the other role and a message of the wrong length or type give Malformed (3) and leave
    the state as it was. Any other message uses up the state, which must still be freed: after
    ConfirmationFailed (7) the exchange starts again. */
 
@@ -737,7 +741,8 @@ void    lp_ake_state_free(lp_ake_state *state);
 
 /* Takes the key of an exchange of purpose LP_PURPOSE_SERVER out of k_c: the handle is used up and must still
    be freed. day0 is the UTC day of the exchange, unix_s / 86400, the same on client and server. server_key_out
-   is a secret of the kind LP_SECRET_SERVER_KEY. On an error k_c keeps the key. */
+   is a secret of the kind LP_SECRET_SERVER_KEY. A key of purpose LP_PURPOSE_PEER gives InvalidConfig (2). On
+   an error k_c keeps the key. */
 int32_t lp_pet_server_key_new(lp_secret *k_c, uint32_t day0, lp_secret **server_key_out);
 /* Moves the key to the UTC day of now_unix_s. grace_s: time after midnight for which the key of the previous day
    stays, at most 3600; a client passes 0. InvalidConfig (2) for a larger grace_s, Expired (11) more than 400
@@ -765,8 +770,8 @@ typedef struct {
    InvalidConfig (2) for settings out of range. */
 int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
 /* Takes the pair key out of k_ab: the handle is used up and must still be freed. The chain of direction 0 is for
-   runs in which the side that started the key exchange responds. On an error, for example InvalidConfig (2),
-   k_ab keeps the key. */
+   runs in which the side that started the key exchange responds. A key of purpose LP_PURPOSE_SERVER gives
+   InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       lp_chain **dir0_out, lp_chain **dir1_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)
@@ -859,7 +864,7 @@ void    lp_buffer_free(lp_buffer buf);
 
 The functions for `limits` follow the same pattern. `lp_limits_check_move` takes a `StickyCell` as bytes, and `lp_limits_check_query` takes no cell.
 
-Layer 3 and the release signature exist only in a library built with the Cargo feature `pairing`, which is on by default. The browser package builds the C ABI without it, so a web page has layers 1 and 2 only. A peer is passed to `lp_ake_start` and `lp_ake_respond` as a kind (`LP_PEER_UNVERIFIED`, `LP_PEER_QR`, `LP_PEER_DIGITS`) and a proof; a proof that does not match gives `KeyChanged` and never falls back to an unverified peer. `lp_pet_server_register` and `lp_pet_server_claim` write zeros to their outputs when they bind nothing.
+Layer 3 and the release signature exist only in a library built with the Cargo feature `pairing`. It is on by default in the crate `libproximity-ffi` and off in the crate `libproximity`. The browser package builds the C ABI without it, so a web page has layers 1 and 2 only. A peer is passed to `lp_ake_start` and `lp_ake_respond` as a kind (`LP_PEER_UNVERIFIED`, `LP_PEER_QR`, `LP_PEER_DIGITS`) and a proof; a proof that does not match gives `KeyChanged` and never falls back to an unverified peer. `lp_pet_server_register` and `lp_pet_server_claim` write zeros to their outputs when they bind nothing.
 
 ### Message format
 
@@ -952,6 +957,7 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - The cell itself remains visible. The KU Leuven study considers even a grid of about 111 m insufficient in sparsely populated areas. The application chooses the cell size per region.
 - The promise of layer 1 holds for a single query. A cell change reveals that a device crossed a boundary. The margin at a cell change only prevents the flipping. The fixed points in time only hide when within the slot the change happened.
 - In layer 3, an authorized peer can test any cells, K guesses per batch from B, without a spoofed position. The minimum interval, which is also the schedule of the client, and the end of the chain slow that down and limit how long it lasts. They do not prevent it. A peer finds B's cell within a few runs, a hexagon of side s or a larger merged cell (section Query budget).
+- A modified application of A sees which entry of a run matched, because A knows the masks `k2_i`. It learns B's hexagon in the run that hits it, and within ρ of B in one run, not only that B is close. `finish` reports one bit, but nothing inside the library can stop a changed client. Hiding the entry needs another protocol, for example one in which the server shuffles the entries or a private set intersection.
 - A peer that tests often sees each change of B's cell. Version 1 of layer 3 had no margin and no slots and showed each change at the moment it happened, at a resolution of one sixth of a hexagon. Mitigated by the sticky rule and the single grid: B's cell changes at most once per `slot_s` and only beyond the margin, and the area a peer ends in is a whole hexagon (section Sticky cells in layer 3). The change itself stays visible.
 - With the client, A's result refers to B's batch of the previous slot of the schedule, so a match can refer to where B was up to two `min_interval_s` earlier, and a peer that just came within d is found one slot later. Mitigated: `min_interval_s ≥ slot_s` keeps B from sending a cell it has left by more than the margin.
 - The values of K come from a sampled search over 16 side lengths and a set of latitudes, not from a proof for every side length and position. A larger set fails with `Internal` and never drops a cell, but a pair with such settings would then fail at those positions.

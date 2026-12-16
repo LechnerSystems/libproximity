@@ -93,6 +93,7 @@ pub struct RespState {
     k_ab: Zeroizing<[u8; 32]>,
     expected_confirmation: Zeroizing<[u8; 32]>,
     pair_id: PairId,
+    purpose: Purpose,
     peer_verified: bool,
 }
 
@@ -181,6 +182,7 @@ pub fn respond(
             k_ab,
             expected_confirmation,
             pair_id: pair_id(&transcript),
+            purpose,
             peer_verified: peer.is_verified(),
         },
         RespMsg::build(&[&c, &c_a, &tag[..]]),
@@ -225,7 +227,7 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     );
     // `state` is dropped here: the ephemeral key is erased after the exchange (SP 800-227, RS6).
     Ok((
-        PairKey::from_exchange(k_ab, state.peer_verified),
+        PairKey::from_exchange(k_ab, state.purpose, state.peer_verified),
         pair_id(&transcript),
         ConfirmMsg::build(&[&tag[..]]),
     ))
@@ -237,7 +239,7 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
         return Err(Error::ConfirmationFailed);
     }
     Ok((
-        PairKey::from_exchange(state.k_ab.clone(), state.peer_verified),
+        PairKey::from_exchange(state.k_ab.clone(), state.purpose, state.peer_verified),
         state.pair_id,
     ))
 }
@@ -385,6 +387,43 @@ mod tests {
         assert_ne!(*key.export(), *key_a.export());
         assert_ne!(pair, pair_a);
         assert!(!key_a.peer_verified() && !key_b.peer_verified());
+        assert_eq!(
+            (key_a.purpose(), key_b.purpose()),
+            (Purpose::Peer, Purpose::Peer)
+        );
+    }
+
+    /// The key of an exchange with the server carries the purpose `Server` on both sides.
+    #[test]
+    fn the_key_carries_the_purpose_of_the_exchange() {
+        let (a, b) = (party(), party());
+        let (init_state, init) = start(
+            Purpose::Server,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.peer,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (resp_state, resp) = respond(
+            Purpose::Server,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.peer,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        let (key_a, _, confirmation) = finish(init_state, &resp).unwrap();
+        let (key_b, _) = confirm(resp_state, &confirmation).unwrap();
+        assert_eq!(
+            (key_a.purpose(), key_b.purpose()),
+            (Purpose::Server, Purpose::Server)
+        );
     }
 
     /// Each side carries its own check of the other into its pair key. The status is local and stays out

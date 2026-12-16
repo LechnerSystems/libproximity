@@ -26,7 +26,9 @@ const TYPE_IDENTITY_KEY: u8 = 0x01;
 const TYPE_SIGNED_BUNDLE: u8 = 0x02;
 const TYPE_IDENTITY_SECRET: u8 = 0x0F;
 const SAFETY_NUMBER_LABEL: &[u8] = b"libproximity/v1/safety-number";
-/// Hash steps per key. They make every attempt to find a key with the same digits 5200 times more expensive.
+/// Label of the safety number of two keys. Version 1 joined the two 30-digit blocks of the keys.
+const SAFETY_PAIR_LABEL: &[u8] = b"libproximity/v2/safety-number";
+/// Hash steps per number. They make every attempt to find a key with the same digits 5200 times more expensive.
 const SAFETY_NUMBER_ROUNDS: usize = 5200;
 
 const BUNDLE_LEN: usize = HEADER_LEN + KEM_LEN;
@@ -117,15 +119,21 @@ impl IdentityKey {
 ///
 /// Two people compare it at a distance, for example by reading it out, and so detect a server that swapped
 /// a key. In person, scanning a QR code with [`IdentityKey::fingerprint`] is simpler. A shorter code would
-/// not hold: someone could generate keys until a few digits match. The 30 digits per key make that cost
-/// about 2^99 keys.
+/// not hold: someone could generate keys until a few digits match. The 60 digits make that cost about 2^99
+/// keys.
 ///
-/// The number is for display only and never leads to a verified status. That needs
-/// [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`].
+/// The digits come from a hash over both fingerprints, so they hold neither key's block of [`own_digits`]:
+/// copying them gives nothing to type into [`Peer::verified_by_digits`]. The number is for display only and
+/// never leads to a verified status. That needs [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`].
 pub fn safety_number(own: &IdentityKey, peer: &IdentityKey) -> String {
-    let mut parts = [digits(&own.fingerprint()), digits(&peer.fingerprint())];
-    parts.sort();
-    parts.concat()
+    pair_digits(&own.fingerprint(), &peer.fingerprint())
+}
+
+/// 60 digits of two fingerprints in sorted order: `SAFETY_NUMBER_ROUNDS` steps of SHA-512 over the label
+/// and both fingerprints, then the first 60 bytes as twelve 5-byte numbers, each modulo 100,000.
+fn pair_digits(a: &[u8; 48], b: &[u8; 48]) -> String {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    stretched(SAFETY_PAIR_LABEL, &[first, second], 12)
 }
 
 /// The 30-digit block of the own key, for display on the own screen. The peer types it into
@@ -207,15 +215,23 @@ impl Peer {
 /// 30 digits of one key: `SAFETY_NUMBER_ROUNDS` steps of SHA-512 over the fingerprint, then the first 30
 /// bytes as six 5-byte numbers, each modulo 100,000.
 fn digits(fingerprint: &[u8; 48]) -> String {
-    let mut h = Sha512::new_with_prefix(SAFETY_NUMBER_LABEL)
-        .chain_update(fingerprint)
-        .finalize();
+    stretched(SAFETY_NUMBER_LABEL, &[fingerprint], 6)
+}
+
+/// `5 · blocks` digits: `h_1 = SHA-512(label ‖ parts)`, `h_j = SHA-512(h_(j-1) ‖ parts)` up to
+/// `SAFETY_NUMBER_ROUNDS`, then `blocks` 5-byte numbers of the last hash, each modulo 100,000.
+fn stretched(label: &[u8], parts: &[&[u8; 48]], blocks: usize) -> String {
+    let hash = |prefix: &[u8]| {
+        parts
+            .iter()
+            .fold(Sha512::new_with_prefix(prefix), |h, p| h.chain_update(p))
+            .finalize()
+    };
+    let mut h = hash(label);
     for _ in 1..SAFETY_NUMBER_ROUNDS {
-        h = Sha512::new_with_prefix(h)
-            .chain_update(fingerprint)
-            .finalize();
+        h = hash(&h);
     }
-    h[..30]
+    h[..5 * blocks]
         .chunks(5)
         .map(|chunk| {
             let n = chunk.iter().fold(0u64, |acc, &b| acc << 8 | u64::from(b));
@@ -426,9 +442,13 @@ mod safety_number_tests {
     /// Computed outside the library from the definition in the whitepaper.
     #[test]
     fn digits_have_known_answers() {
+        // Computed with Python's hashlib from the formula in the doc comments.
+        const PAIR_DIGITS: &str = "166117292790081042852900266560733725095492966155365693205362";
         let a: [u8; 48] = core::array::from_fn(|i| i as u8);
         assert_eq!(digits(&a), "240229452204253203710453067773");
         assert_eq!(digits(&[0xff; 48]), "483519751905531968953439548561");
+        assert_eq!(pair_digits(&a, &[0xff; 48]), PAIR_DIGITS);
+        assert_eq!(pair_digits(&[0xff; 48], &a), PAIR_DIGITS);
     }
 
     #[test]
@@ -439,9 +459,10 @@ mod safety_number_tests {
         assert_eq!(number.len(), 60);
         assert!(number.bytes().all(|c| c.is_ascii_digit()));
         assert_eq!(number, safety_number(&b, &a));
-        // The smaller half comes first.
-        let (x, y) = (digits(&a.fingerprint()), digits(&b.fingerprint()));
-        assert_eq!(number, if x < y { x + &y } else { y + &x });
+        // Neither block that verified_by_digits accepts appears in the number.
+        for key in [&a, &b] {
+            assert!(!number.contains(&own_digits(key)));
+        }
         let (c, _) = generate().unwrap();
         assert_ne!(number, safety_number(&a, &c));
     }

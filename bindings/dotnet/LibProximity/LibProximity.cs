@@ -209,11 +209,14 @@ public enum SecretKind
     /// <summary>The secret of a KEM key pair.</summary>
     Kem = 2,
 
-    /// <summary>A key from a key exchange or another channel, 32 bytes.</summary>
+    /// <summary>The pair key from a key exchange of purpose Peer or another channel, 32 bytes.</summary>
     Key = 3,
 
     /// <summary>The daily server key of the equality test, from <see cref="Pet.NewServerKey"/>.</summary>
     ServerKey = 4,
+
+    /// <summary>The key from a key exchange of purpose Server, 32 bytes. Only <see cref="Pet.NewServerKey"/> takes it.</summary>
+    ServerExchangeKey = 5,
 }
 
 /// <summary>What a key exchange is for. Both sides must name the same purpose.</summary>

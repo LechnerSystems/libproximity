@@ -141,10 +141,12 @@ pub enum SecretKind {
     Identity = 1,
     /// The secret of a KEM key pair.
     Kem = 2,
-    /// A key from a key exchange or another channel, 32 bytes.
+    /// The pair key from a key exchange of purpose `Peer` or another channel, 32 bytes.
     Key = 3,
     /// The daily server key of the equality test, from `petServerKeyNew`.
     ServerKey = 4,
+    /// The key from a key exchange of purpose `Server`, 32 bytes. Only `petServerKeyNew` takes it.
+    ServerExchangeKey = 5,
 }
 
 /// What a key exchange is for. Both sides must name the same purpose.

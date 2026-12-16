@@ -57,25 +57,34 @@ pub(crate) const ECDSA_SIG_LEN: usize = 96;
 /// Version, suite and type.
 pub(crate) const HEADER_LEN: usize = 3;
 
-/// A 256-bit symmetric key: the pair key `k_AB` or the key a client shares with the server.
+/// A 256-bit symmetric key: the pair key `k_AB` or the key `k_C` a client shares with the server. The key
+/// carries its [`Purpose`](ake::Purpose): [`pet::chains`] takes only a `Peer` key and
+/// [`pet::ServerKey::new`] only a `Server` key, so the key the server knows never becomes a pair key.
 /// Erased when dropped. It leaves the library only through [`PairKey::export`]. A clone is erased on its own.
 #[derive(Clone)]
 pub struct PairKey {
     key: Zeroizing<[u8; 32]>,
+    purpose: ake::Purpose,
     /// The key exchange ran with a peer whose identity key was checked by QR code or typed digits.
     peer_verified: bool,
 }
 
 impl PairKey {
-    /// A key from an existing end-to-end encrypted channel, or a previously exported key. Such a key counts
-    /// as unverified: the export does not carry the verification.
-    pub fn from_bytes(mut k: [u8; 32]) -> PairKey {
+    /// A key of `purpose` from an existing end-to-end encrypted channel, or a previously exported key. Such a
+    /// key counts as unverified: the export does not carry the verification.
+    pub fn from_bytes(mut k: [u8; 32], purpose: ake::Purpose) -> PairKey {
         let key = PairKey {
             key: Zeroizing::new(k),
+            purpose,
             peer_verified: false,
         };
         k.zeroize();
         key
+    }
+
+    /// What the key is for: `Peer` for `k_AB`, `Server` for `k_C`.
+    pub fn purpose(&self) -> ake::Purpose {
+        self.purpose
     }
 
     /// Explicit export, for example into the platform's key store.
@@ -88,10 +97,18 @@ impl PairKey {
         self.peer_verified
     }
 
-    /// The key from a key exchange, with the verification state of its peer.
+    /// The key from a key exchange of `purpose`, with the verification state of its peer.
     /// Takes the key in its erasing wrapper, so no plain copy is left behind.
-    pub(crate) fn from_exchange(key: Zeroizing<[u8; 32]>, peer_verified: bool) -> PairKey {
-        PairKey { key, peer_verified }
+    pub(crate) fn from_exchange(
+        key: Zeroizing<[u8; 32]>,
+        purpose: ake::Purpose,
+        peer_verified: bool,
+    ) -> PairKey {
+        PairKey {
+            key,
+            purpose,
+            peer_verified,
+        }
     }
 
     pub(crate) fn bytes(&self) -> &[u8; 32] {

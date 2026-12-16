@@ -117,7 +117,7 @@ Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
 static Secret ServerKey(byte fill)
 {
-    using var kC = Secret.FromBytes(SecretKind.Key, Enumerable.Repeat(fill, 32).ToArray());
+    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, Enumerable.Repeat(fill, 32).ToArray());
     return Pet.NewServerKey(kC, (uint)(now / 86_400));
 }
 using var aliceServerKey = ServerKey(1);

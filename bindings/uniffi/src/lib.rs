@@ -189,10 +189,12 @@ pub enum SecretKind {
     Identity,
     /// The secret of a KEM key pair.
     Kem,
-    /// A key from a key exchange or another channel, 32 bytes.
+    /// The pair key from a key exchange of purpose `Peer` or another channel, 32 bytes.
     Key,
     /// The daily server key of the equality test, from `pet_server_key_new`.
     ServerKey,
+    /// The key from a key exchange of purpose `Server`, 32 bytes. Only `pet_server_key_new` takes it.
+    ServerExchangeKey,
 }
 
 /// What a key exchange is for. Both sides must name the same purpose.
@@ -468,6 +470,7 @@ impl Secret {
             SecretKind::Kem => bridge::SECRET_KEM,
             SecretKind::Key => bridge::SECRET_KEY,
             SecretKind::ServerKey => bridge::SECRET_SERVER_KEY,
+            SecretKind::ServerExchangeKey => bridge::SECRET_SERVER_EXCHANGE_KEY,
         };
         Ok(secret(bridge::Secret::import(kind, &mut bytes)?))
     }
@@ -890,7 +893,7 @@ mod tests {
     #[test]
     fn one_secret_for_both_keys_does_not_block() {
         let key = |byte| {
-            let k_c = Secret::from_bytes(SecretKind::Key, vec![byte; 32]).unwrap();
+            let k_c = Secret::from_bytes(SecretKind::ServerExchangeKey, vec![byte; 32]).unwrap();
             pet_server_key_new(k_c, 19_675).unwrap()
         };
         let (a, b) = (key(1), key(2));

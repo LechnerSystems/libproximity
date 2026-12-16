@@ -48,10 +48,13 @@ enum Secret {
 pub const LP_SECRET_IDENTITY: u8 = 1;
 /// Kind of a secret: the secret of a KEM key pair.
 pub const LP_SECRET_KEM: u8 = 2;
-/// Kind of a secret: a key from a key exchange or another channel, 32 bytes.
+/// Kind of a secret: the pair key `k_AB` from a key exchange of purpose `LP_PURPOSE_PEER` or another
+/// channel, 32 bytes.
 pub const LP_SECRET_KEY: u8 = 3;
 /// Kind of a secret: the daily server key of the equality test.
 pub const LP_SECRET_SERVER_KEY: u8 = 4;
+/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, 32 bytes.
+pub const LP_SECRET_SERVER_EXCHANGE_KEY: u8 = 5;
 
 /// Purpose of a key exchange: two parties agree on a pair key.
 pub const LP_PURPOSE_PEER: u8 = 1;
@@ -168,7 +171,9 @@ unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
 
 /// Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
 /// value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-/// `LP_SECRET_KEY`.
+/// `LP_SECRET_KEY`. An exported key keeps its purpose only through `kind`: load `k_C` with
+/// `LP_SECRET_SERVER_EXCHANGE_KEY`, because `lp_pet_chains` refuses it and `lp_pet_server_key_new` refuses a
+/// pair key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_secret_import(
     kind: u8,
@@ -182,9 +187,14 @@ pub unsafe extern "C" fn lp_secret_import(
         let secret = match kind {
             LP_SECRET_IDENTITY => Secret::Identity(IdentitySecret::from_bytes(data)?),
             LP_SECRET_KEM => Secret::Kem(SecretBundle::from_bytes(data)?),
-            LP_SECRET_KEY => {
+            LP_SECRET_KEY | LP_SECRET_SERVER_EXCHANGE_KEY => {
                 let key = <[u8; 32]>::try_from(data).map_err(|_| Error::Malformed)?;
-                Secret::Key(Some(PairKey::from_bytes(key)))
+                let purpose = if kind == LP_SECRET_KEY {
+                    Purpose::Peer
+                } else {
+                    Purpose::Server
+                };
+                Secret::Key(Some(PairKey::from_bytes(key, purpose)))
             }
             LP_SECRET_SERVER_KEY => Secret::Server(ServerKey::from_bytes(data)?),
             _ => return Err(Error::InvalidConfig),
@@ -536,7 +546,8 @@ pub unsafe extern "C" fn lp_ake_respond(
     })
 }
 
-/// A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, `pair_id_out` the
+/// A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, or
+/// `LP_SECRET_SERVER_EXCHANGE_KEY` for the purpose `LP_PURPOSE_SERVER`, `pair_id_out` the
 /// 16 bytes of the identifier of the pair.
 ///
 /// A state of the other role and a message of the wrong length or type give `Malformed` (3) and leave the
@@ -607,7 +618,7 @@ pub unsafe extern "C" fn lp_ake_state_free(state: *mut lp_ake_state) {
 /// Starts the daily server key from the key of an exchange of purpose `LP_PURPOSE_SERVER` and takes that
 /// key out of `k_c`: the handle is used up and must still be freed. `day0` is the UTC day of the exchange,
 /// `floor(unix_s / 86400)`, the same on client and server. `server_key_out` is a secret of the kind
-/// `LP_SECRET_SERVER_KEY`.
+/// `LP_SECRET_SERVER_KEY`. A key of purpose `LP_PURPOSE_PEER` gives `InvalidConfig` (2) and stays in `k_c`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_key_new(
     k_c: *mut lp_secret,
@@ -616,7 +627,7 @@ pub unsafe extern "C" fn lp_pet_server_key_new(
 ) -> i32 {
     run(|| unsafe {
         required(&[server_key_out.cast()])?;
-        let key = take_key(k_c, |k| Ok(ServerKey::new(k, day0)))?;
+        let key = take_key(k_c, |k| ServerKey::new(k, day0))?;
         server_key_out.write(handle(lp_secret(Secret::Server(key))));
         Ok(())
     })
@@ -672,7 +683,8 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 
 /// Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
 /// be freed. `pair_id` has 16 bytes and comes from the key exchange. The chains are verified if the key
-/// exchange ran with a verified peer. On an error, for example `InvalidConfig` (2), `k_ab` keeps the key.
+/// exchange ran with a verified peer. A key of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an
+/// error, for example `InvalidConfig` (2), `k_ab` keeps the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut lp_secret,

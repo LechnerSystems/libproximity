@@ -22,7 +22,10 @@ import sys
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v2")
 
 P = 2**32 + 15
-PAD, CAN = 2**32 + 1, 2**32 + 2
+CAN = 2**32 + 2
+# A's padding is random in [PAD_BASE, PAD_BASE + 2^29); every cell lies below PAD_BASE. The files fix the k-th
+# entry that is not a canary to PAD_BASE + k.
+PAD_BASE = 180 * 2**24
 
 # Domain labels of the chain derivation and of the equality test.
 CHAIN_LABEL = b"libproximity/v4/chain"
@@ -156,7 +159,7 @@ def run(ctr, salt, b_value, cands):
         if i in can:
             a.append(CAN)
         else:
-            a.append(cands[k] if k < len(cands) else PAD)
+            a.append(cands[k] if k < len(cands) else PAD_BASE + k)
             k += 1
     ma = [(a[i] + mk[i][0]) % P for i in range(n)]
     m = [(r[i] * ma[i] - mb[i]) % P for i in range(n)]
@@ -220,9 +223,9 @@ pos = old["position_run.json"]["intermediate"]
 # library-only: the salt is random, so it is the one of a recorded library run.
 salt = X(pos["salt"])
 # library-only: B's sticky cell and A's candidate cells come from the hexagon geometry. A's cells are the
-# entries of `a` below 2^32 in entry order, which is the order the library lists them in.
+# entries of `a` below PAD_BASE in entry order, which is the order the library lists them in.
 cell = pos["responder_cell"]
-cands = [v for v in pos["a"] if v < 2**32]
+cands = [v for v in pos["a"] if v < PAD_BASE]
 ctr = 1
 inter, mb, ma, m, result = run(ctr, salt, cell, cands)
 files["position_run.json"] = {
