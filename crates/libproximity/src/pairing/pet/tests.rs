@@ -39,13 +39,19 @@ const GRAZ: LatLng = LatLng {
 /// The server keys of A and of B on day `DAY`.
 fn keys() -> (ServerKey, ServerKey) {
     (
-        ServerKey::new(PairKey::from_bytes([0x44; 32]), DAY),
-        ServerKey::new(PairKey::from_bytes([0x22; 32]), DAY),
+        ServerKey::new(PairKey::from_bytes([0x44; 32], Purpose::Server), DAY).unwrap(),
+        ServerKey::new(PairKey::from_bytes([0x22; 32], Purpose::Server), DAY).unwrap(),
     )
 }
 
 fn chains_with(config: &PetConfig, pair_id: PairId) -> (ChainKey, ChainKey) {
-    super::chains(PairKey::from_bytes([0x11; 32]), pair_id, config, AT).unwrap()
+    super::chains(
+        PairKey::from_bytes([0x11; 32], Purpose::Peer),
+        pair_id,
+        config,
+        AT,
+    )
+    .unwrap()
 }
 
 /// The chain after a step to `counter`.
@@ -57,6 +63,28 @@ fn at(mut chain: ChainKey, counter: u64) -> ChainKey {
 /// The chain of direction 0 at `counter`, as each of the two devices holds it.
 fn chain_at(counter: u64) -> ChainKey {
     at(chains_with(&CONFIG, PAIR).0, counter)
+}
+
+/// B's batch with the value `b` in every entry that is not a canary.
+fn respond(
+    chain: &mut ChainKey,
+    day_key: &[u8; 32],
+    day: u32,
+    b: u64,
+    canary: u64,
+    salt: [u8; 16],
+) -> Result<ResponderBatch, Error> {
+    super::respond(chain, day_key, day, &[b; MAX_ENTRIES], canary, salt)
+}
+
+/// A's batch for the candidates `set`, with fresh random padding as in [`initiator_batch`].
+fn ask(
+    chain: &mut ChainKey,
+    day_key: &[u8; 32],
+    day: u32,
+    set: &[u32],
+) -> Result<InitiatorBatch, Error> {
+    super::ask(chain, day_key, day, set, &*fill(PAD_BASE)?)
 }
 
 /// One run in direction 0 with B's value `b` and A's candidates. Returns what A learns.
@@ -106,7 +134,13 @@ fn fresh(config: &PetConfig) -> (ChainKey, ChainKey) {
 #[test]
 fn chains_need_a_valid_config() {
     let start = |config: PetConfig| {
-        super::chains(PairKey::from_bytes([1; 32]), PAIR, &config, AT).map(|_| ())
+        super::chains(
+            PairKey::from_bytes([1; 32], Purpose::Peer),
+            PAIR,
+            &config,
+            AT,
+        )
+        .map(|_| ())
     };
     assert_eq!(start(CONFIG), Ok(()));
     let lifetime = PetConfig {
@@ -221,19 +255,87 @@ fn close_parties_match_at_every_seam() {
     }
 }
 
-/// PAD, NOWHERE and CANARY never match a cell, and B without a position never matches A's padding.
+/// The padding, the values without a position and CANARY never match a cell, and B without a position never
+/// matches A's padding.
 #[test]
 fn dummies_never_match() {
-    assert!(u64::from(u32::MAX) < PAD && PAD < CANARY && CANARY < NOWHERE && NOWHERE < P);
+    assert!(u64::from(u32::MAX) < CANARY && CANARY < P);
     let set = [7, 9, 11, 13];
     assert_eq!(run(7, &set, 1), Ok(true));
-    assert_eq!(run(NOWHERE, &set, 1), Ok(false));
     assert_eq!(run(7, &[], 1), Ok(false));
-    assert_eq!(run(NOWHERE, &[], 2), Ok(false));
     for (b, a) in [(None, Some(VIENNA)), (Some(VIENNA), None), (None, None)] {
         let (mut b_chain, mut a_chain) = fresh(&CONFIG);
         assert_eq!(run_at(&mut b_chain, &mut a_chain, b, a, AT), Ok(false));
     }
+}
+
+/// A malicious B cannot force a match by sending a guess of A's padding instead of a cell, whatever the number
+/// of A's candidates. The former fixed padding `2^32 + 1` matched every unused entry.
+#[test]
+fn a_peer_cannot_guess_the_padding() {
+    let (pads, nowhere) = (fill(PAD_BASE).unwrap(), fill(NOWHERE_BASE).unwrap());
+    assert!(pads.iter().all(|x| (PAD_BASE..NOWHERE_BASE).contains(x)));
+    assert!(
+        nowhere
+            .iter()
+            .all(|x| (NOWHERE_BASE..NOWHERE_BASE + FILL_RANGE).contains(x))
+    );
+    assert_ne!(*pads, *fill(PAD_BASE).unwrap());
+    for guess in [(1 << 32) + 1, PAD_BASE, NOWHERE_BASE - 1, NOWHERE_BASE] {
+        assert_eq!(run(guess, &[], 1), Ok(false));
+        assert_eq!(run(guess, &[123_456], 1), Ok(false));
+    }
+}
+
+/// A malicious A cannot test whether B has no position: B's values then are fresh per entry.
+#[test]
+fn a_peer_cannot_detect_a_missing_position() {
+    let (ka, kb) = keys();
+    let from_b = super::respond(
+        &mut chain_at(1),
+        kb.current(),
+        DAY,
+        &fill(NOWHERE_BASE).unwrap(),
+        CANARY,
+        [5; 16],
+    )
+    .unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let guesses = [NOWHERE_BASE as u32, (NOWHERE_BASE + FILL_RANGE - 1) as u32];
+    let mut a_chain = chain_at(1);
+    let question = ask(&mut a_chain, ka.current(), DAY, &guesses).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(finish(&mut a_chain, &answer), Ok(false));
+}
+
+/// An answer at a counter at which A sent no batch fails with `StaleCounter` and leaves the chain usable.
+#[test]
+fn an_answer_without_an_own_batch_is_refused() {
+    let (ka, kb) = keys();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let question = ask(&mut chain_at(1), ka.current(), DAY, &[8]).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    // A's own chain at counter 1 never sent a batch.
+    let mut a_chain = chain_at(1);
+    let before = a_chain.export();
+    assert_eq!(finish(&mut a_chain, &answer), Err(Error::StaleCounter));
+    assert_eq!(a_chain.export(), before);
+    let question = ask(&mut a_chain, ka.current(), DAY, &[7]).unwrap();
+    let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
+    assert_eq!(finish(&mut a_chain, &answer), Ok(true));
+}
+
+/// The key the server knows never becomes a pair key, and a pair key never reaches the server.
+#[test]
+fn keys_are_used_only_for_their_purpose() {
+    let k_c = PairKey::from_bytes([0x44; 32], Purpose::Server);
+    assert_eq!(
+        super::chains(k_c, PAIR, &CONFIG, AT).unwrap_err(),
+        Error::InvalidConfig
+    );
+    let k_ab = PairKey::from_bytes([0x11; 32], Purpose::Peer);
+    assert_eq!(ServerKey::new(k_ab, DAY).unwrap_err(), Error::InvalidConfig);
 }
 
 #[test]
@@ -653,7 +755,7 @@ fn b_holds_its_cell() {
 
 #[test]
 fn chains_carry_the_verification_of_the_peer() {
-    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), true);
+    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true);
     let (chain, other) = super::chains(verified, PAIR, &CONFIG, AT).unwrap();
     assert!(chain.peer_verified() && other.peer_verified());
     assert!(
@@ -666,7 +768,7 @@ fn chains_carry_the_verification_of_the_peer() {
     // The verification does not enter the key: both sides may differ in it.
     let (unverified, _) = chains_with(&CONFIG, PAIR);
     let (verified, _) = super::chains(
-        PairKey::from_exchange(Zeroizing::new([0x11; 32]), true),
+        PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true),
         PAIR,
         &CONFIG,
         AT,
@@ -1090,13 +1192,16 @@ fn formats_have_known_answers() {
              3cd8f55e77"
         )
     );
-    let question = ask(&mut a_chain, ka.current(), DAY, &[7, 9]).unwrap();
+    // The padding is random; here the k-th entry that is not a canary gets PAD_BASE + k, as in
+    // test-vectors/v2/batch_run.json.
+    let pads: [u64; MAX_ENTRIES] = core::array::from_fn(|i| PAD_BASE + i as u64);
+    let question = super::ask(&mut a_chain, ka.current(), DAY, &[7, 9], &pads).unwrap();
     assert_eq!(
         question.as_bytes(),
         hex(
             "02130303030303030303030303030303030300000000000000000200004cdb0600c07f\
-             e0d6003911a495009cb220be00798a8a2e00702b06820089ffccdfafe16af99cd94988\
-             4c9321bb98d040624b650c09c2ff91c47bf55457013fd176"
+             e0d6003911a495009cb220be00798a8a2e00242b0683003dffcce14f12006588e34357\
+             b69ecedd61bb4a783b9c80b3405bf153d601b3f3b6300c2c"
         )
     );
     let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
@@ -1113,7 +1218,7 @@ fn formats_have_known_answers() {
         answer.as_bytes(),
         hex(
             "02140303030303030303030303030303030300000000000000000206005bbd9ec2001b\
-             988e000094baa2d7009003f6cf00b3f709ef00d0378b2d"
+             988e000094baa2d7009003f6cf00410b1f3b0054782c2c"
         )
     );
     assert_eq!(finish(&mut a_chain, &answer), Ok(true));
@@ -1165,7 +1270,7 @@ fn exchange(a: &Party, b: &Party) -> (ake::InitMsg, ake::RespMsg, PairId) {
 fn a_pair_binds_once_both_identities_registered() {
     let (alice, bob, mallory) = (party(), party(), party());
     let (ka, kb) = keys();
-    let km = ServerKey::new(PairKey::from_bytes([0x66; 32]), DAY);
+    let km = ServerKey::new(PairKey::from_bytes([0x66; 32], Purpose::Server), DAY).unwrap();
     let (init, resp, pair_id) = exchange(&alice, &bob);
     let from_alice = registration(&ka, &alice.id, &bob.id, &init, &resp);
     let from_bob = registration(&kb, &alice.id, &bob.id, &init, &resp);

@@ -409,7 +409,7 @@ pub(super) mod tests {
             },
         )
         .unwrap();
-        assert!(u64::from(largest) < 180 << 24);
+        assert!(u64::from(largest) < super::super::PAD_BASE);
     }
 
     #[test]

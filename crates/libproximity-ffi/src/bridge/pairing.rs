@@ -15,7 +15,8 @@ pub use crate::{
     LP_PEER_DIGITS as PEER_DIGITS, LP_PEER_QR as PEER_QR, LP_PEER_UNVERIFIED as PEER_UNVERIFIED,
     LP_PURPOSE_PEER as PURPOSE_PEER, LP_PURPOSE_SERVER as PURPOSE_SERVER,
     LP_SECRET_IDENTITY as SECRET_IDENTITY, LP_SECRET_KEM as SECRET_KEM,
-    LP_SECRET_KEY as SECRET_KEY, LP_SECRET_SERVER_KEY as SECRET_SERVER_KEY,
+    LP_SECRET_KEY as SECRET_KEY, LP_SECRET_SERVER_EXCHANGE_KEY as SECRET_SERVER_EXCHANGE_KEY,
+    LP_SECRET_SERVER_KEY as SECRET_SERVER_KEY,
 };
 
 /// A secret key that stays inside the library: an identity secret, the secret of a KEM key pair, a key from
@@ -720,7 +721,7 @@ mod tests {
     }
 
     fn server_key(byte: u8) -> Secret {
-        let mut k_c = Secret::import(SECRET_KEY, &mut [byte; 32]).unwrap();
+        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [byte; 32]).unwrap();
         pet_server_key(&mut k_c, DAY).unwrap()
     }
 
@@ -734,7 +735,7 @@ mod tests {
         let mut k_ab = Secret::import(SECRET_KEY, &mut bytes).unwrap();
         assert_eq!(bytes, [0; 32]);
         assert_eq!(k_ab.export().unwrap(), [5; 32]);
-        assert_eq!(Secret::import(5, &mut [0; 32]).err(), Some(2));
+        assert_eq!(Secret::import(6, &mut [0; 32]).err(), Some(2));
         assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(3));
         assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
         assert_eq!(
@@ -742,8 +743,20 @@ mod tests {
             Some(4)
         );
 
+        // A key keeps its purpose: the server key refuses a pair key and the chains refuse k_C, and both
+        // leave the key in its handle.
+        let mut wrong = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
+        assert_eq!(pet_server_key(&mut wrong, DAY).err(), Some(2));
+        assert_eq!(wrong.export().unwrap(), [7; 32]);
+        let mut wrong = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [5; 32]).unwrap();
+        assert_eq!(
+            pet_chains(&mut wrong, &[0; 16], &config(), NOW).err(),
+            Some(2)
+        );
+        assert_eq!(wrong.export().unwrap(), [5; 32]);
+
         // The server key takes the key out of its handle and survives an export.
-        let mut k_c = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
+        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [7; 32]).unwrap();
         let mut a_srv = pet_server_key(&mut k_c, DAY).unwrap();
         assert_eq!(k_c.export().err(), Some(3));
         assert_eq!(pet_server_key(&mut k_c, DAY).err(), Some(3));
@@ -957,11 +970,10 @@ mod tests {
         );
         let digits = identity_own_digits(&a.id).unwrap();
         assert_eq!(digits.len(), 30);
-        assert!(
-            identity_safety_number(&a.id, &b.id)
-                .unwrap()
-                .contains(&digits)
-        );
+        // The safety number is a hash over both keys and holds neither block.
+        let number = identity_safety_number(&a.id, &b.id).unwrap();
+        assert_eq!(number.len(), 60);
+        assert!(!number.contains(&digits));
         assert_eq!(identity_check_pin(None, &a.id), Ok(a_print));
         assert_eq!(identity_check_pin(Some(&a_print), &a.id), Ok(a_print));
         assert_eq!(identity_check_pin(Some(&b_print), &a.id), Err(14));

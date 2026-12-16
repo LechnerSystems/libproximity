@@ -5,6 +5,7 @@
 
 //! Daily ratchet of the key a client shares with the server (RFC 0001, 2.7).
 
+use super::super::ake::Purpose;
 use super::super::{PairKey, hmac_sha256};
 use super::FORMAT_VERSION;
 use crate::Error;
@@ -48,12 +49,18 @@ fn day_of(unix_s: u64) -> Result<u32, Error> {
 impl ServerKey {
     /// Starts the ratchet at `day0`, the UTC day of the exchange (`floor(unix_s / 86400)`). Client and server
     /// must use the same `day0`. `k_c` is consumed and erased; only the day key remains.
-    pub fn new(k_c: PairKey, day0: u32) -> ServerKey {
-        ServerKey {
+    ///
+    /// Fails with `InvalidConfig` if `k_c` is not a key of purpose `Server`: a pair key must never reach the
+    /// server. The key is dropped then too.
+    pub fn new(k_c: PairKey, day0: u32) -> Result<ServerKey, Error> {
+        if k_c.purpose() != Purpose::Server {
+            return Err(Error::InvalidConfig);
+        }
+        Ok(ServerKey {
             day: day0,
             key: hmac_sha256(k_c.bytes(), &[START_LABEL, &day0.to_be_bytes()]),
             previous: None,
-        }
+        })
     }
 
     /// UTC day of the current key.
@@ -175,7 +182,7 @@ mod tests {
     const MIDNIGHT: u64 = (DAY as u64 + 1) * DAY_S;
 
     fn key() -> ServerKey {
-        ServerKey::new(PairKey::from_bytes([0x33; 32]), DAY)
+        ServerKey::new(PairKey::from_bytes([0x33; 32], Purpose::Server), DAY).unwrap()
     }
 
     fn copy(k: &ServerKey) -> ServerKey {

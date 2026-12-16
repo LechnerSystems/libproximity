@@ -87,7 +87,7 @@ assert.ok(a.secret instanceof lp.Secret);
 const exported = a.secret.export();
 const reloaded = lp.Secret.fromBytes(lp.SecretKind.Kem, exported);
 assert.deepEqual(Buffer.from(exported), Buffer.alloc(exported.length));
-assert.equal(code(() => lp.Secret.fromBytes(5, Buffer.alloc(32))), 2);
+assert.equal(code(() => lp.Secret.fromBytes(6, Buffer.alloc(32))), 2);
 assert.equal(code(() => lp.identitySignBundle(reloaded, lp.kemKeypair().publicKey, now - 10n, now + 10n)), 5);
 
 const parties = (own, peer, check, proof) => ({ ownSigned: own.signed, ownId: own.id, peer: { check, identityKey: peer.id, proof }, peerSigned: peer.signed });
@@ -110,7 +110,7 @@ assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
-const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.Key, Buffer.alloc(32, fill)), Number(now / 86400n));
+const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.alloc(32, fill)), Number(now / 86400n));
 const [aSrv, bSrv] = [serverKey(1), serverKey(2)];
 assert.equal(aSrv.serverKeyDay(), Number(now / 86400n));
 assert.equal(code(() => aSrv.advanceServerKey(now, 3601)), 2);

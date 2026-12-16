@@ -9,7 +9,7 @@
 #![cfg(feature = "pairing")]
 
 use libproximity::pairing::PairKey;
-use libproximity::pairing::ake::{InitMsg, RespMsg};
+use libproximity::pairing::ake::{InitMsg, Purpose, RespMsg};
 use libproximity::pairing::identity::{self, IdentitySecret};
 use libproximity::pairing::kem::PublicBundle;
 use libproximity::pairing::pet::client::Client;
@@ -261,12 +261,12 @@ fn load(name: &str) -> Json {
 }
 
 fn server_key(k_c: &Json, day: &Json) -> ServerKey {
-    ServerKey::new(PairKey::from_bytes(k_c.array()), day.u32())
+    ServerKey::new(PairKey::from_bytes(k_c.array(), Purpose::Server), day.u32()).unwrap()
 }
 
 /// Both chains of a vector file, before the first run.
 fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
-    let k_ab = PairKey::from_bytes(v["k_ab"].array());
+    let k_ab = PairKey::from_bytes(v["k_ab"].array(), Purpose::Peer);
     pet::chains(
         k_ab,
         v["pair_id"].array(),
@@ -364,7 +364,9 @@ fn server_key_ratchet() {
 }
 
 const P: u64 = (1 << 32) + 15;
-const PAD: u64 = (1 << 32) + 1;
+/// A's padding lies in `[PAD_BASE, PAD_BASE + 2^29)`, every cell below it.
+const PAD_BASE: u64 = 180 << 24;
+const PADDING: core::ops::Range<u64> = PAD_BASE..PAD_BASE + (1 << 29);
 const CANARY: u64 = (1 << 32) + 2;
 
 /// The `n` values of a batch: `n` sits at `at - 1` or, for B, before the salt.
@@ -400,7 +402,7 @@ fn check_run_arithmetic(i: &Json, b_value: u64, b: &[u8], a: &[u8], s: &[u8]) ->
         if canary {
             assert_eq!((a_values[e], z[e]), (CANARY, 0), "canary {e}");
         } else {
-            assert!(a_values[e] < 1 << 32 || a_values[e] == PAD);
+            assert!(a_values[e] < PAD_BASE || PADDING.contains(&a_values[e]));
             hit |= z[e] == 0;
         }
     }
@@ -441,6 +443,16 @@ fn server_and_finish(v: &Json, from_b: &ResponderBatch, question: &InitiatorBatc
     let mut a_chain = chains(v, "chain_start_unix_s").0;
     assert_eq!(u64::from(a_chain.direction()), v["direction"].u64());
     a_chain.advance(v["counter"].u64()).unwrap();
+    // finish takes an answer only at a counter at which the chain sent a batch. The batch from the file
+    // cannot come from this chain, so a batch without a position spends the counter as sending would.
+    assert_eq!(
+        pet::finish(
+            &mut ChainKey::from_bytes(&a_chain.export()).unwrap(),
+            &answer
+        ),
+        Err(libproximity::Error::StaleCounter)
+    );
+    pet::initiator_batch(&mut a_chain, &ka, None, at).unwrap();
     assert_eq!(pet::finish(&mut a_chain, &answer), Ok(v["result"].bool()));
     assert_eq!(*a_chain.export(), v["initiator_chain_after"].hex());
 }
@@ -477,7 +489,11 @@ fn batch_run() {
         .map(|e| i["a"].numbers()[e as usize])
         .collect();
     assert!(filled.starts_with(&candidates));
-    assert!(filled[candidates.len()..].iter().all(|&x| x == PAD));
+    assert!(
+        filled[candidates.len()..]
+            .iter()
+            .all(|x| PADDING.contains(x))
+    );
 
     let from_b = ResponderBatch::from_bytes(&b).unwrap();
     let question = InitiatorBatch::from_bytes(&a).unwrap();
@@ -537,19 +553,40 @@ fn position_run() {
         at,
     )
     .unwrap();
-    assert_eq!(question.as_bytes(), v["initiator_batch"].hex());
+    // A's padding is random: a fresh batch agrees with the recorded one in the header and in every entry
+    // that is not padding, and its padding lies in the padding range.
+    let recorded_a = v["initiator_batch"].hex();
+    let fresh = question.as_bytes();
+    assert_eq!(fresh[..32], recorded_a[..32]);
+    assert_eq!(fresh.len(), recorded_a.len());
+    let (a_values, masks) = (i["a"].numbers(), i["masks"].list());
+    let fresh_values = values(fresh, 32, a_values.len());
+    for (e, &a) in a_values.iter().enumerate() {
+        if PADDING.contains(&a) {
+            let k1 = masks[e].numbers()[0];
+            assert!(
+                PADDING.contains(&((fresh_values[e] + P - k1) % P)),
+                "padding {e}"
+            );
+        } else {
+            assert_eq!(
+                fresh[32 + 5 * e..37 + 5 * e],
+                recorded_a[32 + 5 * e..37 + 5 * e]
+            );
+        }
+    }
     let hit = check_run_arithmetic(
         i,
         u64::from(cell),
         &recorded,
-        question.as_bytes(),
+        &recorded_a,
         &v["server_batch"].hex(),
     );
     assert_eq!(hit, v["result"].bool());
     server_and_finish(
         &v,
         &ResponderBatch::from_bytes(&recorded).unwrap(),
-        &question,
+        &InitiatorBatch::from_bytes(&recorded_a).unwrap(),
     );
 }
 

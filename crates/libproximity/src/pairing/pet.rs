@@ -22,6 +22,7 @@ pub use register::{
 };
 pub use server_key::{MAX_DAY_STEPS, MAX_GRACE_S, ServerKey};
 
+use super::ake::Purpose;
 use super::{PairId, PairKey, hmac_sha256, random};
 use crate::Error;
 use crate::grid::LatLng;
@@ -33,13 +34,17 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// The prime 2^32 + 15. Cells are 32-bit numbers, all protocol values are numbers modulo p.
 const P: u64 = (1 << 32) + 15;
-/// A's value for unused candidate entries.
-pub(crate) const PAD: u64 = (1 << 32) + 1;
+/// Lowest value of A's padding in unused candidate entries. Every cell lies below it.
+pub(crate) const PAD_BASE: u64 = 180 << 24;
+/// Lowest value B sends in the entries that are not canaries when B has no position. It lies above A's
+/// padding, so an honest B without a position never matches it.
+pub(crate) const NOWHERE_BASE: u64 = PAD_BASE + FILL_RANGE;
+/// Number of values of the padding and of the values without a position. Each entry draws one fresh from the operating system, so
+/// a peer that sends a guess instead of a cell matches it with probability 2^-29.
+pub(crate) const FILL_RANGE: u64 = 1 << 29;
+const _: () = assert!(NOWHERE_BASE + FILL_RANGE <= 1 << 32);
 /// Value of A and B in canary entries.
 pub(crate) const CANARY: u64 = (1 << 32) + 2;
-/// B's value in every entry that is not a canary when B has no position. It differs from `PAD`, so B without
-/// a position never matches A's padding.
-pub(crate) const NOWHERE: u64 = (1 << 32) + 3;
 /// Largest number of entries `n = K + C` of a batch.
 pub const MAX_ENTRIES: usize = 32;
 /// Largest number `C` of canary entries.
@@ -181,13 +186,18 @@ impl core::fmt::Debug for ChainKey {
 /// The chains take over whether the key exchange ran with a verified peer ([`PairKey::peer_verified`]).
 /// `now_unix_s` is the clock of this device.
 ///
-/// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]). The pair key is dropped then too.
+/// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]) or if `k_ab` is not a key of
+/// purpose `Peer`: the server knows a `Server` key, and chains from it would show it every position. The pair
+/// key is dropped then too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
     config: &PetConfig,
     now_unix_s: u64,
 ) -> Result<(ChainKey, ChainKey), Error> {
+    if k_ab.purpose() != Purpose::Peer {
+        return Err(Error::InvalidConfig);
+    }
     let k = settings_k(
         config.side_m,
         config.radius_m,
@@ -725,8 +735,8 @@ impl InitiatorBatch {
 }
 
 /// B: masks the own sticky cell in every entry of the run at the chain's current counter. Advance the chain
-/// first. `key` is B's server key of today, `p` the own position or `None` without one: B then sends
-/// `NOWHERE`, which matches nothing. A position outside the range of layer 3 counts as `None`. `now_unix_s` is the clock of this device.
+/// first. `key` is B's server key of today, `p` the own position or `None` without one: B then sends a fresh
+/// random value per entry that matches neither a cell nor A's padding. A position outside the range of layer 3 counts as `None`. `now_unix_s` is the clock of this device.
 ///
 /// B keeps its last cell until the position lies more than `margin_m` outside it and a new slot of `slot_s`
 /// seconds has started. The chain stores that cell; a call without a position leaves it as it is.
@@ -757,8 +767,11 @@ pub fn responder_batch(
     let sticky = within_range(p)
         .map(|p| chain.sticky(p, now_unix_s))
         .transpose()?;
-    let own = sticky.map_or(NOWHERE, |(c, _)| u64::from(c));
-    let batch = respond(chain, day_key, key.day(), own, CANARY, *random()?)?;
+    let nowhere = fill(NOWHERE_BASE)?;
+    let own = Zeroizing::new(core::array::from_fn(|i| {
+        sticky.map_or(nowhere[i], |(c, _)| u64::from(c))
+    }));
+    let batch = respond(chain, day_key, key.day(), &own, CANARY, *random()?)?;
     if sticky.is_some() {
         chain.last_cell = sticky;
     }
@@ -776,13 +789,27 @@ fn within_range(p: Option<LatLng>) -> Option<LatLng> {
     })
 }
 
-/// B's batch for the value `own`, with `canary` in the canary entries and the random `salt`, without the
-/// checks of time and position.
+/// Fresh values from the operating system, uniform in `[base, base + FILL_RANGE)`, one per entry.
+fn fill(base: u64) -> Result<Zeroizing<[u64; MAX_ENTRIES]>, Error> {
+    let bytes = random::<{ 4 * MAX_ENTRIES }>()?;
+    Ok(Zeroizing::new(core::array::from_fn(|i| {
+        let x = u32::from_be_bytes([
+            bytes[4 * i],
+            bytes[4 * i + 1],
+            bytes[4 * i + 2],
+            bytes[4 * i + 3],
+        ]);
+        base + (u64::from(x) & (FILL_RANGE - 1))
+    })))
+}
+
+/// B's batch with the value `own[i]` in entry `i`, `canary` in the canary entries and the random `salt`,
+/// without the checks of time and position.
 fn respond(
     chain: &mut ChainKey,
     day_key: &[u8; 32],
     day: u32,
-    own: u64,
+    own: &[u64; MAX_ENTRIES],
     canary: u64,
     salt: [u8; 16],
 ) -> Result<ResponderBatch, Error> {
@@ -793,7 +820,7 @@ fn respond(
     let values = (0..chain.entries())
         .map(|i| {
             let (k1, k2) = chain.masks(i);
-            let v = u64::conditional_select(&own, &canary, canaries[i]);
+            let v = u64::conditional_select(&own[i], &canary, canaries[i]);
             add(mul(blinding(&k_r, &run, i, &salt), add(v, k1)), k2)
         })
         .collect();
@@ -804,7 +831,8 @@ fn respond(
 
 /// A: masks every cell within `radius_m + margin_m` of the own position for the run at the chain's current
 /// counter. Advance the chain to B's counter first. `key` is A's server key of today, `p` the own position or
-/// `None` without one: the batch then holds padding only and has the same size. A position outside the range of
+/// `None` without one: the batch then holds padding only and has the same size. The padding is fresh and
+/// random per entry, so a peer cannot send a value that matches it. A position outside the range of
 /// layer 3 counts as `None`. `now_unix_s` is the clock of
 /// this device.
 ///
@@ -825,22 +853,23 @@ pub fn initiator_batch(
         Some(p) => candidates(chain.side_m, p, rho)?,
         None => Vec::new(),
     });
-    ask(chain, day_key, key.day(), &set)
+    ask(chain, day_key, key.day(), &set, &*fill(PAD_BASE)?)
 }
 
-/// A's batch for the candidate cells `set`, without the checks of time and position.
+/// A's batch for the candidate cells `set`, padded with `pads`, without the checks of time and position.
 fn ask(
     chain: &mut ChainKey,
     day_key: &[u8; 32],
     day: u32,
     set: &[u32],
+    pads: &[u64; MAX_ENTRIES],
 ) -> Result<InitiatorBatch, Error> {
     // The tests show that no allowed setting gives more than K candidates.
     if set.len() > usize::from(chain.k) {
         return Err(Error::Internal);
     }
     chain.spend()?;
-    let mut padded = Zeroizing::new([PAD; MAX_ENTRIES]);
+    let mut padded = Zeroizing::new(*pads);
     for (slot, &c) in padded.iter_mut().zip(set) {
         *slot = u64::from(c);
     }
@@ -850,7 +879,7 @@ fn ask(
     let mut next = 0u8;
     let values = (0..chain.entries())
         .map(|i| {
-            let mut a = PAD;
+            let mut a = pads[i];
             for (j, &c) in padded.iter().enumerate().take(usize::from(chain.k)) {
                 a = u64::conditional_select(&a, &c, next.ct_eq(&(j as u8)));
             }
@@ -1094,7 +1123,7 @@ pub fn server_eval(
 /// exchange. The error names no culprit; A cannot tell a cheating server from a cheating B.
 ///
 /// Fails with `Malformed` for another pair, direction or number of entries and with `StaleCounter` for
-/// another counter; the chain then stays as it was. If no answer arrives, the chain key stays until the next
+/// another counter or a counter at which this chain sent no batch; the chain then stays as it was. If no answer arrives, the chain key stays until the next
 /// [`ChainKey::advance`].
 pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
     if chain.tampered {
@@ -1106,7 +1135,8 @@ pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
     {
         return Err(Error::Malformed);
     }
-    if m.header.counter != chain.counter {
+    // An answer at a counter without an own batch is not an answer to A, and must not end the chain.
+    if m.header.counter != chain.counter || !chain.spent {
         return Err(Error::StaleCounter);
     }
     let canaries = chain.canaries();

@@ -9,7 +9,7 @@
 //! [`ServerKey`]. Time is cut into slots of `min_interval_s` seconds of the chains, aligned to Unix time. In
 //! every slot the client sends exactly one [`ResponderBatch`] and one [`InitiatorBatch`] of fixed sizes,
 //! whether or not there is a position, whether or not it changed, and whatever the last answer was. Without a
-//! position B sends `NOWHERE` and A a batch of padding only.
+//! position B sends random values that match nothing and A a batch of padding only.
 //!
 //! The counter of a run follows from the slot: in slot `t` the client responds at counter
 //! `t - t0 + 2` and asks at `t - t0 + 1`, the counter at which the peer responded in the slot before. `t0` is
@@ -248,6 +248,7 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::ake::Purpose;
     use super::super::{
         Batch, PairKey, PetConfig, PetServerState, SERVER, add, chains, server_eval, server_store,
     };
@@ -278,12 +279,20 @@ mod tests {
 
     /// The server key a device and the server share.
     fn server_key(seed: u8) -> ServerKey {
-        ServerKey::new(PairKey::from_bytes([seed; 32]), DAY)
+        ServerKey::new(PairKey::from_bytes([seed; 32], Purpose::Server), DAY).unwrap()
     }
 
     /// The two devices of a pair: `x` started the exchange, `y` responded.
     fn pair() -> (Client, Client) {
-        let chains = || chains(PairKey::from_bytes([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
+        let chains = || {
+            chains(
+                PairKey::from_bytes([0x11; 32], Purpose::Peer),
+                PAIR,
+                &CONFIG,
+                AT,
+            )
+            .unwrap()
+        };
         (
             Client::new(chains(), true, server_key(0x44)).unwrap(),
             Client::new(chains(), false, server_key(0x22)).unwrap(),
@@ -401,8 +410,9 @@ mod tests {
                     .saturating_add_signed(shift * s as i64),
                 ..CONFIG
             };
-            let start =
-                |c: &PetConfig| chains(PairKey::from_bytes([0x11; 32]), PAIR, c, AT).unwrap();
+            let start = |c: &PetConfig| {
+                chains(PairKey::from_bytes([0x11; 32], Purpose::Peer), PAIR, c, AT).unwrap()
+            };
             let mut x = Client::new(start(&CONFIG), true, server_key(0x44)).unwrap();
             let mut y = Client::new(start(&other), false, server_key(0x22)).unwrap();
             let mut server = Server::new();
@@ -585,8 +595,15 @@ mod tests {
         let mut other = bytes;
         other[1] = 0x10;
         assert_eq!(Client::from_bytes(&other).unwrap_err(), Error::Malformed);
-        let start =
-            |config: &PetConfig| chains(PairKey::from_bytes([0x11; 32]), PAIR, config, AT).unwrap();
+        let start = |config: &PetConfig| {
+            chains(
+                PairKey::from_bytes([0x11; 32], Purpose::Peer),
+                PAIR,
+                config,
+                AT,
+            )
+            .unwrap()
+        };
         // Slots so short that a chain's lifetime holds more of them than one step may skip.
         let short = PetConfig {
             slot_s: 1,

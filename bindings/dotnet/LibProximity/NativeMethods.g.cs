@@ -79,7 +79,9 @@ namespace LibProximity
         /// <summary>
         ///  Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
         ///  value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-        ///  `LP_SECRET_KEY`.
+        ///  `LP_SECRET_KEY`. An exported key keeps its purpose only through `kind`: load `k_C` with
+        ///  `LP_SECRET_SERVER_EXCHANGE_KEY`, because `lp_pet_chains` refuses it and `lp_pet_server_key_new` refuses a
+        ///  pair key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_secret_import", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_secret_import(byte kind, byte* secret, nuint secret_len, lp_secret** secret_out);
@@ -152,7 +154,8 @@ namespace LibProximity
         internal static extern int lp_ake_respond(byte purpose, lp_secret* own_secret, byte* own_signed, nuint own_signed_len, byte* own_id, nuint own_id_len, byte peer_kind, byte* peer_id, nuint peer_id_len, byte* peer_proof, nuint peer_proof_len, byte* peer_signed, nuint peer_signed_len, byte* init_msg, nuint init_len, ulong now_unix_s, lp_ake_state** state_out, lp_buffer* resp_msg_out);
 
         /// <summary>
-        ///  A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, `pair_id_out` the
+        ///  A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, or
+        ///  `LP_SECRET_SERVER_EXCHANGE_KEY` for the purpose `LP_PURPOSE_SERVER`, `pair_id_out` the
         ///  16 bytes of the identifier of the pair.
         ///
         ///  A state of the other role and a message of the wrong length or type give `Malformed` (3) and leave the
@@ -175,7 +178,7 @@ namespace LibProximity
         ///  Starts the daily server key from the key of an exchange of purpose `LP_PURPOSE_SERVER` and takes that
         ///  key out of `k_c`: the handle is used up and must still be freed. `day0` is the UTC day of the exchange,
         ///  `floor(unix_s / 86400)`, the same on client and server. `server_key_out` is a secret of the kind
-        ///  `LP_SECRET_SERVER_KEY`.
+        ///  `LP_SECRET_SERVER_KEY`. A key of purpose `LP_PURPOSE_PEER` gives `InvalidConfig` (2) and stays in `k_c`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_key_new", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_server_key_new(lp_secret* k_c, uint day0, lp_secret** server_key_out);
@@ -205,7 +208,8 @@ namespace LibProximity
         /// <summary>
         ///  Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
         ///  be freed. `pair_id` has 16 bytes and comes from the key exchange. The chains are verified if the key
-        ///  exchange ran with a verified peer. On an error, for example `InvalidConfig` (2), `k_ab` keeps the key.
+        ///  exchange ran with a verified peer. A key of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an
+        ///  error, for example `InvalidConfig` (2), `k_ab` keeps the key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_pet_config* config, ulong now_unix_s, lp_chain** dir0_out, lp_chain** dir1_out);
