@@ -129,8 +129,9 @@ pub fn safety_number(own: &IdentityKey, peer: &IdentityKey) -> String {
 }
 
 /// The 30-digit block of the own key, for display on the own screen. The peer types it into
-/// [`Peer::verified_by_digits`]. No function gives the block of a peer's key, so a verified status needs
-/// digits read from the peer's screen.
+/// [`Peer::verified_by_digits`]. Pass only the own key: the library cannot stop an application from computing
+/// the block of a peer's key, here or from the safety number. A verified status is worth only as much as the
+/// application's rule that the person types the digits read from the peer's screen.
 pub fn own_digits(own: &IdentityKey) -> String {
     digits(&own.fingerprint())
 }

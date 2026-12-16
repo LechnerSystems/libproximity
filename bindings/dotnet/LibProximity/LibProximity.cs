@@ -504,10 +504,10 @@ public sealed unsafe class AkeState : IDisposable
 /// <summary>The answer of the server for A and the new state of the server.</summary>
 public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
 
-/// <summary>Settings of the chains of a pair. There are no default values. <see cref="SideM"/>, <see cref="RadiusM"/>,
-/// <see cref="MarginM"/> and <see cref="Canaries"/> must be the same on both sides. <see cref="Canaries"/> equal to
+/// <summary>Settings of the chains of a pair. There are no default values. Every field must be the same on both
+/// sides. <see cref="Canaries"/> equal to
 /// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
-/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds.</summary>
+/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.</summary>
 public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS)
 {
     internal lp_pet_config Raw() => new()

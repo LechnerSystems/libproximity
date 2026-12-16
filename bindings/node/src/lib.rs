@@ -361,10 +361,9 @@ impl Pair {
     }
 }
 
-/// Settings of the chains of a pair. There are no default values. `sideM`, `radiusM`, `marginM` and
-/// `canaries` must be the same on both sides; `canaries` equal to `petMaxCandidates` is recommended. The
+/// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `petMaxCandidates` is recommended. The
 /// chains give no batch after `notAfterUnixS`, at most 30 days after the start, and B sends at most one
-/// batch every `minIntervalS` seconds.
+/// batch every `minIntervalS` seconds, which is at least `slotS`.
 #[napi(object)]
 pub struct PetConfig {
     pub side_m: f64,

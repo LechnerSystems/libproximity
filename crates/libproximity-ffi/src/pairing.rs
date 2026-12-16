@@ -65,8 +65,8 @@ pub const LP_PEER_QR: u8 = 2;
 /// How the peer's identity key was checked: the proof is the 30-digit block typed from its screen, UTF-8.
 pub const LP_PEER_DIGITS: u8 = 3;
 
-/// Settings of the chains of a pair. There are no default values. `side_m`, `radius_m`, `margin_m` and
-/// `canaries` must be the same on both sides.
+/// Settings of the chains of a pair. There are no default values. Every field enters the chain keys and must be
+/// the same on both sides. `min_interval_s` is at least `slot_s`.
 #[repr(C)]
 pub struct lp_pet_config {
     pub side_m: u32,

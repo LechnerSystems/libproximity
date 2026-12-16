@@ -50,16 +50,16 @@ pub const MAX_CHAIN_LIFETIME_S: u64 = 30 * 86_400;
 /// Format version of the batches, `PetServerState`, `ServerKey`, `PairRegistration` and `PairClaim`.
 pub(crate) const FORMAT_VERSION: u8 = 0x02;
 /// Format version of `ChainKey`.
-const CHAIN_VERSION: u8 = 0x03;
+const CHAIN_VERSION: u8 = 0x04;
 const TYPE_SERVER_STATE: u8 = 0x0D;
 const TYPE_CHAIN_KEY: u8 = 0x10;
 const TYPE_RESPONDER: u8 = 0x12;
 const TYPE_INITIATOR: u8 = 0x13;
 const TYPE_SERVER: u8 = 0x14;
-const PET_LABEL: &[u8] = b"libproximity/v3/pet";
-const CANARY_LABEL: &[u8] = b"libproximity/v3/canary";
-const CHAIN_LABEL: &[u8] = b"libproximity/v3/chain";
-const STEP_LABEL: &[u8] = b"libproximity/v3/step";
+const PET_LABEL: &[u8] = b"libproximity/v4/pet";
+const CANARY_LABEL: &[u8] = b"libproximity/v4/canary";
+const CHAIN_LABEL: &[u8] = b"libproximity/v4/chain";
+const STEP_LABEL: &[u8] = b"libproximity/v4/step";
 /// Largest number of chain steps in one call. A counter from the network must not buy unbounded work.
 const MAX_STEPS: u64 = 1 << 20;
 /// Batches from B that the server keeps unanswered. Older ones are dropped.
@@ -75,8 +75,8 @@ const FLAG_LAST_CELL: u8 = 8;
 
 /// Settings of the chains of a pair (RFC 0001, 2.3). There are no default values.
 ///
-/// `side_m`, `radius_m`, `margin_m` and `canaries` enter the first chain key, so both sides must use the same
-/// values: with different ones every run reads "no match" and the canaries fail. The other fields are local.
+/// Every field enters the first chain key, so both sides must use the same values: with different ones the
+/// canaries of the first run fail with `RunTampered`, and without canaries every run reads "no match".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PetConfig {
     /// Side length `s` of the hexagons, 1000 m to 20 km.
@@ -86,7 +86,8 @@ pub struct PetConfig {
     pub radius_m: u32,
     /// Margin of the sticky rule: B keeps its cell until its position lies more than this outside it.
     pub margin_m: u32,
-    /// Slot length of the sticky rule, at least 1 s. B's cell changes at most once per slot.
+    /// Slot length of the sticky rule, at least 1 s and at most `min_interval_s`. B's cell changes at most
+    /// once per slot.
     pub slot_s: u32,
     /// Number `C` of canary entries, 0 to [`MAX_CANARIES`]. `C = K` is recommended; [`ChainKey::entries`]
     /// shows `K + C`.
@@ -94,7 +95,8 @@ pub struct PetConfig {
     /// After this time the chains give no batch. It lies after the start and at most
     /// [`MAX_CHAIN_LIFETIME_S`] later.
     pub not_after_unix_s: u64,
-    /// Shortest time between two batches of B, not 0.
+    /// Shortest time between two batches of B, at least `slot_s`, so every batch starts a new slot of the
+    /// sticky rule. [`client::Client`] uses it as its schedule.
     pub min_interval_s: u32,
 }
 
@@ -117,7 +119,7 @@ fn settings_k(
 ) -> Result<u8, Error> {
     let k = entries_for(side_m, radius_m, margin_m)?;
     if slot_s == 0
-        || min_interval_s == 0
+        || min_interval_s < slot_s
         || canaries > MAX_CANARIES
         || usize::from(k) + usize::from(canaries) > MAX_ENTRIES
     {
@@ -210,6 +212,9 @@ pub fn chains(
                 &config.radius_m.to_be_bytes(),
                 &config.margin_m.to_be_bytes(),
                 &[k, config.canaries],
+                &config.not_after_unix_s.to_be_bytes(),
+                &config.slot_s.to_be_bytes(),
+                &config.min_interval_s.to_be_bytes(),
             ],
         ),
         pair_id,
@@ -303,7 +308,7 @@ impl ChainKey {
         self.spent = false;
     }
 
-    /// Explicit export, so a device can keep its chain across restarts: version `0x03`, type `0x10`, pair
+    /// Explicit export, so a device can keep its chain across restarts: version `0x04`, type `0x10`, pair
     /// 16 B, direction, `side_m`, `radius_m`, `margin_m` and `slot_s` u32 each, `K`, `C`, end u64, minimum
     /// interval u32, time of the last batch u64, last cell u32 and its slot u64, counter u64, flags (1 spent,
     /// 2 tampered, 4 verified, 8 has a last cell), chain key 32 B.
@@ -337,7 +342,7 @@ impl ChainKey {
         out
     }
 
-    /// Reads an exported chain key. Only format version 3 is accepted.
+    /// Reads an exported chain key. Only format version 4 is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<ChainKey, Error> {
         let mut r = Reader::header_of_version(bytes, CHAIN_VERSION, None, TYPE_CHAIN_KEY)?;
         let (pair_id, direction) = (r.array()?, r.u8()?);
@@ -423,7 +428,7 @@ impl ChainKey {
     }
 
     /// Which entries of the current run are canaries: the first `C` indices in the order of
-    /// `HMAC(c_n, "libproximity/v3/canary" ‖ pair_id ‖ direction ‖ counter ‖ i)`, ties by index. Computed without
+    /// `HMAC(c_n, "libproximity/v4/canary" ‖ pair_id ‖ direction ‖ counter ‖ i)`, ties by index. Computed without
     /// a branch on the order, so the positions do not show in the timing.
     fn canaries(&self) -> [Choice; MAX_ENTRIES] {
         let n = self.entries();

@@ -323,12 +323,11 @@ fn chain() {
     assert_eq!(*dir0.export(), v["export_dir0_counter2"].hex());
     assert_eq!(key(&dir0), v["c2_dir0"].hex());
 
-    let c = v["client"].fields(&["started_exchange", "schedule_s", "k_c", "day0", "export"]);
+    let c = v["client"].fields(&["started_exchange", "k_c", "day0", "export"]);
     let client = Client::new(
         chains(&v, "now_unix_s"),
         c["started_exchange"].bool(),
         server_key(&c["k_c"], &c["day0"]),
-        c["schedule_s"].u32(),
     )
     .unwrap();
     assert_eq!(*client.export(), c["export"].hex());

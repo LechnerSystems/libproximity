@@ -50,6 +50,9 @@ pub struct Config {
     /// Longest time a batch of B waits for its answer, not 0. At least twice the slot length of the clients
     /// (see [`pet::client`]).
     pub max_age_s: u32,
+    /// Longest time the first `PairRegistration` or `PairClaim` of a pair waits for the other identity, not 0.
+    /// An older one is deleted, so a registration that is never answered does not stay in the database.
+    pub pending_ttl_s: u32,
 }
 
 /// Why a handler refused a request. On every error the database is unchanged.
@@ -172,9 +175,10 @@ pub struct Server {
 
 impl Server {
     /// Opens or creates the database at `path` and creates the tables of `sql/sqlite.sql` if they are
-    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or `max_age_s` is 0.
+    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or `max_age_s` or
+    /// `pending_ttl_s` is 0.
     pub fn open(path: impl AsRef<Path>, config: Config) -> Result<Server, ServerError> {
-        if config.grace_s > MAX_GRACE_S || config.max_age_s == 0 {
+        if config.grace_s > MAX_GRACE_S || config.max_age_s == 0 || config.pending_ttl_s == 0 {
             return Err(ServerError::InvalidConfig);
         }
         let mut conn = Connection::open(path)?;
@@ -220,7 +224,8 @@ impl Server {
     }
 
     /// Handles a [`PairRegistration`] from `account_id` at the server time `now_unix_s`. Returns the
-    /// `pair_id` once the pair is bound, `None` while it waits for the other identity.
+    /// `pair_id` once the pair is bound, `None` while it waits for the other identity. It first deletes every
+    /// waiting registration and claim older than `pending_ttl_s`.
     pub fn register(
         &mut self,
         account_id: i64,
@@ -389,9 +394,18 @@ impl Server {
         let request = parse(message)?;
         let pair_id = pair_id_of(&request);
         let sender = self.account("account_id", &account_id, now_unix_s)?;
+        let now = i64::try_from(now_unix_s).map_err(|_| Error::Internal)?;
+        // Purge, read and write in one transaction: a refused request rolls the purge back with the rest.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM pending_bindings WHERE received_unix_s < ?1",
+            params![now - i64::from(self.config.pending_ttl_s)],
+        )?;
         // A retired pair keeps its row, so its pair_id is never bound again.
-        let already_bound = optional(binding(&self.conn, &pair_id))?.is_some();
-        let earlier = optional(self.conn.query_row_and_then(
+        let already_bound = optional(binding(&tx, &pair_id))?.is_some();
+        let earlier = optional(tx.query_row_and_then(
             "SELECT p.message, a.identity_key FROM pending_bindings p \
              JOIN accounts a ON a.account_id = p.sender WHERE p.pair_id = ?1 AND p.kind = ?2",
             params![&pair_id[..], kind],
@@ -410,15 +424,12 @@ impl Server {
             earlier.as_ref().map(|(m, id)| (m, id)),
             already_bound,
         )?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         match (&bound, earlier.is_some()) {
             (None, false) => {
                 let added = tx.execute(
-                    "INSERT INTO pending_bindings (pair_id, kind, message, sender) \
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (pair_id, kind) DO NOTHING",
-                    params![&pair_id[..], kind, message, sender.id],
+                    "INSERT INTO pending_bindings (pair_id, kind, message, sender, received_unix_s) \
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (pair_id, kind) DO NOTHING",
+                    params![&pair_id[..], kind, message, sender.id, now],
                 )?;
                 if added != 1 {
                     return Err(ServerError::Retry);

@@ -29,9 +29,9 @@ directions, resistance to key-compromise impersonation, no unknown key share, an
 
 ## 2. The chain
 
-`c_0 = HMAC(k_AB, "libproximity/v3/chain" ‖ pair_id ‖ direction ‖ side_m ‖ radius_m ‖ margin_m ‖ K ‖ C)`,
-`c_n = HMAC(c_{n-1}, "libproximity/v3/step")`. The masks of run `n` are
-`HMAC(c_n, "libproximity/v3/pet" ‖ …)` and the canary order uses `HMAC(c_n, "libproximity/v3/canary" ‖ …)`.
+`c_0 = HMAC(k_AB, "libproximity/v4/chain" ‖ pair_id ‖ direction ‖ side_m ‖ radius_m ‖ margin_m ‖ K ‖ C ‖ not_after ‖ slot_s ‖ min_interval_s)`,
+`c_n = HMAC(c_{n-1}, "libproximity/v4/step")`. The masks of run `n` are
+`HMAC(c_n, "libproximity/v4/pet" ‖ …)` and the canary order uses `HMAC(c_n, "libproximity/v4/canary" ‖ …)`.
 
 **Claim.** An attacker who learns `c_n` learns nothing about the masks of runs before `n`, as long as HMAC
 is a PRF.

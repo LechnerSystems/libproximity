@@ -307,10 +307,9 @@ pub struct Pair {
     pub pair_id: Vec<u8>,
 }
 
-/// Settings of the chains of a pair. There are no default values. `side_m`, `radius_m`, `margin_m` and
-/// `canaries` must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
+/// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
 /// chains give no batch after `not_after_unix_s`, at most 30 days after the start, and B sends at most one
-/// batch every `min_interval_s` seconds.
+/// batch every `min_interval_s` seconds, which is at least `slot_s`.
 #[derive(Clone, uniffi::Record)]
 pub struct PetConfig {
     pub side_m: u32,

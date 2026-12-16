@@ -179,9 +179,10 @@ int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
 
 /* private equality test */
 
-/* Settings of the chains of a pair, no default values. side_m, radius_m, margin_m and canaries must be the same
-   on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 0 to 16, K (lp_pet_max_candidates)
-   recommended; not_after_unix_s after the start and at most 30 days later; slot_s and min_interval_s not 0. */
+/* Settings of the chains of a pair, no default values. Every field enters the chain keys and must be the same on
+   both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 0 to 16, K (lp_pet_max_candidates)
+   recommended; not_after_unix_s after the start and at most 30 days later; slot_s not 0; min_interval_s at least
+   slot_s. */
 typedef struct {
     uint32_t side_m;
     uint32_t radius_m;

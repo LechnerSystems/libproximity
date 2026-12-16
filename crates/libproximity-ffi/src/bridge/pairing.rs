@@ -770,6 +770,10 @@ mod tests {
                 ..config
             },
             PetConfig {
+                min_interval_s: config.slot_s - 1,
+                ..config
+            },
+            PetConfig {
                 not_after_unix_s: NOW,
                 ..config
             },

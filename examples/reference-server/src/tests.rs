@@ -21,6 +21,7 @@ const SCHEDULE: u32 = 300;
 const CONFIG: Config = Config {
     grace_s: 600,
     max_age_s: 2 * SCHEDULE,
+    pending_ttl_s: 3600,
 };
 const PET: PetConfig = PetConfig {
     side_m: 4000,
@@ -30,7 +31,7 @@ const PET: PetConfig = PetConfig {
     slot_s: SCHEDULE,
     canaries: 2,
     not_after_unix_s: AT + 86_400,
-    min_interval_s: 60,
+    min_interval_s: SCHEDULE,
 };
 const CLAIMED: PairId = [3; 16];
 const VIENNA: LatLng = LatLng {
@@ -178,7 +179,7 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
     assert_eq!(handle(server, Y, &messages[1]).unwrap(), Some(pair_id));
     let client = |k: PairKey, started, account| {
         let chains = pet::chains(k, pair_id, &PET, AT).unwrap();
-        Client::new(chains, started, key(seed(account)), SCHEDULE).unwrap()
+        Client::new(chains, started, key(seed(account))).unwrap()
     };
     Pair {
         x: client(x_pair, true, X),
@@ -465,12 +466,61 @@ fn settings_out_of_range_are_refused() {
             max_age_s: 0,
             ..CONFIG
         },
+        Config {
+            pending_ttl_s: 0,
+            ..CONFIG
+        },
     ] {
         assert!(matches!(
             Server::open(&db.0, config),
             Err(ServerError::InvalidConfig)
         ));
     }
+}
+
+#[test]
+fn a_waiting_claim_expires() {
+    let db = Db::new("expiry");
+    let mut server = db.open();
+    let pair = pair(&mut server, false);
+    let ttl = u64::from(CONFIG.pending_ttl_s);
+    let claim = |a: i64, pair_id: &PairId| {
+        pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], pair_id)
+            .as_bytes()
+            .to_vec()
+    };
+    let count = |table: &str| -> i64 {
+        Connection::open(&db.0)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    // At the end of its lifetime the first claim still binds.
+    assert_eq!(server.claim(X, &claim(X, &[9; 16]), AT).unwrap(), None);
+    assert_eq!(
+        server.claim(Y, &claim(Y, &[9; 16]), AT + ttl).unwrap(),
+        Some([9; 16])
+    );
+    // One second later it is gone: the second claim waits itself, and the first one binds against it.
+    assert_eq!(server.claim(X, &claim(X, &[8; 16]), AT).unwrap(), None);
+    assert_eq!(
+        server.claim(Y, &claim(Y, &[8; 16]), AT + ttl + 1).unwrap(),
+        None
+    );
+    let sender: i64 = Connection::open(&db.0)
+        .unwrap()
+        .query_row("SELECT sender FROM pending_bindings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sender, Y);
+    assert_eq!(
+        server.claim(X, &claim(X, &[8; 16]), AT + ttl + 2).unwrap(),
+        Some([8; 16])
+    );
+    // The purge leaves bound pairs alone: the pair of `pair` and both new ones.
+    assert_eq!((count("bindings"), count("pending_bindings")), (3, 0));
+    assert_eq!(count("pet_states"), 6);
 }
 
 #[test]

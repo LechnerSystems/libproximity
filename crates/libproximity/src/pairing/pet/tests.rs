@@ -24,7 +24,7 @@ const CONFIG: PetConfig = PetConfig {
     slot_s: 600,
     canaries: 2,
     not_after_unix_s: AT + 86_400,
-    min_interval_s: 60,
+    min_interval_s: 600,
 };
 
 const VIENNA: LatLng = LatLng {
@@ -139,6 +139,11 @@ fn chains_need_a_valid_config() {
         },
         PetConfig {
             min_interval_s: 0,
+            ..CONFIG
+        },
+        // Shorter than a slot: two batches could carry the same slot.
+        PetConfig {
+            min_interval_s: 599,
             ..CONFIG
         },
         PetConfig {
@@ -266,6 +271,19 @@ fn different_settings_never_match() {
         },
         PetConfig {
             side_m: 4100,
+            ..CONFIG
+        },
+        // The settings of the schedule enter the key too.
+        PetConfig {
+            not_after_unix_s: AT + 86_401,
+            ..CONFIG
+        },
+        PetConfig {
+            slot_s: 300,
+            ..CONFIG
+        },
+        PetConfig {
+            min_interval_s: 601,
             ..CONFIG
         },
     ] {
@@ -542,10 +560,10 @@ fn b_waits_the_minimum_interval_and_uses_todays_key() {
     let send = |chain: &mut ChainKey, at| responder_batch(chain, &kb, Some(VIENNA), at).map(drop);
     assert_eq!(send(&mut chain, AT), Ok(()));
     let before = chain.export();
-    assert_eq!(send(&mut chain, AT + 59), Err(Error::TooSoon));
+    assert_eq!(send(&mut chain, AT + 599), Err(Error::TooSoon));
     assert_eq!(send(&mut chain, AT - 1000), Err(Error::TooSoon));
     assert_eq!(chain.export(), before);
-    assert_eq!(send(&mut chain, AT + 60), Ok(()));
+    assert_eq!(send(&mut chain, AT + 600), Ok(()));
     // After the end of the chain, and with a key of another day.
     assert_eq!(
         send(&mut chain, CONFIG.not_after_unix_s + 1),
@@ -569,7 +587,7 @@ fn b_waits_the_minimum_interval_and_uses_todays_key() {
         Error::InvalidCoordinate
     );
     assert_eq!(
-        responder_batch(&mut chain, &kb, Some(nowhere), AT + 600).unwrap_err(),
+        responder_batch(&mut chain, &kb, Some(nowhere), AT + 1200).unwrap_err(),
         Error::InvalidCoordinate
     );
 }
@@ -612,9 +630,9 @@ fn b_holds_its_cell() {
     let slot = |n: u64| (AT / 600 + n) * 600;
     responder_batch(&mut chain, &kb, Some(VIENNA), slot(0)).unwrap();
     assert_eq!(held(&chain), Some(home));
-    // Far away in the same slot: still the old cell.
-    responder_batch(&mut chain, &kb, Some(GRAZ), slot(0) + 60).unwrap();
-    assert_eq!(held(&chain), Some(home));
+    // Far away in the same slot: still the old cell. A batch cannot come that soon, but a stored chain or a
+    // clock that went back can ask.
+    assert_eq!(chain.sticky(GRAZ, slot(0) + 60).unwrap().0, home);
     // No position leaves it as it is.
     responder_batch(&mut chain, &kb, None, slot(1)).unwrap();
     assert_eq!(held(&chain), Some(home));
@@ -670,14 +688,17 @@ fn a_stored_chain_is_checked() {
         b[at..at + value.len()].copy_from_slice(value);
         ChainKey::from_bytes(&b).map(drop)
     };
-    // Version 2 of the format is no longer read.
+    // Versions 2 and 3 of the format are no longer read.
     assert_eq!(changed(0, &[2]), Err(Error::UnsupportedVersion));
+    assert_eq!(changed(0, &[3]), Err(Error::UnsupportedVersion));
     assert_eq!(changed(18, &[2]), Err(Error::Malformed));
     // A side length outside the range, a K that does not belong to the settings, too many canaries.
     assert_eq!(changed(19, &999u32.to_be_bytes()), Err(Error::Malformed));
     assert_eq!(changed(35, &[K_LARGE]), Err(Error::Malformed));
     assert_eq!(changed(36, &[17]), Err(Error::Malformed));
     assert_eq!(changed(31, &0u32.to_be_bytes()), Err(Error::Malformed));
+    // A minimum interval shorter than the slot.
+    assert_eq!(changed(45, &599u32.to_be_bytes()), Err(Error::Malformed));
     // Unknown flags, and a last cell without its flag.
     assert_eq!(changed(77, &[0x10]), Err(Error::Malformed));
     assert_eq!(changed(57, &[1]), Err(Error::Malformed));
@@ -998,36 +1019,37 @@ fn inconsistent_stored_states_are_refused() {
     );
 }
 
-/// Known answers for the chain in format version 3 and the batches and server state in format version 2,
-/// computed outside the library with Python's `hmac` from the formulas of RFC 0001. If this test fails, a
-/// format changed: it needs a new version byte and new labels.
+/// Known answers for the chain in format version 4 and the batches and server state in format version 2,
+/// computed outside the library by `test-vectors/generate.py` with Python's `hmac` from the formulas of
+/// RFC 0001 (`chain.json`, `server_key.json` and `batch_run.json`). If this test fails, a format or a
+/// derivation changed: it needs a new version byte and new labels.
 #[test]
 fn formats_have_known_answers() {
     let (dir0, dir1) = chains_with(&CONFIG, PAIR);
     assert_eq!(
         dir0.key.as_slice(),
-        hex("5c7b8c556c6ff48722963653d52c7b2df225c92dceedb9968bb9b346e828c06a")
+        hex("0493e680fd58f4890f7a8793addd8b35765f19f48b2c78793d114cb0d8301ff8")
     );
     assert_eq!(
         dir1.key.as_slice(),
-        hex("1a08bc9bdfac2be7219bfb822f7c614708abd4d9950ff3280a0c189193b46a14")
+        hex("a19e470e4688880d0d8309182f6e2ff0057466deaf04cbd54ac91e767deee32f")
     );
     let mut b_chain = at(dir0, 2);
     assert_eq!(
         b_chain.export().as_slice(),
         hex(
-            "0310030303030303030303030303030303030000000fa0000003e8000001f400000258\
-             040200000000655542800000003c0000000000000000000000000000000000000000\
-             0000000000000002006eb8a1403ee16f4c7e9f10954dc1f6b337174ffe1101df4ad2\
-             8e1e0fe38a3b87"
+            "0410030303030303030303030303030303030000000fa0000003e8000001f400000258\
+             0402000000006555428000000258000000000000000000000000000000000000000000\
+             0000000000000200b1ddef9ede91cd52973a80ceb628ced592de1e78a07272a0a97286\
+             875f096fef"
         )
     );
     let canaries: Vec<usize> = (0..6)
         .filter(|&i| bool::from(b_chain.canaries()[i]))
         .collect();
-    assert_eq!(canaries, [0, 3]);
-    assert_eq!(b_chain.masks(0), (3_780_300_675, 3_539_272_605));
-    assert_eq!(b_chain.masks(5), (532_741_094, 444_294_948));
+    assert_eq!(canaries, [0, 1]);
+    assert_eq!(b_chain.masks(0), (3_229_606_115, 2_755_813_709));
+    assert_eq!(b_chain.masks(5), (2_315_242_733, 3_554_132_999));
 
     let (ka, kb) = keys();
     assert_eq!(
@@ -1054,7 +1076,7 @@ fn formats_have_known_answers() {
     let k_r = r_key(kb.current());
     assert_eq!(
         blinding(&k_r, &b_chain.header(), 0, &[5; 16]),
-        1_364_500_018
+        3_802_413_366
     );
 
     let mut a_chain = chain_at(2);
@@ -1062,36 +1084,36 @@ fn formats_have_known_answers() {
     assert_eq!(
         from_b.as_bytes(),
         hex(
-            "02120303030303030303030303030303030300000000000000000200004cdb0605050505\
-             05050505050505050505050500281f2a13002b3cd0ef000093e270007f8c089700db\
-             4b57aa0032606d14f792d5ffce4961c46e5979f0144bbc891c104d62cc6daf28d9aab1\
-             1c85199f10"
+            "02120303030303030303030303030303030300000000000000000200004cdb06050505\
+             0505050505050505050505050500b109bf950049b5bcec0064d7ed20003232168200e2\
+             5d697c00ebf0cfa38b131381f8cb263bbe2c62dd56d96466cdba78f310ffc4f53379c1\
+             3cd8f55e77"
         )
     );
     let question = ask(&mut a_chain, ka.current(), DAY, &[7, 9]).unwrap();
     assert_eq!(
         question.as_bytes(),
         hex(
-            "02130303030303030303030303030303030300000000000000000200004cdb0600e152\
-             cf7600bddf12df00d52671520012087ae00020acb026001fc0fbd8bcaa0f72a7027417\
-             12cf6bf0c3e2478e65384b820121cd3483b7b315e68e0624"
+            "02130303030303030303030303030303030300000000000000000200004cdb0600c07f\
+             e0d6003911a495009cb220be00798a8a2e00702b06820089ffccdfafe16af99cd94988\
+             4c9321bb98d040624b650c09c2ff91c47bf55457013fd176"
         )
     );
     let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
     assert_eq!(
         state.to_bytes(),
         hex(
-            "020d0103030303030303030303030303030303000000000000000002000000000000000101\
-             000000000000000200004cdb000000006553f10005050505050505050505050505050505\
-             0600281f2a13002b3cd0ef000093e270007f8c089700db4b57aa0032606d14"
+            "020d010303030303030303030303030303030300000000000000000200000000000000\
+             0101000000000000000200004cdb000000006553f10005050505050505050505050505\
+             0505050600b109bf950049b5bcec0064d7ed20003232168200e25d697c00ebf0cfa3"
         )
     );
     let (answer, _) = server_eval(&ka, &kb, &state, &question, AT, MAX_AGE).unwrap();
     assert_eq!(
         answer.as_bytes(),
         hex(
-            "02140303030303030303030303030303030300000000000000000206002d0afc720084e1\
-             609a00517b392400987576b5002d8ab46700bafe16ff"
+            "02140303030303030303030303030303030300000000000000000206005bbd9ec2001b\
+             988e000094baa2d7009003f6cf00b3f709ef00d0378b2d"
         )
     );
     assert_eq!(finish(&mut a_chain, &answer), Ok(true));

@@ -13,6 +13,18 @@ cargo test -p libproximity --features pairing --test vectors
 The test fails on a file it does not know and on a missing or extra field, so nothing in these files goes
 unchecked.
 
+`generate.py` computes the files from the formulas, with the Python standard library only:
+
+```sh
+python test-vectors/generate.py          # writes the files in v2/
+python test-vectors/generate.py --check  # recomputes them, exits with 1 if a file differs
+```
+
+The values that need the library (see Sources) are read from the files themselves, so the script updates the
+files in place and never creates them from nothing. After a change of the formulas, run it, then run the
+test above: the library must reproduce the new files. The folder `v2` names the second version of layer 3,
+not the version of a single format.
+
 ## Conventions
 
 - Byte strings are lowercase hex. Integers are JSON numbers and are encoded big-endian in the formats.
@@ -39,26 +51,26 @@ The library draws some values at random. The files fix them or record them as de
 
 Each value has one of three sources:
 
-- Python: computed outside the library from the formulas of RFC 0001 and the whitepaper with Python's
-  `hashlib` and `hmac`, and equal to the library's output.
+- Python: computed by `generate.py` outside the library from the formulas of RFC 0001 and the whitepaper with
+  Python's `hashlib` and `hmac`, and equal to the library's output.
 - Library: produced only by the library, so a record and not an independent check. These values need
   P-384, ML-DSA-87, ML-KEM-1024 or the hexagon and MGRS geometry, which the Python computation did not
-  implement, or they are random. The Python script is not part of the repository.
+  implement, or they are random. `generate.py` reads them from the existing files.
 - Formula: the library function is private, so the test checks the file against the formula instead.
 
 ## Files
 
-### `chain.json`: chain keys, `ChainKey` (version 3), `Client` (version 2)
+### `chain.json`: chain keys, `ChainKey` (version 4), `Client` (version 3)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `k_ab`, `pair_id`, `config`, `now_unix_s` | inputs of `chains` | input |
 | `k` | `K` for these settings (`PetConfig::max_candidates`) | Library |
-| `c0_dir0`, `c0_dir1` | `c_0` of both directions | Python |
+| `c0_dir0`, `c0_dir1` | `c_0` of both directions. Every field of `config` enters it | Python |
 | `c1_dir0`, `c2_dir0` | `c_1`, `c_2` of direction 0 | Python |
 | `export_dir0_counter0`, `export_dir1_counter0` | exports at counter 0. Counter 0 belongs to no run, so the spent flag is set | Python |
 | `export_dir0_counter1`, `export_dir0_counter2` | exports after `advance` | Python |
-| `client` | export (type `0x18`) of the device that started the exchange: slot length, both chains at counter 0, its `ServerKey` | Python |
+| `client` | export (type `0x18`) of the device that started the exchange: both chains at counter 0 and its `ServerKey`. The slot length is the chains' `min_interval_s` | Python |
 
 ### `server_key.json`: daily ratchet, `ServerKey` (version 2)
 
@@ -88,18 +100,18 @@ then to `finish` on the library's chain. The unit test `formats_have_known_answe
 ### `position_run.json`: one run from two positions
 
 The same settings and keys, at counter 1, through `responder_batch` and `initiator_batch`. B's salt is
-random, so `recorded_responder_batch` is one batch the library made. The test creates a new batch and
-checks that it equals the recorded one up to the salt and that B's chain afterwards is the same. It then
-replays the recorded batch.
+random, so `recorded_responder_batch` uses the salt of one batch the library made. The test creates a new
+batch and checks that it equals the recorded one up to the salt and that B's chain afterwards is the same. It
+then replays the recorded batch.
 
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `responder_position`, `initiator_position` and the inputs of `batch_run.json` | inputs | input |
-| `recorded_responder_batch` | B's batch with a random salt. Python recomputes it from the salt and B's cell | Library |
+| `recorded_responder_batch` | B's batch with the salt of one library run. Python computes it from that salt and B's cell | Python |
 | `intermediate.salt`, `intermediate.responder_cell` | salt from the batch, B's sticky cell from its chain export (bytes 57 to 60) | Library |
 | other `intermediate` fields | as in `batch_run.json`; the cell numbers in `a` come from the library | Python |
 | `responder_chain_after` | B's chain with its last cell, given that cell | Python |
-| `initiator_batch` | A's batch. Python checks layout, masks and tag; the candidate cells come from the library | Library |
+| `initiator_batch` | A's batch. Python computes it from A's candidate cells, which come from the library | Python |
 | `state_after_store`, `server_batch`, `state_after_eval`, `result`, `initiator_chain_after` | as in `batch_run.json` | Python |
 
 ### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 2)

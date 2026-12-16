@@ -413,8 +413,8 @@ namespace LibProximity
     }
 
     /// <summary>
-    ///  Settings of the chains of a pair. There are no default values. `side_m`, `radius_m`, `margin_m` and
-    ///  `canaries` must be the same on both sides.
+    ///  Settings of the chains of a pair. There are no default values. Every field enters the chain keys and must be
+    ///  the same on both sides. `min_interval_s` is at least `slot_s`.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct lp_pet_config

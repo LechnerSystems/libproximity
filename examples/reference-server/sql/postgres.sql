@@ -26,12 +26,14 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 
 -- The first PairRegistration (kind 0) or PairClaim (kind 1) of a pair and the account that sent it, until the
--- other identity sends the same content.
+-- other identity sends the same content. A row older than pending_ttl_s of the server's Config is deleted at the
+-- next registration or claim.
 CREATE TABLE IF NOT EXISTS pending_bindings (
     pair_id BYTEA NOT NULL,
     kind INTEGER NOT NULL CHECK (kind IN (0, 1)),
     message BYTEA NOT NULL,
     sender BIGINT NOT NULL REFERENCES accounts (account_id),
+    received_unix_s BIGINT NOT NULL,
     PRIMARY KEY (pair_id, kind)
 );
 

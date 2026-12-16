@@ -6,17 +6,30 @@
 //! A client that runs both directions of one pair on a fixed schedule (RFC 0001, 2.11).
 //!
 //! [`Client`] owns the chain in which this device responds, the chain in which it asks, and its
-//! [`ServerKey`]. Time is cut into slots of `schedule_s` seconds aligned to Unix time. In every slot the
-//! client sends exactly one [`ResponderBatch`] and one [`InitiatorBatch`] of fixed sizes, whether or not
-//! there is a position, whether or not it changed, and whatever the last answer was. Without a position B
-//! sends `NOWHERE` and A a batch of padding only.
+//! [`ServerKey`]. Time is cut into slots of `min_interval_s` seconds of the chains, aligned to Unix time. In
+//! every slot the client sends exactly one [`ResponderBatch`] and one [`InitiatorBatch`] of fixed sizes,
+//! whether or not there is a position, whether or not it changed, and whatever the last answer was. Without a
+//! position B sends `NOWHERE` and A a batch of padding only.
 //!
 //! The counter of a run follows from the slot: in slot `t` the client responds at counter
 //! `t - t0 + 2` and asks at `t - t0 + 1`, the counter at which the peer responded in the slot before. `t0` is
-//! the slot of `not_after_unix_s - MAX_CHAIN_LIFETIME_S`, so both devices must use the same
-//! `not_after_unix_s` and the same `schedule_s`. A missed slot therefore never shifts the counters of the
-//! two devices against each other. The server answers a batch of A only while the matching batch of B is
-//! pending, so its `max_age_s` must be at least `2 · schedule_s`.
+//! the slot of `not_after_unix_s - MAX_CHAIN_LIFETIME_S`. Both values enter the first chain key, so two
+//! devices with different ones never match: where their counters meet, the canaries fail with
+//! `RunTampered`; where they do not, the server finds no batch at the asked counter and gives no answer. A
+//! missed slot never shifts the counters of the two devices against each other. The server answers a batch
+//! of A only while the matching batch of B is pending, so its `max_age_s` must be at least
+//! `2 · min_interval_s`.
+//!
+//! A batch of B needs `min_interval_s` since the last one, so a tick later in its slot than the tick before
+//! delays every later tick by as much. Tick at the same offset into every slot, for example at its
+//! start; a tick pushed past the end of its slot skips that slot.
+//!
+//! # Export
+//!
+//! [`Client::export`] gives version `0x03`, type `0x18`, the [`ChainKey`] export of the chain in which the
+//! device responds and that of the chain in which it asks ([`ChainKey::LEN`] bytes each), then the
+//! [`ServerKey`] export: 261 or 301 bytes. Version `0x02` held the slot length as a u32 after the type and is
+//! no longer read.
 //!
 //! # Reacting to a match
 //!
@@ -50,14 +63,16 @@
 
 use super::server_key::ServerKey;
 use super::{
-    ChainKey, FORMAT_VERSION, InitiatorBatch, MAX_CHAIN_LIFETIME_S, MAX_STEPS, ResponderBatch,
-    ServerBatch, finish, initiator_batch, responder_batch,
+    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, MAX_STEPS, ResponderBatch, ServerBatch, finish,
+    initiator_batch, responder_batch,
 };
 use crate::Error;
 use crate::grid::LatLng;
 use crate::wire::Reader;
 use zeroize::Zeroizing;
 
+/// Format version of an exported [`Client`].
+const CLIENT_VERSION: u8 = 0x03;
 /// Type byte of an exported [`Client`].
 const TYPE_CLIENT: u8 = 0x18;
 
@@ -77,12 +92,11 @@ pub struct Client {
     /// The chain in which this device asks (A).
     ask: ChainKey,
     key: ServerKey,
-    schedule_s: u32,
 }
 
 impl core::fmt::Debug for Client {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Client(schedule {} s)", self.schedule_s)
+        write!(f, "Client(schedule {} s)", self.respond.min_interval_s)
     }
 }
 
@@ -95,56 +109,51 @@ impl Client {
     /// Takes the two chains of [`super::chains`] and the device's server key.
     ///
     /// `started_exchange` is `true` on the device that sent the `InitMsg` of the pair's key exchange: it
-    /// responds in direction `0x00` and asks in `0x01`; the other device the other way round. `schedule_s` is
-    /// the slot length, the same on both devices.
+    /// responds in direction `0x00` and asks in `0x01`; the other device the other way round. The slots are
+    /// `min_interval_s` of the chains long.
     ///
-    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, if `schedule_s`
-    /// is shorter than the minimum interval of the responding chain, or if it is so short that a chain's
-    /// lifetime holds more slots than one step of a chain may skip (`schedule_s` below 3).
+    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, or if
+    /// `min_interval_s` is so short that a chain's lifetime holds more slots than one step of a chain may skip
+    /// (below 3 s).
     pub fn new(
         chains: (ChainKey, ChainKey),
         started_exchange: bool,
         key: ServerKey,
-        schedule_s: u32,
     ) -> Result<Client, Error> {
         let (respond, ask) = if started_exchange {
             chains
         } else {
             (chains.1, chains.0)
         };
-        Client::checked(respond, ask, key, schedule_s)
+        Client::checked(respond, ask, key)
     }
 
-    fn checked(
-        respond: ChainKey,
-        ask: ChainKey,
-        key: ServerKey,
-        schedule_s: u32,
-    ) -> Result<Client, Error> {
+    fn checked(respond: ChainKey, ask: ChainKey, key: ServerKey) -> Result<Client, Error> {
         let settings = |c: &ChainKey| {
             (
                 c.pair_id,
                 c.side_m,
                 c.radius_m,
                 c.margin_m,
+                c.slot_s,
                 c.k,
                 c.c,
                 c.not_after,
+                c.min_interval_s,
             )
         };
         let same_pair = settings(&respond) == settings(&ask) && respond.direction != ask.direction;
         if !same_pair
-            || schedule_s < respond.min_interval_s
-            || MAX_CHAIN_LIFETIME_S / u64::from(schedule_s.max(1)) + 3 > MAX_STEPS
+            || MAX_CHAIN_LIFETIME_S / u64::from(respond.min_interval_s.max(1)) + 3 > MAX_STEPS
         {
             return Err(Error::InvalidConfig);
         }
-        Ok(Client {
-            respond,
-            ask,
-            key,
-            schedule_s,
-        })
+        Ok(Client { respond, ask, key })
+    }
+
+    /// The slot length in seconds.
+    fn schedule(&self) -> u64 {
+        u64::from(self.respond.min_interval_s)
     }
 
     /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
@@ -152,16 +161,11 @@ impl Client {
         self.respond.tampered || self.ask.tampered
     }
 
-    /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: the start of the slot
-    /// after the last one, or later if the minimum interval of the chain has not passed yet. A slot is
-    /// delayed then, never skipped.
+    /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: `min_interval_s` after
+    /// the last batch, which lies in the slot after the last one. A tick that waits past the end of that slot
+    /// skips it.
     pub fn next_tick_unix_s(&self) -> u64 {
-        let s = u64::from(self.schedule_s);
-        let last = self.respond.last_sent;
-        (last / s)
-            .saturating_add(1)
-            .saturating_mul(s)
-            .max(last.saturating_add(u64::from(self.respond.min_interval_s)))
+        self.respond.last_sent.saturating_add(self.schedule())
     }
 
     /// The batches of the slot of `now_unix_s`. `p` is the own position, `None` without one; the batches have
@@ -178,7 +182,7 @@ impl Client {
         if self.tampered() {
             return Err(Error::RunTampered);
         }
-        let s = u64::from(self.schedule_s);
+        let s = self.schedule();
         let slot = now_unix_s / s;
         if slot <= self.respond.last_sent / s {
             return Err(Error::TooSoon);
@@ -216,31 +220,29 @@ impl Client {
         Ok(())
     }
 
-    /// Explicit export for the device's key store: version `0x02`, type `0x18`, `schedule_s` u32, the chain
-    /// in which the device responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the
-    /// export of the server key. 265 or 305 bytes.
+    /// Explicit export for the device's key store: version `0x03`, type `0x18`, the chain in which the device
+    /// responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the export of the server
+    /// key. 261 or 301 bytes.
     ///
     /// It holds keys and the last cell of the device, which is location data. Store it like a key, on the
     /// device only and excluded from backups.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         // Sized up front, so no reallocation leaves key bytes behind.
-        let mut out = Zeroizing::new(Vec::with_capacity(6 + 2 * ChainKey::LEN + 79));
-        out.extend([FORMAT_VERSION, TYPE_CLIENT]);
-        out.extend(self.schedule_s.to_be_bytes());
+        let mut out = Zeroizing::new(Vec::with_capacity(2 + 2 * ChainKey::LEN + 79));
+        out.extend([CLIENT_VERSION, TYPE_CLIENT]);
         out.extend(&self.respond.export()[..]);
         out.extend(&self.ask.export()[..]);
         out.extend(&self.key.export()[..]);
         out
     }
 
-    /// Reads an exported client. The checks of [`Client::new`] apply.
+    /// Reads an exported client. Only format version 3 is accepted. The checks of [`Client::new`] apply.
     pub fn from_bytes(bytes: &[u8]) -> Result<Client, Error> {
-        let mut r = Reader::header_of_version(bytes, FORMAT_VERSION, None, TYPE_CLIENT)?;
-        let schedule_s = r.u32()?;
+        let mut r = Reader::header_of_version(bytes, CLIENT_VERSION, None, TYPE_CLIENT)?;
         let respond = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
         let ask = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
         let key = ServerKey::from_bytes(r.rest)?;
-        Client::checked(respond, ask, key, schedule_s).map_err(|_| Error::Malformed)
+        Client::checked(respond, ask, key).map_err(|_| Error::Malformed)
     }
 }
 
@@ -260,10 +262,10 @@ mod tests {
         side_m: 4000,
         radius_m: 1000,
         margin_m: 500,
-        slot_s: 600,
+        slot_s: SCHEDULE,
         canaries: 2,
         not_after_unix_s: AT + 86_400,
-        min_interval_s: 60,
+        min_interval_s: SCHEDULE,
     };
     const VIENNA: LatLng = LatLng {
         lat: 48.2082,
@@ -283,8 +285,8 @@ mod tests {
     fn pair() -> (Client, Client) {
         let chains = || chains(PairKey::from_bytes([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
         (
-            Client::new(chains(), true, server_key(0x44), SCHEDULE).unwrap(),
-            Client::new(chains(), false, server_key(0x22), SCHEDULE).unwrap(),
+            Client::new(chains(), true, server_key(0x44)).unwrap(),
+            Client::new(chains(), false, server_key(0x22)).unwrap(),
         )
     }
 
@@ -386,6 +388,57 @@ mod tests {
         }
     }
 
+    /// Two devices whose `not_after_unix_s` differ. Their keys differ, and their counters differ by the slots
+    /// between the two ends. If the counter of A meets a pending batch of B, the canaries fail; otherwise the
+    /// server finds no batch at A's counter and never answers.
+    #[test]
+    fn devices_with_other_settings_never_match() {
+        let s = u64::from(SCHEDULE);
+        for (shift, expected) in [(-1i64, Error::RunTampered), (10, Error::StaleCounter)] {
+            let other = PetConfig {
+                not_after_unix_s: CONFIG
+                    .not_after_unix_s
+                    .saturating_add_signed(shift * s as i64),
+                ..CONFIG
+            };
+            let start =
+                |c: &PetConfig| chains(PairKey::from_bytes([0x11; 32]), PAIR, c, AT).unwrap();
+            let mut x = Client::new(start(&CONFIG), true, server_key(0x44)).unwrap();
+            let mut y = Client::new(start(&other), false, server_key(0x22)).unwrap();
+            let mut server = Server::new();
+            let mut seen = Vec::new();
+            for i in 0..3 {
+                if y.tampered() {
+                    break;
+                }
+                let now = slot_time(i);
+                let (from_x, from_y) = (x.tick(None, now).unwrap(), y.tick(None, now).unwrap());
+                server.store(0, &from_x, now);
+                server.store(1, &from_y, now);
+                // y asks in direction 0, about x's batches.
+                let asked = server_eval(
+                    &server.keys[1],
+                    &server.keys[0],
+                    &server.states[0],
+                    &from_y.initiator,
+                    now + 1,
+                    2 * SCHEDULE,
+                );
+                seen.push(match asked {
+                    Ok((answer, state)) => {
+                        server.states[0] = state;
+                        y.process(&answer, |_| ()).unwrap_err()
+                    }
+                    Err(e) => e,
+                });
+            }
+            assert!(
+                !seen.is_empty() && seen.iter().all(|&e| e == expected),
+                "{shift}: {seen:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_second_call_in_a_slot_is_refused() {
         let (mut x, _) = pair();
@@ -395,7 +448,10 @@ mod tests {
         assert_eq!(x.tick(Some(VIENNA), now + 1).unwrap_err(), Error::TooSoon);
         assert_eq!(x.tick(None, now - 10).unwrap_err(), Error::TooSoon);
         assert_eq!(x.export(), before);
-        assert!(x.next_tick_unix_s() > now);
+        assert_eq!(x.next_tick_unix_s(), slot_time(1));
+        // The next slot, but earlier in it than the last tick: the minimum interval has not passed.
+        assert_eq!(x.tick(None, slot_time(1) - 1).unwrap_err(), Error::TooSoon);
+        assert_eq!(x.export(), before);
         // An invalid position changes nothing either.
         let nowhere = LatLng {
             lat: f64::NAN,
@@ -490,11 +546,11 @@ mod tests {
             let now = slot_time(i);
             if i == 2 {
                 let bytes = x.export();
-                assert_eq!(bytes.len(), 265);
+                assert_eq!(bytes.len(), 261);
                 x = Client::from_bytes(&bytes).unwrap();
                 assert_eq!(x.export(), bytes);
-                // The restored client knows that this slot is still open and the last one is used.
-                assert_eq!(x.next_tick_unix_s(), now - 7);
+                // The restored client knows when the last batch went out.
+                assert_eq!(x.next_tick_unix_s(), now);
             }
             let (from_x, from_y) = (
                 x.tick(Some(VIENNA), now).unwrap(),
@@ -513,21 +569,42 @@ mod tests {
     fn a_stored_client_is_checked() {
         let (x, _) = pair();
         let bytes = x.export().to_vec();
-        assert_eq!(&bytes[..2], &[0x02, 0x18]);
-        let mut slow = bytes.clone();
-        slow[2..6].copy_from_slice(&1u32.to_be_bytes());
-        assert_eq!(Client::from_bytes(&slow).unwrap_err(), Error::Malformed);
+        assert_eq!(&bytes[..2], &[0x03, 0x18]);
+        // Version 2 held the slot length and is no longer read.
+        let mut old = bytes.clone();
+        old[0] = 0x02;
+        assert_eq!(
+            Client::from_bytes(&old).unwrap_err(),
+            Error::UnsupportedVersion
+        );
         // Two chains of the same direction.
         let mut same = bytes.clone();
-        same[6 + 110..6 + 220].copy_from_slice(&bytes[6..6 + 110]);
+        same[2 + 110..2 + 220].copy_from_slice(&bytes[2..2 + 110]);
         assert_eq!(Client::from_bytes(&same).unwrap_err(), Error::Malformed);
         assert!(Client::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         let mut other = bytes;
         other[1] = 0x10;
         assert_eq!(Client::from_bytes(&other).unwrap_err(), Error::Malformed);
-        let (respond, ask) = chains(PairKey::from_bytes([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
+        let start =
+            |config: &PetConfig| chains(PairKey::from_bytes([0x11; 32]), PAIR, config, AT).unwrap();
+        // Slots so short that a chain's lifetime holds more of them than one step may skip.
+        let short = PetConfig {
+            slot_s: 1,
+            min_interval_s: 2,
+            ..CONFIG
+        };
         assert_eq!(
-            Client::new((respond, ask), true, server_key(1), 30).unwrap_err(),
+            Client::new(start(&short), true, server_key(1)).unwrap_err(),
+            Error::InvalidConfig
+        );
+        // Chains of different schedules.
+        let slower = PetConfig {
+            min_interval_s: SCHEDULE + 1,
+            ..CONFIG
+        };
+        let (respond, ask) = (start(&CONFIG).0, start(&slower).1);
+        assert_eq!(
+            Client::new((respond, ask), true, server_key(1)).unwrap_err(),
             Error::InvalidConfig
         );
     }
