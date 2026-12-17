@@ -5,11 +5,17 @@ counts as breaking, and "Verifying a release" how users check a release.
 
 ## Starting a release
 
-To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main` and approve
-the job `Release signature` when it waits for the review of the environment `release`. That job is the only
+To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`, choose
+`PreRelease` or `Release` as the release type, and approve the job `Release signature` when it waits for the review of the environment `release`. That job is the only
 one that sees the release key. It runs no build: it gets the checksum file from the job `Package` and the
 signing program from the job `Signing tool`, checks the program's SHA-384, signs and verifies. The job
 `Release` then tags and publishes.
+
+`PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
+in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
+marked as a prerelease and not as the latest, npm publishes it under the dist-tag `next`, and the
+documentation on GitHub Pages stays at the last release. Choose `Release` for a release users get by
+default. `PRERELEASE=true sh .github/version.sh` prints the version of a prerelease.
 
 Major and minor are the first two parts of `version` in `Cargo.toml` and are raised by hand. The workflow
 sets the patch number from the time of the commit. `sh .github/version.sh` prints the version of the commit
@@ -23,7 +29,8 @@ To raise major or minor first, change `version` in `Cargo.toml` (keep `.0` as it
 A changed message or storage format gets a new version byte and new labels, and the tests with known answers
 fail until it does. Mark a breaking commit with `!` before the colon of its subject or with a
 `BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and major and
-minor are still the same (`.github/check-breaking.sh`).
+minor are still the same (`.github/check-breaking.sh`). The check compares with the last release, never with a
+prerelease, so a breaking change shipped in a prerelease still needs a raised major or minor.
 
 It also compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
 breaking changes in a commit without a mark, for example a changed number of parameters or a new variant of

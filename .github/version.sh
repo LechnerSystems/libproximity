@@ -4,7 +4,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Release version of the commit that is checked out: MAJOR.MINOR.YYDDDhhmm.
+# Release version of the commit that is checked out: MAJOR.MINOR.YYDDDhhmm, and MAJOR.MINOR.YYDDDhhmm-pre for a
+# prerelease (PRERELEASE=true in the environment). Package registries treat the suffix as a prerelease.
 #
 # MAJOR and MINOR come from the version in Cargo.toml and are raised by hand. The patch number is the time of
 # the commit in UTC: two digits of the year, the day of the year, hour and minute. Every job and every
@@ -21,7 +22,12 @@ case "$base.$stamp" in
   [0-9]*.[0-9]*.[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
   *) echo "version.sh: cannot build a version from '$base' and '$stamp'" >&2; exit 1 ;;
 esac
-version="$base.$stamp"
+case ${PRERELEASE:-false} in
+  true) suffix=-pre ;;
+  false) suffix= ;;
+  *) echo "version.sh: PRERELEASE must be true or false, not '$PRERELEASE'" >&2; exit 1 ;;
+esac
+version="$base.$stamp$suffix"
 
 if [ "${1:-}" = --apply ]; then
   sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
