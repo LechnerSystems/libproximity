@@ -73,6 +73,14 @@ impl Secret {
         check(unsafe { lp_pet_server_key_day(self.0, &mut day) })?;
         Ok(day)
     }
+
+    /// Server key: fingerprint of the identity key the exchange of purpose `Server` authenticated on the
+    /// other side. On the server it names the account.
+    pub fn server_key_peer(&self) -> Result<Vec<u8>> {
+        let mut out = vec![0; 48];
+        check(unsafe { lp_pet_server_key_peer(self.0, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
 }
 
 /// Starts the server key from the key of an exchange of purpose `PURPOSE_SERVER` and takes that key out of
@@ -303,13 +311,14 @@ pub fn pet_max_candidates(config: &PetConfig) -> Result<u8> {
 
 /// Starts the chain in which this side responds and the one in which it asks, and takes the pair key out of
 /// `k_ab`, which is used up. `pair_id` has 16 bytes and comes from the key exchange. `previous` is the old
-/// responding chain after a new key exchange of the pair. On an error `k_ab` keeps the key.
+/// responding chain after a new key exchange of the pair; on success it is used up and gives `Expired`
+/// from then on. On an error `k_ab` keeps the key and `previous` stays as it was.
 pub fn pet_chains(
     k_ab: &mut Secret,
     pair_id: &[u8],
     config: &PetConfig,
     now_unix_s: u64,
-    previous: Option<&Chain>,
+    previous: Option<&mut Chain>,
 ) -> Result<(Chain, Chain)> {
     let (mut respond, mut ask) = (null_mut(), null_mut());
     check(unsafe {
@@ -318,7 +327,7 @@ pub fn pet_chains(
             fixed::<16>(pair_id)?,
             config,
             now_unix_s,
-            previous.map_or(core::ptr::null(), |c| c.0.cast_const()),
+            previous.map_or(null_mut(), |c| c.0),
             &mut respond,
             &mut ask,
         )
@@ -602,14 +611,11 @@ type Register = unsafe extern "C" fn(
     *const lp_secret,
     *const u8,
     usize,
-    *const u8,
-    usize,
     u64,
     bool,
     *const u8,
     usize,
     *const u8,
-    usize,
     bool,
     *mut bool,
     *mut u8,
@@ -620,13 +626,15 @@ type Register = unsafe extern "C" fn(
 fn bind(
     register: Register,
     server_key: &Secret,
-    sender_id: &[u8],
     message: &[u8],
     at_unix_s: u64,
     earlier: Option<(&[u8], &[u8])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>> {
-    let (earlier_msg, earlier_sender) = earlier.unwrap_or_default();
+    let (earlier_msg, earlier_sender) = match earlier {
+        Some((m, sender)) => (m, fixed::<48>(sender)?),
+        None => (&[][..], core::ptr::null()),
+    };
     let mut bound = false;
     let mut b = PairBinding {
         pair_id: [0; 16],
@@ -636,16 +644,13 @@ fn bind(
     check(unsafe {
         register(
             server_key.0,
-            sender_id.as_ptr(),
-            sender_id.len(),
             message.as_ptr(),
             message.len(),
             at_unix_s,
             earlier.is_some(),
             earlier_msg.as_ptr(),
             earlier_msg.len(),
-            earlier_sender.as_ptr(),
-            earlier_sender.len(),
+            earlier_sender,
             already_bound,
             &mut bound,
             b.pair_id.as_mut_ptr(),
@@ -656,12 +661,12 @@ fn bind(
     Ok(bound.then_some(b))
 }
 
-/// Server: handles a registration from the account with `sender_id`. `earlier` is the stored registration
-/// of the same `pair_id` and its sender. Returns the binding once two different named identities sent the
-/// same registration.
+/// Server: handles a registration from the account whose server key is `server_key`; the sender is the
+/// identity its exchange with the server authenticated (`Secret::server_key_peer`). `earlier` is the stored
+/// registration of the same `pair_id` and the 48-byte fingerprint of its sender. Returns the binding once two
+/// different named identities sent the same registration.
 pub fn pet_server_register(
     server_key: &Secret,
-    sender_id: &[u8],
     registration: &[u8],
     at_unix_s: u64,
     earlier: Option<(&[u8], &[u8])>,
@@ -670,7 +675,6 @@ pub fn pet_server_register(
     bind(
         lp_pet_server_register,
         server_key,
-        sender_id,
         registration,
         at_unix_s,
         earlier,
@@ -681,7 +685,6 @@ pub fn pet_server_register(
 /// Server: `pet_server_register` for a claim.
 pub fn pet_server_claim(
     server_key: &Secret,
-    sender_id: &[u8],
     claim: &[u8],
     at_unix_s: u64,
     earlier: Option<(&[u8], &[u8])>,
@@ -690,7 +693,6 @@ pub fn pet_server_claim(
     bind(
         lp_pet_server_claim,
         server_key,
-        sender_id,
         claim,
         at_unix_s,
         earlier,
@@ -738,17 +740,27 @@ mod tests {
         c
     }
 
-    /// The export of a key: version 3, type 0x19, purpose, unverified, the initiator's role, the key filled
-    /// with `byte`.
-    fn key_export(purpose: u8, byte: u8) -> [u8; 37] {
-        let mut out = [byte; 37];
-        out[..5].copy_from_slice(&[3, 0x19, purpose, 0, 1]);
+    /// The export of a key: version 4, type 0x19, purpose, unverified, the initiator's role, the key filled
+    /// with `byte`, and for a `Server` key (purpose 2) the fingerprint of its peer, here `0x5a` bytes.
+    fn key_export(purpose: u8, byte: u8) -> Vec<u8> {
+        let mut out = vec![byte; 37];
+        out[..5].copy_from_slice(&[4, 0x19, purpose, 0, 1]);
+        if purpose == 2 {
+            out.extend([0x5a; 48]);
+        }
         out
     }
 
-    fn server_key(byte: u8) -> Secret {
-        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(2, byte)).unwrap();
+    /// The server key from `k_C` filled with `byte`, bound to the identity with the fingerprint `peer`.
+    fn bound_key(byte: u8, peer: &[u8; 48]) -> Secret {
+        let mut export = key_export(2, byte);
+        export[37..].copy_from_slice(peer);
+        let mut k_c = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut export).unwrap();
         pet_server_key(&mut k_c, DAY).unwrap()
+    }
+
+    fn server_key(byte: u8) -> Secret {
+        bound_key(byte, &[0x5a; 48])
     }
 
     /// The handles, buffers and error paths of layer 3 and one run of the equality test, without key
@@ -784,17 +796,17 @@ mod tests {
         // Raw bytes are no export, and an export without the role (version 2) is no longer read.
         assert_eq!(Secret::import(SECRET_KEY, &mut [5; 32]).err(), Some(4));
         let mut old = key_export(1, 5);
-        old[0] = 2;
+        old[0] = 3;
         assert_eq!(Secret::import(SECRET_KEY, &mut old).err(), Some(4));
         let mut role = key_export(1, 5);
         role[4] = 2;
         assert_eq!(Secret::import(SECRET_KEY, &mut role).err(), Some(3));
         assert_eq!(Secret::import(6, &mut [0; 32]).err(), Some(2));
         assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(4));
-        assert_eq!(Secret::import(SECRET_KEY, &mut [3; 36]).err(), Some(3));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [4; 36]).err(), Some(3));
         assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
         assert_eq!(
-            Secret::import(SECRET_SERVER_KEY, &mut [0; 39]).err(),
+            Secret::import(SECRET_SERVER_KEY, &mut [0; 87]).err(),
             Some(4)
         );
 
@@ -819,6 +831,7 @@ mod tests {
         assert_eq!(a_srv.server_key_day(), Ok(DAY));
         assert_eq!(k_ab.server_key_day().err(), Some(5));
         assert_eq!(a_srv.advance_server_key(NOW, 3601).err(), Some(2));
+        assert_eq!(a_srv.server_key_peer(), Ok(vec![0x5a; 48]));
         let mut exported = a_srv.export().unwrap();
         let a_srv = Secret::import(SECRET_SERVER_KEY, &mut exported).unwrap();
         let b_srv = server_key(8);
@@ -948,19 +961,26 @@ mod tests {
         assert_eq!(pet_server_revision(&state), Ok(2));
         assert_eq!(a_chain.finish(&answer), Ok(true));
 
-        // New chains after a new key exchange take over the time of B's last batch from the old one.
+        // New chains after a new key exchange take over the time of B's last batch from the old one, which
+        // is used up. A copy of B's chain stands in for it, so the run below can go on.
+        let mut old = Chain::import(&b_chain.export().unwrap()).unwrap();
         let (mut renewed, _) = pet_chains(
             &mut Secret::from_channel(&mut [6; 32], true).unwrap(),
             &[9; 16],
             &config,
             NOW,
-            Some(&b_chain),
+            Some(&mut old),
         )
         .unwrap();
         renewed.advance(1).unwrap();
         assert_eq!(
             renewed.responder_batch(&b_srv, Some(HERE), t + 1).err(),
             Some(13)
+        );
+        old.advance(2).unwrap();
+        assert_eq!(
+            old.responder_batch(&b_srv, Some(HERE), t + 300).err(),
+            Some(11)
         );
 
         // A second run without a position for A. The server changes every entry of its answer, so the
@@ -1006,11 +1026,8 @@ mod tests {
             assert!(pet_claim_pair_id(garbage).is_err());
             assert!(pet_registration(&a_srv, garbage, garbage, garbage, garbage).is_err());
             assert!(pet_claim(&a_srv, garbage, garbage, &a_chain_key(), &[1; 16]).is_err());
-            assert!(pet_server_register(&a_srv, garbage, garbage, t, None, false).is_err());
-            assert!(
-                pet_server_claim(&a_srv, garbage, garbage, t, Some((garbage, garbage)), false)
-                    .is_err()
-            );
+            assert!(pet_server_register(&a_srv, garbage, t, None, false).is_err());
+            assert!(pet_server_claim(&a_srv, garbage, t, Some((garbage, garbage)), false).is_err());
             assert!(release_verify(b"checksums", garbage, garbage).is_err());
         }
         assert_eq!(identity_check_pin(Some(&[0; 47]), &[]), Err(3));
@@ -1157,28 +1174,35 @@ mod tests {
         assert_eq!(a_state.finish(&resp).err(), Some(3));
 
         // Both register the pair with their server keys. The server binds it once both sent the same.
-        let (a_srv, b_srv) = (server_key(1), server_key(2));
+        // The server's key of each account names the identity its exchange with the server authenticated.
+        let (a_srv, b_srv) = (bound_key(1, &a_print), bound_key(2, &b_print));
+        assert_eq!(a_srv.server_key_peer(), Ok(a_print.to_vec()));
         let from_a = pet_registration(&a_srv, &a.id, &b.id, &init, &resp).unwrap();
         let from_b = pet_registration(&b_srv, &a.id, &b.id, &init, &resp).unwrap();
         assert_eq!(pet_registration_pair_id(&from_a), Ok(pair_id));
         assert_eq!(
-            pet_server_register(&a_srv, &a.id, &from_a, NOW, None, false),
+            pet_server_register(&a_srv, &from_a, NOW, None, false),
             Ok(None)
         );
-        // A tag of another account's key, and a sender the registration does not name.
+        // A tag of another account's key, and an account whose identity the registration does not name.
         assert_eq!(
-            pet_server_register(&a_srv, &b.id, &from_b, NOW, None, false),
+            pet_server_register(&a_srv, &from_b, NOW, None, false),
             Err(15)
         );
         let (stranger, _) = identity_generate().unwrap();
+        let stranger = identity_fingerprint(&stranger).unwrap();
         assert_eq!(
-            pet_server_register(&b_srv, &stranger, &from_b, NOW, None, false),
+            pet_server_register(&bound_key(2, &stranger), &from_b, NOW, None, false),
             Err(15)
         );
-        let binding =
-            pet_server_register(&b_srv, &b.id, &from_b, NOW, Some((&from_a, &a.id)), false)
-                .unwrap()
-                .unwrap();
+        // A stored sender must be a fingerprint.
+        assert_eq!(
+            pet_server_register(&b_srv, &from_b, NOW, Some((&from_a, &a.id)), false),
+            Err(3)
+        );
+        let binding = pet_server_register(&b_srv, &from_b, NOW, Some((&from_a, &a_print)), false)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             binding,
             PairBinding {
@@ -1188,7 +1212,7 @@ mod tests {
             }
         );
         assert_eq!(
-            pet_server_register(&b_srv, &b.id, &from_b, NOW, Some((&from_a, &a.id)), true),
+            pet_server_register(&b_srv, &from_b, NOW, Some((&from_a, &a_print)), true),
             Err(15)
         );
         // A pair key from an existing channel is claimed instead. A drew it, so A is the initiator.
@@ -1198,7 +1222,7 @@ mod tests {
         let claim_b = pet_claim(&b_srv, &b.id, &a.id, &channel_b, &[3; 16]).unwrap();
         assert_eq!(pet_claim_pair_id(&claim_a), Ok([3; 16]));
         assert!(
-            pet_server_claim(&b_srv, &b.id, &claim_b, NOW, Some((&claim_a, &a.id)), false)
+            pet_server_claim(&b_srv, &claim_b, NOW, Some((&claim_a, &a_print)), false)
                 .unwrap()
                 .is_some()
         );

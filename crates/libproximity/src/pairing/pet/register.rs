@@ -236,17 +236,20 @@ impl PairBinding {
     }
 }
 
-/// The checks of both message types: tag, sender named in the message, and the binding.
+/// The checks of both message types: sender named in the message, and the binding. The senders are the
+/// fingerprints their server keys keep from the exchange of purpose `Server`.
 fn bind(
     pair_id: PairId,
     this: (&[u8], &[u8], &[u8]),
-    sender: &IdentityKey,
-    earlier: Option<(&[u8], &IdentityKey)>,
+    sender: &[u8; 48],
+    earlier: Option<(&[u8], &[u8; 48])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>, Error> {
     let (content, initiator, responder) = this;
-    let sender = sender.as_bytes();
-    if initiator == responder || (sender != initiator && sender != responder) {
+    let fingerprint = |bytes: &[u8]| IdentityKey::from_bytes(bytes).map(|k| k.fingerprint());
+    let (initiator, responder) = (fingerprint(initiator)?, fingerprint(responder)?);
+    let named = |f: &[u8; 48]| *f == initiator || *f == responder;
+    if initiator == responder || !named(sender) {
         return Err(Error::AuthFailed);
     }
     if already_bound {
@@ -259,47 +262,45 @@ fn bind(
         return Err(Error::Malformed);
     }
     // The stored message must also come from one of the two named identities.
-    let earlier_sender = earlier_sender.as_bytes();
-    if earlier_sender != initiator && earlier_sender != responder {
+    if !named(earlier_sender) {
         return Err(Error::AuthFailed);
     }
     // The same identity twice binds nothing. The earlier message stays the one to keep.
     if earlier_sender == sender {
         return Ok(None);
     }
-    let fingerprint = |bytes: &[u8]| IdentityKey::from_bytes(bytes).map(|k| k.fingerprint());
     Ok(Some(PairBinding {
         pair_id,
-        initiator: fingerprint(initiator)?,
-        responder: fingerprint(responder)?,
+        initiator,
+        responder,
     }))
 }
 
-/// Server: handles a registration that arrived over the authenticated channel of the account with the identity
-/// key `sender` and the server key `key`, advanced to `at_unix_s`.
+/// Server: handles a registration that arrived from the account whose server key is `key`, advanced to
+/// `at_unix_s`. The sender is [`ServerKey::peer`], the identity key the account ran its exchange of purpose
+/// `Server` with, not a value the account names itself.
 ///
-/// Checks the tag and that `sender` is one of the two identities the registration names. Without `earlier` it
-/// returns `None`: store the registration and its sender under [`PairRegistration::pair_id`]. With the
-/// stored registration of the same `pair_id` and its sender, it returns the binding once the two senders
-/// differ and both sent the same identities and messages. `already_bound` tells whether this `pair_id` is
-/// bound; a bound `pair_id` is never bound again.
+/// Checks the tag and that the sender is one of the two identities the registration names. Without `earlier`
+/// it returns `None`: store the registration and the sender's fingerprint under
+/// [`PairRegistration::pair_id`]. With the stored registration of the same `pair_id` and that fingerprint, it
+/// returns the binding once the two senders differ and both sent the same identities and messages.
+/// `already_bound` tells whether this `pair_id` is bound; a bound `pair_id` is never bound again.
 ///
 /// Fails with `Expired` if the day of the tag is not valid, with `AuthFailed` for a wrong tag, a sender that
 /// the registration does not name, the same identity in both roles, or a `pair_id` that is already bound, and
 /// with `Malformed` if the earlier registration has other content.
 pub fn server_register(
     key: &ServerKey,
-    sender: &IdentityKey,
     reg: &PairRegistration,
     at_unix_s: u64,
-    earlier: Option<(&PairRegistration, &IdentityKey)>,
+    earlier: Option<(&PairRegistration, &[u8; 48])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>, Error> {
     reg.check_tag(key, at_unix_s)?;
     bind(
         reg.pair_id(),
         (reg.content(), reg.initiator(), reg.responder()),
-        sender,
+        &key.peer(),
         earlier.map(|(r, s)| (r.content(), s)),
         already_bound,
     )
@@ -309,17 +310,16 @@ pub fn server_register(
 /// identities the claim names sent the same claim.
 pub fn server_claim(
     key: &ServerKey,
-    sender: &IdentityKey,
     claim: &PairClaim,
     at_unix_s: u64,
-    earlier: Option<(&PairClaim, &IdentityKey)>,
+    earlier: Option<(&PairClaim, &[u8; 48])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>, Error> {
     claim.check_tag(key, at_unix_s)?;
     bind(
         claim.pair_id(),
         (claim.content(), claim.initiator(), claim.responder()),
-        sender,
+        &key.peer(),
         earlier.map(|(c, s)| (c.content(), s)),
         already_bound,
     )

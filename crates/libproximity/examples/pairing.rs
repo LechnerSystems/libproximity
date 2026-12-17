@@ -145,15 +145,15 @@ fn main() -> Result<(), Error> {
     // them once both identities sent the same registration.
     let from_alice = pet::registration(&alice_srv, &alice.id, &bob.id, &pair.init, &pair.resp);
     let from_bob = pet::registration(&bob_srv, &alice.id, &bob.id, &pair.init, &pair.resp);
-    // Server
+    // Server. Each account's server key names the identity key it ran its exchange with, which is the
+    // sender; the server stores that fingerprint with the first registration.
     let first = PairRegistration::from_bytes(from_alice.as_bytes())?;
-    assert!(pet::server_register(&server_alice, &alice.id, &first, now, None, false)?.is_none());
+    assert!(pet::server_register(&server_alice, &first, now, None, false)?.is_none());
     let binding = pet::server_register(
         &server_bob,
-        &bob.id,
         &PairRegistration::from_bytes(from_bob.as_bytes())?,
         now,
-        Some((&first, &alice.id)),
+        Some((&first, &server_alice.peer())),
         false,
     )?
     .ok_or(Error::Internal)?;

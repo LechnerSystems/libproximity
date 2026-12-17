@@ -208,6 +208,14 @@ namespace LibProximity
         internal static extern int lp_pet_server_key_day(lp_secret* server_key, uint* day_out);
 
         /// <summary>
+        ///  The SHA-384 fingerprint of the identity key that the exchange of purpose `LP_PURPOSE_SERVER` authenticated
+        ///  on the other side: on the server the client's. The server stores the account under it, and
+        ///  `lp_pet_server_register` and `lp_pet_server_claim` take the sender from it.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_pet_server_key_peer", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_pet_server_key_peer(lp_secret* server_key, byte* fingerprint_out);
+
+        /// <summary>
         ///  `K`, the largest number of candidate cells for `side_m`, `radius_m` and `margin_m`. A batch has
         ///  `K + canaries` entries; `canaries = K` is recommended. Gives `InvalidConfig` (2) for settings out of range.
         /// </summary>
@@ -220,10 +228,11 @@ namespace LibProximity
         ///  and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
         ///  `previous` is the chain in which this side responded under the pair's key before, after a new key
         ///  exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
-        ///  back to `now_unix_s`; pass it at every renewal. A `previous` that never sent a batch, such as the asking
-        ///  chain, or one with another `side_m` or `slot_s`, and a key of purpose `LP_PURPOSE_SERVER` give
-        ///  `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
-        ///  `k_ab` keeps the key.
+        ///  back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
+        ///  `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
+        ///  `previous` that never sent a batch, such as the asking chain, or one with another `side_m` or `slot_s`,
+        ///  and a key of purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example
+        ///  `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_pet_config* config, ulong now_unix_s, lp_chain* previous, lp_chain** respond_out, lp_chain** ask_out);
@@ -346,12 +355,13 @@ namespace LibProximity
         internal static extern int lp_pet_claim_pair_id(byte* claim, nuint len, byte* pair_id_out);
 
         /// <summary>
-        ///  Server: handles a registration that arrived over the authenticated channel of the account with the
-        ///  identity key `sender_id` and the server key `server_key`, advanced to `at_unix_s`.
+        ///  Server: handles a registration that arrived from the account whose server key is `server_key`, advanced
+        ///  to `at_unix_s`. The sender is the identity the account's exchange of purpose `LP_PURPOSE_SERVER`
+        ///  authenticated (`lp_pet_server_key_peer`).
         ///
-        ///  Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and its
-        ///  sender under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of that `pair_id`
-        ///  and its sender, `bound_out` is true once the two senders differ and sent the same content; the other
+        ///  Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and the
+        ///  sender's fingerprint under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of
+        ///  that `pair_id` and that 48-byte fingerprint (`earlier_sender`), `bound_out` is true once the two senders differ and sent the same content; the other
         ///  outputs then hold the `pair_id` and the fingerprints of initiator and responder, otherwise zeros. In
         ///  direction 0 the initiator responds, in direction 1 the responder. `already_bound` tells whether this
         ///  `pair_id` is bound.
@@ -360,13 +370,13 @@ namespace LibProximity
         ///  does not name, one identity in both roles or a bound `pair_id`, `Malformed` (3) for other content.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_register", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_register(lp_secret* server_key, byte* sender_id, nuint sender_len, byte* registration, nuint registration_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_registration, nuint earlier_len, byte* earlier_sender_id, nuint earlier_sender_len, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
+        internal static extern int lp_pet_server_register(lp_secret* server_key, byte* registration, nuint registration_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_registration, nuint earlier_len, byte* earlier_sender, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
 
         /// <summary>
         ///  Server: `lp_pet_server_register` for a claim of a pair key from an existing channel.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_claim", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_claim(lp_secret* server_key, byte* sender_id, nuint sender_len, byte* claim, nuint claim_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_claim, nuint earlier_len, byte* earlier_sender_id, nuint earlier_sender_len, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
+        internal static extern int lp_pet_server_claim(lp_secret* server_key, byte* claim, nuint claim_len, ulong at_unix_s, [MarshalAs(UnmanagedType.U1)] bool has_earlier, byte* earlier_claim, nuint earlier_len, byte* earlier_sender, [MarshalAs(UnmanagedType.U1)] bool already_bound, bool* bound_out, byte* pair_id_out, byte* initiator_out, byte* responder_out);
 
         /// <summary>
         ///  Verifies the signature file of a release over its checksum file.

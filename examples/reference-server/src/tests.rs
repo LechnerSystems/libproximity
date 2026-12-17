@@ -7,7 +7,7 @@ use super::*;
 use libproximity::LatLng;
 use libproximity::pairing::PairKey;
 use libproximity::pairing::ake::{self, Purpose};
-use libproximity::pairing::identity::{self, Peer};
+use libproximity::pairing::identity::{self, IdentityKey, Peer};
 use libproximity::pairing::kem;
 use libproximity::pairing::pet::client::{Client, Outgoing};
 use libproximity::pairing::pet::{PetConfig, ServerBatch};
@@ -96,13 +96,16 @@ impl Drop for Db {
     }
 }
 
-/// The server key device `seed` shares with the server. Both sides start the ratchet on the same day.
+/// The server key device `seed` shares with the server, on the side that knows `peer` as the other party of
+/// the exchange. Both sides start the ratchet on the same day.
+fn key_with(seed: u8, peer: [u8; 48]) -> ServerKey {
+    let export = [&[4, 0x19, 2, 0, 1][..], &[seed; 32][..], &peer[..]].concat();
+    ServerKey::new(PairKey::from_bytes(&export).unwrap(), DAY).unwrap()
+}
+
+/// The device's copy of its server key. Its peer is the server.
 fn key(seed: u8) -> ServerKey {
-    ServerKey::new(
-        PairKey::from_bytes(&[&[3, 0x19, 2, 0, 1][..], &[seed; 32][..]].concat()).unwrap(),
-        DAY,
-    )
-    .unwrap()
+    key_with(seed, [0x5a; 48])
 }
 
 /// The key seed of each account.
@@ -136,7 +139,7 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
         .collect();
     for (account, (id, _, _)) in (X..=Z).zip(&parties) {
         server
-            .add_account(account, id.as_bytes(), &key(seed(account)))
+            .add_account(account, &key_with(seed(account), id.fingerprint()))
             .unwrap();
     }
     let ids = [0, 1, 2].map(|i| parties[i].0.clone());
@@ -593,6 +596,31 @@ fn only_the_bound_roles_are_accepted() {
         .unwrap();
 }
 
+/// An account is the identity its key exchange of purpose `Server` authenticated. A second account cannot
+/// take an identity key that is already taken, and an account cannot send a claim in the name of the pair
+/// it does not belong to, even with the public identity keys of both.
+#[test]
+fn an_account_is_the_identity_of_its_exchange() {
+    let db = Db::new("identity");
+    let mut server = db.open();
+    let pair = pair(&mut server, false);
+    // The key of a new account bound to x's identity: only one account holds a fingerprint.
+    assert!(
+        server
+            .add_account(4, &key_with(0x55, pair.ids[0].fingerprint()))
+            .is_err()
+    );
+    // z sends the claim x would send. Its key names z, so it is not one of the two identities.
+    let as_x = pet::claim(
+        &key(seed(Z)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &[8; 16],
+    );
+    assert!(server.claim(Z, as_x.as_bytes(), AT).is_err());
+}
+
 /// A waiting claim from someone outside the pair does not block the claims of the pair.
 #[test]
 fn a_stranger_cannot_block_a_claim() {
@@ -732,8 +760,6 @@ fn every_handler_survives_bad_input() {
         assert!(server.claim(account, input, now).is_err());
         assert!(server.store_responder(account, input, now).is_err());
         assert!(server.answer_initiator(account, input, now).is_err());
-        // An existing id, so a flip that still parses as an identity key cannot add an account either.
-        assert!(server.add_account(account, input, &key(1)).is_err());
     }
     assert_eq!(db.bytes(), before);
 }

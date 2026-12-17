@@ -4,7 +4,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Checks that every author of the commits in a pull request has accepted the current version of CLA.md.
+# Checks that every author of the commits in a pull request has accepted the current version of CLA.md. In a pull
+# request from someone outside ALLOW, every commit must also carry a signature that GitHub verified for its author.
 #
 # A person accepts by adding a row with their GitHub login, name, the version of CLA.md and the date to
 # CLA-SIGNATURES.md. A row counts if it is on the base branch already, or if the pull request adds it for its
@@ -56,8 +57,32 @@ if printf '%s\n' "$patch" | sed -n 's/^+//p' | rows | grep -Fxq "$author"; then
   signed=$(printf '%s\n%s\n' "$signed" "$author")
 fi
 
+# GitHub maps a commit to an account by its author email, which anyone can write into a commit. In a pull
+# request from someone outside ALLOW, a commit therefore counts only if GitHub verified its signature and the
+# signer is its author: the committer login equals the author login, or the committer is web-flow, which signs
+# only commits GitHub made for the signed-in author. A verified signature names the committer, not the author.
+# A commit without an account shows as "-".
+commits=$(gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[] |
+  (.author.login // "-") + " " + (.committer.login // "-") + " " + (.commit.verification.verified | tostring) + " " + .sha')
+if ! allowed "$author"; then
+  unproven=$(printf '%s\n' "$commits" | while read -r a c verified sha; do
+    [ -n "$sha" ] || continue
+    if [ "$verified" != true ] || [ "$a" = - ] || { [ "$(printf '%s' "$a" | lower)" != "$(printf '%s' "$c" | lower)" ] && [ "$c" != web-flow ]; }; then
+      printf ' %s' "$sha"
+    fi
+  done)
+  if [ -n "$unproven" ]; then
+    echo "Commits without a verified signature of their author:$unproven" >&2
+    echo "Sign your commits (GitHub shows them as Verified), see CONTRIBUTING.md." >&2
+    exit 1
+  fi
+fi
+
 missing=""
-for login in $(gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[] | .author.login // ("no-account:" + .sha)' | lower | sort -u); do
+for login in $(printf '%s\n' "$commits" | while read -r a c verified sha; do
+  [ -n "$sha" ] || continue
+  if [ "$a" != - ]; then printf '%s\n' "$a"; else printf 'no-account:%s\n' "$sha"; fi
+done | lower | sort -u); do
   case $login in
     no-account:*)
       echo "Commit ${login#no-account:} has an author email that belongs to no GitHub account." >&2

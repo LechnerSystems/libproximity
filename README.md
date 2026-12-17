@@ -318,7 +318,9 @@ with the operator's permission.
 ## Versions
 
 A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. The patch number is the time of the
-released commit in UTC: two digits of the year, the day of the year, hour and minute.
+released commit in UTC: two digits of the year, the day of the year, hour and minute. A prerelease carries
+the suffix `-pre`, for example `0.1.263450827-pre`. Package managers do not install it by default, and npm
+publishes it under the dist-tag `next`.
 
 A breaking change raises the minor while the major is 0, and the major after that. Breaking are a changed
 public API in any language, a changed C ABI, and a changed message or storage format. A patch number never

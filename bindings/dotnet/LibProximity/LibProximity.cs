@@ -560,8 +560,9 @@ public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, 
 /// the initiator of the key exchange responds, in direction 1 the responder.</summary>
 public readonly record struct PairBinding(byte[] PairId, byte[] Initiator, byte[] Responder);
 
-/// <summary>An earlier registration or claim that the server stored, with the identity key of its sender.</summary>
-public readonly record struct EarlierRequest(byte[] Message, byte[] SenderId);
+/// <summary>An earlier registration or claim that the server stored, with the 48-byte fingerprint of its sender
+/// (<see cref="Pet.ServerKeyPeer"/> of the account that sent it).</summary>
+public readonly record struct EarlierRequest(byte[] Message, byte[] SenderFingerprint);
 
 /// <summary>What a chain reports about itself. <see cref="Entries"/> is <c>K + C</c>. <see cref="PeerVerified"/>: the
 /// key exchange ran with a verified peer. <see cref="Tampered"/>: a canary failed, every later call throws
@@ -594,6 +595,21 @@ public static unsafe class Pet
         Native.Check(NativeMethods.lp_pet_server_key_advance((lp_secret*)lease.Pointer, nowUnixS, graceS));
     }
 
+    /// <summary>The 48-byte fingerprint of the identity key the key exchange of purpose <c>Server</c> authenticated on the
+    /// other side: on the server the client's. The server stores the account under it, and <see cref="ServerRegister"/>
+    /// and <see cref="ServerClaim"/> take the sender from it.</summary>
+    public static byte[] ServerKeyPeer(Secret serverKey)
+    {
+        ArgumentNullException.ThrowIfNull(serverKey);
+        var fingerprint = new byte[48];
+        using var lease = serverKey.Lease();
+        fixed (byte* output = fingerprint)
+        {
+            Native.Check(NativeMethods.lp_pet_server_key_peer((lp_secret*)lease.Pointer, output));
+        }
+        return fingerprint;
+    }
+
     /// <summary>UTC day of the current server key.</summary>
     public static uint ServerKeyDay(Secret serverKey)
     {
@@ -616,8 +632,9 @@ public static unsafe class Pet
     /// <summary>Starts the chain in which this side responds and the one in which it asks, and takes the pair key
     /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key. <paramref name="pairId"/> has
     /// 16 bytes and comes from the key exchange. <paramref name="previous"/> is the old responding chain after a new
-    /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch. On an error the
-    /// pair key stays in its object.</summary>
+    /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch, and the old one is
+    /// used up and throws <see cref="ErrorCode.Expired"/> from then on. On an error the pair key stays in its object and
+    /// <paramref name="previous"/> stays as it was.</summary>
     public static (Chain Respond, Chain Ask) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS, Chain? previous = null)
     {
         ArgumentNullException.ThrowIfNull(pairKey);
@@ -761,35 +778,40 @@ public static unsafe class Pet
     }
 
     /// <summary>
-    /// Server: handles a registration from the account with the identity key <paramref name="senderId"/> and the
-    /// server key <paramref name="serverKey"/>. Without <paramref name="earlier"/> it returns null: store the
-    /// registration and its sender under <see cref="RegistrationPairId"/>. With the stored registration of that pair it
+    /// Server: handles a registration from the account whose server key is <paramref name="serverKey"/>. The sender is
+    /// the identity that account's key exchange with the server authenticated (<see cref="ServerKeyPeer"/>). Without
+    /// <paramref name="earlier"/> it returns null: store the registration and the sender's fingerprint under
+    /// <see cref="RegistrationPairId"/>. With the stored registration of that pair it
     /// returns the binding once two different named identities sent the same content. Throws
     /// <see cref="ErrorCode.AuthFailed"/> for a wrong tag, a sender the registration does not name, or a pair that
     /// <paramref name="alreadyBound"/> says is bound.
     /// </summary>
-    public static PairBinding? ServerRegister(Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> registration, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
-        Bind(true, serverKey, senderId, registration, atUnixS, earlier, alreadyBound);
+    public static PairBinding? ServerRegister(Secret serverKey, ReadOnlySpan<byte> registration, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
+        Bind(true, serverKey, registration, atUnixS, earlier, alreadyBound);
 
     /// <summary>Server: <see cref="ServerRegister"/> for a claim.</summary>
-    public static PairBinding? ServerClaim(Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> claim, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
-        Bind(false, serverKey, senderId, claim, atUnixS, earlier, alreadyBound);
+    public static PairBinding? ServerClaim(Secret serverKey, ReadOnlySpan<byte> claim, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound) =>
+        Bind(false, serverKey, claim, atUnixS, earlier, alreadyBound);
 
-    private static PairBinding? Bind(bool registration, Secret serverKey, ReadOnlySpan<byte> senderId, ReadOnlySpan<byte> request, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound)
+    private static PairBinding? Bind(bool registration, Secret serverKey, ReadOnlySpan<byte> request, ulong atUnixS, EarlierRequest? earlier, bool alreadyBound)
     {
         ArgumentNullException.ThrowIfNull(serverKey);
+        if (earlier is { } stored)
+        {
+            Native.RequireLength(stored.SenderFingerprint, 48);
+        }
         var (pairId, initiator, responder) = (new byte[16], new byte[48], new byte[48]);
         bool bound;
         using var key = serverKey.Lease();
-        fixed (byte* sender = senderId, message = request, earlierMessage = earlier?.Message, earlierSender = earlier?.SenderId,
+        fixed (byte* message = request, earlierMessage = earlier?.Message, earlierSender = earlier?.SenderFingerprint,
             pairOut = pairId, initiatorOut = initiator, responderOut = responder)
         {
-            var (earlierLength, earlierSenderLength) = (Native.Length(earlier?.Message), Native.Length(earlier?.SenderId));
+            var earlierLength = Native.Length(earlier?.Message);
             Native.Check(registration
-                ? NativeMethods.lp_pet_server_register((lp_secret*)key.Pointer, sender, (nuint)senderId.Length, message, (nuint)request.Length, atUnixS,
-                    earlier != null, earlierMessage, earlierLength, earlierSender, earlierSenderLength, alreadyBound, &bound, pairOut, initiatorOut, responderOut)
-                : NativeMethods.lp_pet_server_claim((lp_secret*)key.Pointer, sender, (nuint)senderId.Length, message, (nuint)request.Length, atUnixS,
-                    earlier != null, earlierMessage, earlierLength, earlierSender, earlierSenderLength, alreadyBound, &bound, pairOut, initiatorOut, responderOut));
+                ? NativeMethods.lp_pet_server_register((lp_secret*)key.Pointer, message, (nuint)request.Length, atUnixS,
+                    earlier != null, earlierMessage, earlierLength, earlierSender, alreadyBound, &bound, pairOut, initiatorOut, responderOut)
+                : NativeMethods.lp_pet_server_claim((lp_secret*)key.Pointer, message, (nuint)request.Length, atUnixS,
+                    earlier != null, earlierMessage, earlierLength, earlierSender, alreadyBound, &bound, pairOut, initiatorOut, responderOut));
         }
         return bound ? new PairBinding(pairId, initiator, responder) : null;
     }

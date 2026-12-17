@@ -70,13 +70,14 @@ Each value has one of three sources:
 | `c1_dir0`, `c2_dir0` | `c_1`, `c_2` of direction 0 | Python |
 | `export_dir0_counter0`, `export_dir1_counter0` | exports at counter 0. Counter 0 belongs to no run, so the spent flag is set | Python |
 | `export_dir0_counter1`, `export_dir0_counter2` | exports after `advance` | Python |
-| `client` | export (type `0x18`) of the device that started the exchange: both chains at counter 0 and its `ServerKey`. The slot length is the chains' `min_interval_s` | Python |
+| `client` | export (type `0x18`, version 4) of the device that started the exchange: both chains at counter 0 and its `ServerKey`, from `k_c` and `peer`. The slot length is the chains' `min_interval_s` | Python |
 
-### `server_key.json`: daily ratchet, `ServerKey` (version 2)
+### `server_key.json`: daily ratchet, `ServerKey` (version 3)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `k_c`, `day0` | inputs of `ServerKey::new` | input |
+| `peer` | fingerprint of the identity the exchange of purpose `Server` authenticated, which the `PairKey` of `k_c` (version 4) carries and the `ServerKey` keeps | input |
 | `key_day0`, `export_day0` | day key and export on `day0` | Python |
 | `client_advance` | a client at midnight, without grace: key and export of the next day | Python |
 | `server_advance` | the server 10 s after midnight with 600 s of grace: the previous key stays until 00:10 | Python |

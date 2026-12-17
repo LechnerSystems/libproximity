@@ -241,6 +241,14 @@ impl Secret {
     pub fn server_key_day(&self, env: &Env) -> Result<u32> {
         js(env, self.get().server_key_day())
     }
+
+    /// Server key: the 48-byte fingerprint of the identity key the exchange of purpose `Server`
+    /// authenticated on the other side. On the server it names the account, and `petServerRegister` and
+    /// `petServerClaim` take the sender from it.
+    #[napi]
+    pub fn server_key_peer(&self, env: &Env) -> Result<Buffer> {
+        Ok(js(env, self.get().server_key_peer())?.into())
+    }
 }
 
 /// Starts the daily server key from the key of an exchange of purpose `Server` and takes that key out of
@@ -432,11 +440,12 @@ pub struct ServerAnswer {
     pub state: Buffer,
 }
 
-/// An earlier registration or claim that the server stored, with the identity key of its sender.
+/// An earlier registration or claim that the server stored, with the 48-byte fingerprint of its sender
+/// (`serverKeyPeer` of the account that sent it).
 #[napi(object)]
 pub struct EarlierRequest {
     pub message: Buffer,
-    pub sender_id: Buffer,
+    pub sender_fingerprint: Buffer,
 }
 
 /// A pair bound to two identities, given by the 48-byte fingerprints of their identity keys. In direction 0
@@ -721,8 +730,8 @@ pub struct Chain(bridge::Chain);
 /// Starts the chain in which this side responds and the one in which it asks, in this order, and takes the
 /// pair key out of `pairKey`, which is used up. The role comes from the key. `pairId` has 16 bytes and comes
 /// from the key exchange. `previous` is the old responding chain after a new key exchange of the pair: the
-/// new one keeps its sticky cell and the time of its last batch. On an error the pair key stays in its
-/// object.
+/// new one keeps its sticky cell and the time of its last batch, and the old one is used up and throws
+/// `Expired` from then on. On an error the pair key stays in its object and `previous` as it was.
 #[napi]
 pub fn pet_chains(
     env: &Env,
@@ -730,7 +739,7 @@ pub fn pet_chains(
     pair_id: &[u8],
     config: PetConfig,
     now_unix_s: BigInt,
-    previous: Option<&Chain>,
+    previous: Option<&mut Chain>,
 ) -> Result<Vec<Chain>> {
     let (config, now) = (config.raw(env)?, unsigned(env, &now_unix_s)?);
     let (respond, ask) = js(
@@ -740,7 +749,7 @@ pub fn pet_chains(
             pair_id,
             &config,
             now,
-            previous.map(|c| &c.0),
+            previous.map(|c| &mut c.0),
         ),
     )?;
     Ok(vec![Chain(respond), Chain(ask)])
@@ -947,31 +956,26 @@ fn binding(binding: Option<bridge::PairBinding>) -> Option<PairBinding> {
     })
 }
 
-/// Server: handles a registration from the account with the identity key `senderId` and the server key
-/// `serverKey`. Without `earlier` it returns `null`: store the registration and its sender under
-/// `petRegistrationPairId`. With the stored registration of that pair it returns the binding once two
+/// Server: handles a registration from the account whose server key is `serverKey`. The sender is the
+/// identity that account's key exchange with the server authenticated (`serverKeyPeer`). Without `earlier`
+/// it returns `null`: store the registration and the sender's fingerprint under `petRegistrationPairId`. With the stored registration of that pair it returns the binding once two
 /// different named identities sent the same content. Throws `AuthFailed` for a wrong tag, a sender the
 /// registration does not name, or a pair that `alreadyBound` says is bound.
 #[napi]
 pub fn pet_server_register(
     env: &Env,
     server_key: &Secret,
-    sender_id: &[u8],
     registration: &[u8],
     at_unix_s: BigInt,
     earlier: Option<EarlierRequest>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>> {
     let at = unsigned(env, &at_unix_s)?;
-    let earlier = earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..]));
-    let bound = bridge::pet_server_register(
-        &server_key.get(),
-        sender_id,
-        registration,
-        at,
-        earlier,
-        already_bound,
-    );
+    let earlier = earlier
+        .as_ref()
+        .map(|e| (&e.message[..], &e.sender_fingerprint[..]));
+    let bound =
+        bridge::pet_server_register(&server_key.get(), registration, at, earlier, already_bound);
     Ok(binding(js(env, bound)?))
 }
 
@@ -980,22 +984,16 @@ pub fn pet_server_register(
 pub fn pet_server_claim(
     env: &Env,
     server_key: &Secret,
-    sender_id: &[u8],
     claim: &[u8],
     at_unix_s: BigInt,
     earlier: Option<EarlierRequest>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>> {
     let at = unsigned(env, &at_unix_s)?;
-    let earlier = earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..]));
-    let bound = bridge::pet_server_claim(
-        &server_key.get(),
-        sender_id,
-        claim,
-        at,
-        earlier,
-        already_bound,
-    );
+    let earlier = earlier
+        .as_ref()
+        .map(|e| (&e.message[..], &e.sender_fingerprint[..]));
+    let bound = bridge::pet_server_claim(&server_key.get(), claim, at, earlier, already_bound);
     Ok(binding(js(env, bound)?))
 }
 

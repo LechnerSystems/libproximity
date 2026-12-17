@@ -1,4 +1,7 @@
-# Publishes a release. Start it by hand on main.
+# Publishes a release or a prerelease. Start it by hand on main and choose the type; the default is a
+# prerelease. A prerelease has the version suffix -pre, so package registries do not install it by default:
+# its GitHub release is not marked as the latest, npm gets the dist-tag next, and the documentation on GitHub
+# Pages stays at the last release.
 #
 # The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
 # in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
@@ -14,6 +17,14 @@ name: Continuous Deployment
 
 on:
   workflow_dispatch:
+    inputs:
+      release_type:
+        description: Release or prerelease
+        type: choice
+        options:
+          - PreRelease
+          - Release
+        default: PreRelease
 
 permissions:
   contents: read
@@ -26,10 +37,16 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Read by .github/version.sh in every job.
+  PRERELEASE: ${{ inputs.release_type == 'PreRelease' }}
+
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/build.yml
+    with:
+      prerelease: ${{ inputs.release_type == 'PreRelease' }}
 
   # A job of its own with a read-only token and no environment. It installs a tool whose build runs code of
   # many dependencies. That code must not reach the token that tags and publishes, the files that get
@@ -301,7 +318,11 @@ jobs:
           if gh release view "v$VERSION" > /dev/null 2>&1; then
             gh release upload "v$VERSION" dist/* --clobber
           else
-            gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes
+            if [ "$PRERELEASE" = true ]; then
+              gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes --prerelease --latest=false
+            else
+              gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes
+            fi
           fi
       - name: NuGet package
         env:
@@ -318,7 +339,12 @@ jobs:
             if [ "$(npm view "@lechnersystems/$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
               echo "@lechnersystems/$name $VERSION is already published."
             else
-              npm publish "dist/lechnersystems-$name-$VERSION.tgz"
+              # A prerelease must not become the dist-tag latest, which npm installs by default.
+              if [ "$PRERELEASE" = true ]; then
+                npm publish "dist/lechnersystems-$name-$VERSION.tgz" --tag next
+              else
+                npm publish "dist/lechnersystems-$name-$VERSION.tgz"
+              fi
             fi
           done
       # Last, because this registry has no check for an existing version that works with the workflow token.
@@ -335,6 +361,8 @@ jobs:
   docs:
     name: Documentation
     needs: release
+    # The documentation shows the last release, not a prerelease.
+    if: inputs.release_type == 'Release'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

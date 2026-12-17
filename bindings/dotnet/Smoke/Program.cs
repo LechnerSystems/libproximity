@@ -114,14 +114,16 @@ using var bobKey = bobPair.PairKey;
 Expect(finished.PairId.AsSpan().SequenceEqual(bobPair.PairId) && finished.PairId.Any(value => value != 0), "pair id");
 Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "used state");
 
-// Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
-static Secret ServerKey(byte fill)
+// Server keys. A real one comes from a key exchange of purpose Server, which names the identity it authenticated;
+// fixed bytes stand in for it here.
+static Secret ServerKey(byte fill, byte[] peer)
 {
-    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, new byte[] { 3, 0x19, 2, 0, 1 }.Concat(Enumerable.Repeat(fill, 32)).ToArray());
+    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, new byte[] { 4, 0x19, 2, 0, 1 }.Concat(Enumerable.Repeat(fill, 32)).Concat(peer).ToArray());
     return Pet.NewServerKey(kC, (uint)(now / 86_400));
 }
-using var aliceServerKey = ServerKey(1);
-using var bobServerKey = ServerKey(2);
+using var aliceServerKey = ServerKey(1, alicePrint);
+using var bobServerKey = ServerKey(2, bobPrint);
+Expect(Pet.ServerKeyPeer(aliceServerKey).AsSpan().SequenceEqual(alicePrint), "server key peer");
 Expect(Pet.ServerKeyDay(aliceServerKey) == now / 86_400, "server key day");
 Expect(Code(() => Pet.AdvanceServerKey(aliceServerKey, now, 3601)) == ErrorCode.InvalidConfig, "grace too long");
 // One object as both keys takes its lock twice on the same thread.
@@ -131,14 +133,14 @@ Expect(Code(() => Pet.Claim(aliceServerKey, [1], [2], aliceServerKey, new byte[1
 var fromAlice = Pet.Registration(aliceServerKey, alice.Id, bob.Id, aliceState.Message, bobState.Message);
 var fromBob = Pet.Registration(bobServerKey, alice.Id, bob.Id, aliceState.Message, bobState.Message);
 Expect(Pet.RegistrationPairId(fromAlice).AsSpan().SequenceEqual(finished.PairId), "registration pair id");
-Expect(Pet.ServerRegister(aliceServerKey, alice.Id, fromAlice, now, null, false) == null, "first registration");
-Expect(Code(() => Pet.ServerRegister(aliceServerKey, bob.Id, fromBob, now, null, false)) == ErrorCode.AuthFailed, "registration with another account's key");
-var binding = Pet.ServerRegister(bobServerKey, bob.Id, fromBob, now, new EarlierRequest(fromAlice, alice.Id), false);
+Expect(Pet.ServerRegister(aliceServerKey, fromAlice, now, null, false) == null, "first registration");
+Expect(Code(() => Pet.ServerRegister(aliceServerKey, fromBob, now, null, false)) == ErrorCode.AuthFailed, "registration with another account's key");
+var binding = Pet.ServerRegister(bobServerKey, fromBob, now, new EarlierRequest(fromAlice, alicePrint), false);
 Expect(binding is { } bound && bound.PairId.AsSpan().SequenceEqual(finished.PairId) && bound.Initiator.AsSpan().SequenceEqual(alicePrint) && bound.Responder.AsSpan().SequenceEqual(bobPrint), "binding");
 // A pair key from an existing channel: Alice drew it, so she is the initiator, and the claim names her first.
 using var channelKey = Secret.FromChannel(new byte[32], true);
 var claim = Pet.Claim(aliceServerKey, alice.Id, bob.Id, channelKey, new byte[16]);
-Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceServerKey, alice.Id, claim, now, null, false) == null, "claim");
+Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceServerKey, claim, now, null, false) == null, "claim");
 
 // Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
 // which it responds first.

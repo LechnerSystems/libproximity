@@ -15,11 +15,11 @@ CREATE TABLE IF NOT EXISTS server_epoch (
 );
 INSERT INTO server_epoch (id, epoch) VALUES (1, 1) ON CONFLICT (id) DO NOTHING;
 
--- One row per authenticated account: its public identity key, the SHA-384 fingerprint of that key and the
--- exported ServerKey (secret), with the UTC day of the key for the conditional write.
+-- One row per authenticated account: the SHA-384 fingerprint of the identity key its key exchange of purpose
+-- Server authenticated, which the exported ServerKey (secret) also holds, and the UTC day of the key for the
+-- conditional write.
 CREATE TABLE IF NOT EXISTS accounts (
     account_id INTEGER PRIMARY KEY,
-    identity_key BLOB NOT NULL,
     fingerprint BLOB NOT NULL UNIQUE,
     server_key BLOB NOT NULL,
     key_day INTEGER NOT NULL

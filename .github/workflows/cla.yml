@@ -29,10 +29,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      # shortcut: the base script before #16 only reads "Version x.y" without a date; remove this step once
-      # main's check-cla.sh reads the date.
-      - name: Drop the date from the version line
-        run: sed -i 's/^\(Version [0-9][0-9.]*\) - .*$/\1/' CLA.md
       - name: Check the signatures
         env:
           GH_TOKEN: ${{ github.token }}

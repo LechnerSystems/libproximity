@@ -4,6 +4,11 @@ name: Build
 
 on:
   workflow_call:
+    inputs:
+      prerelease:
+        description: Build the packages with the version suffix -pre (.github/version.sh)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +20,8 @@ env:
   # Miri and cargo-fuzz need a nightly compiler. shortcut: Dependabot does not update this date, raise it by
   # hand here and in fuzz.yml.
   NIGHTLY: nightly-2026-12-10
+  # Read by .github/version.sh: the packages of a prerelease get the version suffix -pre.
+  PRERELEASE: ${{ inputs.prerelease }}
 
 defaults:
   run:

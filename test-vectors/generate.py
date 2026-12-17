@@ -33,7 +33,7 @@ STEP_LABEL = b"libproximity/v4/step"
 PET_LABEL = b"libproximity/v4/pet"
 CANARY_LABEL = b"libproximity/v4/canary"
 CHAIN_VERSION = 4
-CLIENT_VERSION = 3
+CLIENT_VERSION = 4
 
 
 def H(k, *parts):
@@ -61,6 +61,8 @@ AT, DAY = 1_700_000_000, 1_700_000_000 // 86_400
 MIDNIGHT = (DAY + 1) * 86_400
 k_ab, pair = b"\x11" * 32, b"\x03" * 16
 kc_a, kc_b = b"\x44" * 32, b"\x22" * 32
+# Fingerprint of the identity key the exchange of purpose Server authenticated, kept in the ServerKey.
+peer = b"\x5a" * 48
 config = dict(side_m=4000, radius_m=1000, margin_m=500, slot_s=600, canaries=4, not_after_unix_s=AT + 86_400,
               min_interval_s=600)
 side, radius, margin, slot_s, C = (config[k] for k in ["side_m", "radius_m", "margin_m", "slot_s", "canaries"])
@@ -89,7 +91,7 @@ def export(d, ctr, key, flags, last_sent=0, cell=0, slot=0):
 
 
 def server_key_export(day, key, prev=None):
-    out = bytes([2, 0x16]) + u(day, 4) + key
+    out = bytes([3, 0x16]) + u(day, 4) + peer + key
     return out + (b"\x00" if prev is None else b"\x01" + prev[0] + u(prev[1], 8))
 
 
@@ -184,7 +186,7 @@ files["chain.json"] = {
     "export_dir0_counter1": hx(export(0, 1, chain_at(0, 1), 0)),
     "export_dir0_counter2": hx(export(0, 2, chain_at(0, 2), 0)),
     "client": {
-        "k_c": hx(kc_a), "day0": DAY,
+        "k_c": hx(kc_a), "peer": hx(peer), "day0": DAY,
         "export": hx(bytes([CLIENT_VERSION, 0x18]) + exp0 + exp1 + server_key_export(DAY, ka_day)),
     },
 }
@@ -192,8 +194,8 @@ files["chain.json"] = {
 # server_key.json
 kb_next = H(kb_day, b"libproximity/v2/server-step")
 files["server_key.json"] = {
-    "description": "Daily ratchet of the server key (RFC 0001, 2.7) and its ServerKey (v2) export",
-    "k_c": hx(kc_b), "day0": DAY,
+    "description": "Daily ratchet of the server key (RFC 0001, 2.7) and its ServerKey (v3) export",
+    "k_c": hx(kc_b), "peer": hx(peer), "day0": DAY,
     "key_day0": hx(kb_day), "export_day0": hx(server_key_export(DAY, kb_day)),
     "client_advance": {"now_unix_s": MIDNIGHT, "grace_s": 0, "key": hx(kb_next),
                        "export": hx(server_key_export(DAY + 1, kb_next))},
@@ -207,7 +209,7 @@ inter, mb, ma, m, result = run(ctr, salt, b_value, cands)
 files["batch_run.json"] = {
     "description": "One run in direction 0 with B's cell value and A's candidates given directly (RFC 0001, 2.5)",
     "k_ab": hx(k_ab), "pair_id": hx(pair), "config": config, "chain_start_unix_s": AT, "direction": 0,
-    "counter": ctr, "k_c_initiator": hx(kc_a), "k_c_responder": hx(kc_b), "day": DAY,
+    "counter": ctr, "k_c_initiator": hx(kc_a), "k_c_responder": hx(kc_b), "peer": hx(peer), "day": DAY,
     "salt": hx(salt), "responder_value": b_value, "candidates": cands, "at_unix_s": AT, "max_age_s": 600,
     "intermediate": inter,
     "responder_batch": hx(responder(kb_day, 0, ctr, salt, mb)),
@@ -232,7 +234,7 @@ inter, mb, ma, m, result = run(ctr, salt, cell, cands)
 files["position_run.json"] = {
     "description": "One run in direction 0 from two positions through the public functions (RFC 0001, 2.5, 2.6)",
     "k_ab": hx(k_ab), "pair_id": hx(pair), "config": config, "chain_start_unix_s": AT, "direction": 0,
-    "counter": ctr, "k_c_initiator": hx(kc_a), "k_c_responder": hx(kc_b), "day": DAY,
+    "counter": ctr, "k_c_initiator": hx(kc_a), "k_c_responder": hx(kc_b), "peer": hx(peer), "day": DAY,
     "responder_position": {"lat": "48.2082", "lng": "16.3738"},
     "initiator_position": {"lat": "48.2150", "lng": "16.38"},
     "at_unix_s": AT, "max_age_s": 600,

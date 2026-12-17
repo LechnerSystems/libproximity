@@ -23,7 +23,9 @@ set -eu
 cd "$(dirname "$0")/.."
 
 version=$1
-last=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)
+# Prereleases are no baseline: the check compares with the last release, so a prerelease cannot hide a
+# breaking change from the release after it.
+last=$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -v -- '-pre$' | head -n 1 || true)
 # The first release has nothing to break, and a re-run of the last release was checked before.
 if [ -z "$last" ] || [ "$last" = "v$version" ]; then
   exit 0

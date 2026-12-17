@@ -59,7 +59,7 @@ pub(crate) const ECDSA_SIG_LEN: usize = 96;
 pub(crate) const HEADER_LEN: usize = 3;
 
 /// Format version of an exported [`PairKey`].
-const PAIR_KEY_VERSION: u8 = 0x03;
+const PAIR_KEY_VERSION: u8 = 0x04;
 const TYPE_PAIR_KEY: u8 = 0x19;
 
 /// A 256-bit symmetric key: the pair key `k_AB` or the key `k_C` a client shares with the server. The key
@@ -75,11 +75,18 @@ pub struct PairKey {
     /// This side started the key exchange, or drew `k_AB` for another channel. It fixes the directions in
     /// which the side responds and asks, so two sides can never ask with the same chain.
     initiator: bool,
+    /// Fingerprint of the identity key the exchange authenticated on the other side. Only a `Server` key
+    /// carries it: on the server it names the client, and [`pet::ServerKey`] binds the account to it.
+    peer: Option<[u8; 48]>,
 }
 
 impl PairKey {
-    /// Length of [`PairKey::export`]: version, type, purpose, verification, role and the 32 bytes of the key.
+    /// Length of [`PairKey::export`] of a `Peer` key: version, type, purpose, verification, role and the 32
+    /// bytes of the key.
     pub const LEN: usize = 37;
+    /// Length of [`PairKey::export`] of a `Server` key: [`PairKey::LEN`] and the 48-byte fingerprint of the
+    /// peer.
+    pub const SERVER_LEN: usize = 85;
 
     /// The pair key `k_AB` from an existing end-to-end encrypted channel: 32 random bytes that one side drew
     /// and sent to the other there. `drew_key` is `true` on that side, which then takes the role of the
@@ -91,13 +98,14 @@ impl PairKey {
             purpose: ake::Purpose::Peer,
             peer_verified: false,
             initiator: drew_key,
+            peer: None,
         };
         k.zeroize();
         key
     }
 
-    /// Reads a key that [`PairKey::export`] wrote, with its purpose, verification and role. Only format
-    /// version `0x03` is accepted.
+    /// Reads a key that [`PairKey::export`] wrote, with its purpose, verification, role and, for a `Server`
+    /// key, the fingerprint of its peer. Only format version `0x04` is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<PairKey, Error> {
         let mut r = Reader::header_of_version(bytes, PAIR_KEY_VERSION, None, TYPE_PAIR_KEY)?;
         let purpose = ake::Purpose::try_from(r.u8()?).map_err(|_| Error::Malformed)?;
@@ -109,12 +117,17 @@ impl PairKey {
         let peer_verified = flag(r.u8()?)?;
         let initiator = flag(r.u8()?)?;
         let key = Zeroizing::new(r.array()?);
+        let peer = match purpose {
+            ake::Purpose::Server => Some(r.array()?),
+            ake::Purpose::Peer => None,
+        };
         r.end()?;
         Ok(PairKey {
             key,
             purpose,
             peer_verified,
             initiator,
+            peer,
         })
     }
 
@@ -123,12 +136,16 @@ impl PairKey {
         self.purpose
     }
 
-    /// Explicit export, for example into the platform's key store: version `0x03`, type `0x19`, the purpose
+    /// Explicit export, for example into the platform's key store: version `0x04`, type `0x19`, the purpose
     /// (1 `Peer`, 2 `Server`), 1 if the peer was verified, else 0, 1 if this side is the initiator, else 0,
-    /// and the key. [`PairKey::LEN`] bytes. The purpose travels with the key, so an import cannot turn `k_C`
-    /// into a pair key, and so does the role.
+    /// the key, and for a `Server` key the fingerprint of the peer. [`PairKey::LEN`] or
+    /// [`PairKey::SERVER_LEN`] bytes. The purpose travels with the key, so an import cannot turn `k_C` into a
+    /// pair key, and so do the role and the peer.
+    ///
+    /// The flags and the fingerprint are not integrity-protected: whoever can change the stored export can
+    /// mark a key verified. Store it where only the application can write.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
+        let mut out = Zeroizing::new(Vec::with_capacity(Self::SERVER_LEN));
         out.extend([
             PAIR_KEY_VERSION,
             TYPE_PAIR_KEY,
@@ -137,6 +154,9 @@ impl PairKey {
             u8::from(self.initiator),
         ]);
         out.extend(&self.key[..]);
+        if let Some(peer) = &self.peer {
+            out.extend(peer);
+        }
         out
     }
 
@@ -150,20 +170,28 @@ impl PairKey {
         self.initiator
     }
 
-    /// The key from a key exchange of `purpose`, with the verification state of its peer and the role of
-    /// this side. Takes the key in its erasing wrapper, so no plain copy is left behind.
+    /// The key from a key exchange of `purpose`, with the verification state of its peer, the role of this
+    /// side and the fingerprint of the peer's identity key, which only a `Server` key keeps. Takes the key in
+    /// its erasing wrapper, so no plain copy is left behind.
     pub(crate) fn from_exchange(
         key: Zeroizing<[u8; 32]>,
         purpose: ake::Purpose,
         peer_verified: bool,
         initiator: bool,
+        peer: [u8; 48],
     ) -> PairKey {
         PairKey {
             key,
             purpose,
             peer_verified,
             initiator,
+            peer: (purpose == ake::Purpose::Server).then_some(peer),
         }
+    }
+
+    /// Fingerprint of the identity key the exchange authenticated on the other side, for a `Server` key.
+    pub(crate) fn peer(&self) -> Option<&[u8; 48]> {
+        self.peer.as_ref()
     }
 
     pub(crate) fn bytes(&self) -> &[u8; 32] {
@@ -208,23 +236,46 @@ mod pair_key_tests {
     /// The export carries purpose, verification and role, and an import keeps all three.
     #[test]
     fn export_keeps_purpose_verification_and_role() {
-        let key = PairKey::from_exchange(Zeroizing::new([7; 32]), ake::Purpose::Server, true, true);
+        let key = PairKey::from_exchange(
+            Zeroizing::new([7; 32]),
+            ake::Purpose::Server,
+            true,
+            true,
+            [9; 48],
+        );
         let bytes = key.export();
-        assert_eq!(bytes.len(), PairKey::LEN);
-        assert_eq!(bytes[..5], [0x03, 0x19, 0x02, 0x01, 0x01]);
-        assert_eq!(bytes[5..], [7; 32]);
+        assert_eq!(bytes.len(), PairKey::SERVER_LEN);
+        assert_eq!(bytes[..5], [0x04, 0x19, 0x02, 0x01, 0x01]);
+        assert_eq!(bytes[5..37], [7; 32]);
+        assert_eq!(bytes[37..], [9; 48]);
         let back = PairKey::from_bytes(&bytes).unwrap();
         assert_eq!(
             (back.purpose(), back.peer_verified(), back.initiator()),
             (ake::Purpose::Server, true, true)
         );
+        assert_eq!(back.peer(), Some(&[9; 48]));
+        // A pair key keeps no fingerprint.
+        let peer = PairKey::from_exchange(
+            Zeroizing::new([7; 32]),
+            ake::Purpose::Peer,
+            true,
+            true,
+            [9; 48],
+        );
+        assert_eq!(peer.export().len(), PairKey::LEN);
+        assert_eq!(peer.peer(), None);
         assert_eq!(
             PairKey::from_channel([5; 32], true).export()[..5],
-            [0x03, 0x19, 0x01, 0x00, 0x01]
+            [0x04, 0x19, 0x01, 0x00, 0x01]
         );
         assert_eq!(
             PairKey::from_channel([5; 32], false).export()[..5],
-            [0x03, 0x19, 0x01, 0x00, 0x00]
+            [0x04, 0x19, 0x01, 0x00, 0x00]
+        );
+        // A Server key without its fingerprint is cut off.
+        assert_eq!(
+            PairKey::from_bytes(&bytes[..PairKey::LEN]).map(drop),
+            Err(Error::Malformed)
         );
 
         let changed = |at: usize, value: u8| {
@@ -232,8 +283,8 @@ mod pair_key_tests {
             b[at] = value;
             PairKey::from_bytes(&b).map(drop)
         };
-        // The format without the role is no longer read.
-        assert_eq!(changed(0, 0x02), Err(Error::UnsupportedVersion));
+        // The format without the peer of a Server key is no longer read.
+        assert_eq!(changed(0, 0x03), Err(Error::UnsupportedVersion));
         assert_eq!(changed(1, 0x18), Err(Error::Malformed));
         assert_eq!(changed(2, 0x03), Err(Error::Malformed));
         assert_eq!(changed(3, 0x02), Err(Error::Malformed));

@@ -261,12 +261,13 @@ fn load(name: &str) -> Json {
     json
 }
 
-fn server_key(k_c: &Json, day: &Json) -> ServerKey {
-    ServerKey::new(
-        PairKey::from_bytes(&[&[3, 0x19, 2, 0, 1][..], &k_c.array::<32>()[..]].concat()).unwrap(),
-        day.u32(),
-    )
-    .unwrap()
+/// The server key from the export of `k_C` (format version 4: purpose `Server`, unverified, initiator) with
+/// the fingerprint of its peer.
+fn server_key(k_c: &Json, peer: &[u8], day: &Json) -> ServerKey {
+    let export = [&[4, 0x19, 2, 0, 1][..], &k_c.array::<32>()[..], peer].concat();
+    let key = ServerKey::new(PairKey::from_bytes(&export).unwrap(), day.u32()).unwrap();
+    assert_eq!(key.peer()[..], *peer);
+    key
 }
 
 /// Both chains of a vector file, before the first run: direction 0, then direction 1. The key is the
@@ -330,8 +331,9 @@ fn chain() {
     assert_eq!(*dir0.export(), v["export_dir0_counter2"].hex());
     assert_eq!(key(&dir0), v["c2_dir0"].hex());
 
-    let c = v["client"].fields(&["k_c", "day0", "export"]);
-    let client = Client::new(chains(&v, "now_unix_s"), server_key(&c["k_c"], &c["day0"])).unwrap();
+    let c = v["client"].fields(&["k_c", "peer", "day0", "export"]);
+    let key = server_key(&c["k_c"], &c["peer"].hex(), &c["day0"]);
+    let client = Client::new(chains(&v, "now_unix_s"), key).unwrap();
     assert_eq!(*client.export(), c["export"].hex());
 }
 
@@ -341,22 +343,23 @@ fn server_key_ratchet() {
     v.fields(&[
         "description",
         "k_c",
+        "peer",
         "day0",
         "key_day0",
         "export_day0",
         "client_advance",
         "server_advance",
     ]);
-    let key = server_key(&v["k_c"], &v["day0"]);
+    let key = server_key(&v["k_c"], &v["peer"].hex(), &v["day0"]);
     assert_eq!(*key.export(), v["export_day0"].hex());
-    assert_eq!(key.export()[6..38], v["key_day0"].hex());
+    assert_eq!(key.export()[54..86], v["key_day0"].hex());
     let client = v["client_advance"].fields(&["now_unix_s", "grace_s", "key", "export"]);
     let mut moved = ServerKey::from_bytes(&key.export()).unwrap();
     moved
         .advance(client["now_unix_s"].u64(), client["grace_s"].u32())
         .unwrap();
     assert_eq!(*moved.export(), client["export"].hex());
-    assert_eq!(moved.export()[6..38], client["key"].hex());
+    assert_eq!(moved.export()[54..86], client["key"].hex());
     let server = v["server_advance"].fields(&["now_unix_s", "grace_s", "export"]);
     let mut moved = ServerKey::from_bytes(&key.export()).unwrap();
     moved
@@ -411,7 +414,7 @@ fn check_run_arithmetic(i: &Json, b_value: u64, b: &[u8], a: &[u8], s: &[u8]) ->
     hit
 }
 
-const RUN_FIELDS: [&str; 15] = [
+const RUN_FIELDS: [&str; 16] = [
     "description",
     "k_ab",
     "pair_id",
@@ -421,6 +424,7 @@ const RUN_FIELDS: [&str; 15] = [
     "counter",
     "k_c_initiator",
     "k_c_responder",
+    "peer",
     "day",
     "at_unix_s",
     "max_age_s",
@@ -432,8 +436,8 @@ const RUN_FIELDS: [&str; 15] = [
 /// The server and A's side of a run, from B's batch and A's batch in the file.
 fn server_and_finish(v: &Json, from_b: &ResponderBatch, question: &InitiatorBatch) {
     let (ka, kb) = (
-        server_key(&v["k_c_initiator"], &v["day"]),
-        server_key(&v["k_c_responder"], &v["day"]),
+        server_key(&v["k_c_initiator"], &v["peer"].hex(), &v["day"]),
+        server_key(&v["k_c_responder"], &v["peer"].hex(), &v["day"]),
     );
     let at = v["at_unix_s"].u64();
     let state = pet::server_store(&kb, &PetServerState::default(), from_b, at).unwrap();
@@ -521,8 +525,8 @@ fn position_run() {
     let i =
         v["intermediate"].fields(&["salt", "responder_cell", "canaries", "masks", "r", "a", "z"]);
     let (ka, kb) = (
-        server_key(&v["k_c_initiator"], &v["day"]),
-        server_key(&v["k_c_responder"], &v["day"]),
+        server_key(&v["k_c_initiator"], &v["peer"].hex(), &v["day"]),
+        server_key(&v["k_c_responder"], &v["peer"].hex(), &v["day"]),
     );
     let (at, counter) = (v["at_unix_s"].u64(), v["counter"].u64());
 
@@ -659,7 +663,7 @@ fn ake_and_registration() {
     assert_eq!(transcript.to_vec(), v["transcript"].hex());
     assert_eq!(transcript[..16], v["pair_id"].hex());
 
-    let key = server_key(&v["k_c"], &v["day"]);
+    let key = server_key(&v["k_c"], &a.fingerprint(), &v["day"]);
     let reg = pet::registration(&key, &a, &b, &init, &resp);
     assert_eq!(reg.as_bytes(), v["registration"].hex());
     // The server derives the pair_id from the transcript like the clients.

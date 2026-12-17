@@ -7,11 +7,12 @@
 
 use super::super::ake::Purpose;
 use super::super::{PairKey, hmac_sha256};
-use super::FORMAT_VERSION;
 use crate::Error;
 use crate::wire::Reader;
 use zeroize::Zeroizing;
 
+/// Format version of an exported [`ServerKey`]: 3 since it carries the fingerprint of its peer.
+const SERVER_KEY_VERSION: u8 = 0x03;
 const TYPE_SERVER_KEY: u8 = 0x16;
 const START_LABEL: &[u8] = b"libproximity/v2/server-start";
 const STEP_LABEL: &[u8] = b"libproximity/v2/server-step";
@@ -30,6 +31,8 @@ const DAY_S: u64 = 86_400;
 /// before midnight can still be answered.
 pub struct ServerKey {
     day: u32,
+    /// Fingerprint of the identity key the exchange of purpose `Server` authenticated on the other side.
+    peer: [u8; 48],
     key: Zeroizing<[u8; 32]>,
     /// Key of the day before `day` and the server time from which it is no longer used.
     previous: Option<(Zeroizing<[u8; 32]>, u64)>,
@@ -47,17 +50,27 @@ fn day_of(unix_s: u64) -> Result<u32, Error> {
 }
 
 impl ServerKey {
+    /// Length of the longest [`ServerKey::export`], with the key of the previous day.
+    pub const MAX_LEN: usize = 127;
+
     /// Starts the ratchet at `day0`, the UTC day of the exchange (`floor(unix_s / 86400)`). Client and server
     /// must use the same `day0`. `k_c` is consumed and erased; only the day key remains.
+    ///
+    /// The key keeps the fingerprint of the identity key that the exchange authenticated on the other side
+    /// ([`ServerKey::peer`]). On the server that is the client, and [`super::server_register`] and
+    /// [`super::server_claim`] take the sender from it, so an account cannot act under an identity key it did
+    /// not run the exchange with.
     ///
     /// Fails with `InvalidConfig` if `k_c` is not a key of purpose `Server`: a pair key must never reach the
     /// server. The key is dropped then too.
     pub fn new(k_c: PairKey, day0: u32) -> Result<ServerKey, Error> {
-        if k_c.purpose() != Purpose::Server {
-            return Err(Error::InvalidConfig);
-        }
+        let peer = match (k_c.purpose(), k_c.peer()) {
+            (Purpose::Server, Some(peer)) => *peer,
+            _ => return Err(Error::InvalidConfig),
+        };
         Ok(ServerKey {
             day: day0,
+            peer,
             key: hmac_sha256(k_c.bytes(), &[START_LABEL, &day0.to_be_bytes()]),
             previous: None,
         })
@@ -66,6 +79,12 @@ impl ServerKey {
     /// UTC day of the current key.
     pub fn day(&self) -> u32 {
         self.day
+    }
+
+    /// Fingerprint of the identity key the exchange of purpose `Server` authenticated on the other side: on
+    /// the server the client's, on a client the server's. The server stores an account under it.
+    pub fn peer(&self) -> [u8; 48] {
+        self.peer
     }
 
     /// Moves the key to the UTC day of `now_unix_s` and erases the keys of the days before.
@@ -131,12 +150,15 @@ impl ServerKey {
         Ok(&self.key)
     }
 
-    /// Explicit export: version `0x02`, type `0x16`, day u32, key 32 B, flag, and if the flag is 1 the key of
-    /// the previous day 32 B and the end of its grace u64. Store it like a key.
+    /// Explicit export: version `0x03`, type `0x16`, day u32, the fingerprint of the peer 48 B, key 32 B,
+    /// flag, and if the flag is 1 the key of the previous day 32 B and the end of its grace u64. 87 or 127
+    /// bytes. Store it like a key, where only the server or the application can write: the fingerprint is not
+    /// integrity-protected.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(79));
-        out.extend([FORMAT_VERSION, TYPE_SERVER_KEY]);
+        let mut out = Zeroizing::new(Vec::with_capacity(Self::MAX_LEN));
+        out.extend([SERVER_KEY_VERSION, TYPE_SERVER_KEY]);
         out.extend(self.day.to_be_bytes());
+        out.extend(self.peer);
         out.extend(&self.key[..]);
         out.push(u8::from(self.previous.is_some()));
         if let Some((key, end)) = &self.previous {
@@ -148,8 +170,9 @@ impl ServerKey {
 
     /// Reads an exported key.
     pub fn from_bytes(bytes: &[u8]) -> Result<ServerKey, Error> {
-        let mut r = Reader::header_of_version(bytes, FORMAT_VERSION, None, TYPE_SERVER_KEY)?;
+        let mut r = Reader::header_of_version(bytes, SERVER_KEY_VERSION, None, TYPE_SERVER_KEY)?;
         let day = r.u32()?;
+        let peer = r.array()?;
         let key = Zeroizing::new(r.array()?);
         let previous = match r.u8()? {
             0 => None,
@@ -160,7 +183,12 @@ impl ServerKey {
         if previous.is_some() && day == 0 {
             return Err(Error::Malformed);
         }
-        Ok(ServerKey { day, key, previous })
+        Ok(ServerKey {
+            day,
+            peer,
+            key,
+            previous,
+        })
     }
 }
 
@@ -183,7 +211,13 @@ mod tests {
 
     fn key() -> ServerKey {
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([0x33; 32]), Purpose::Server, false, true),
+            PairKey::from_exchange(
+                Zeroizing::new([0x33; 32]),
+                Purpose::Server,
+                false,
+                true,
+                [0x5a; 48],
+            ),
             DAY,
         )
         .unwrap()
@@ -247,14 +281,14 @@ mod tests {
         assert_eq!(server.day_key(DAY + 1, MIDNIGHT - 1), Err(Error::Expired));
         // The grace survives the export and ends with a later advance.
         let mut stored = copy(&server);
-        assert_eq!(stored.export().len(), 79);
+        assert_eq!(stored.export().len(), ServerKey::MAX_LEN);
         assert_eq!(stored.day_key(DAY, MIDNIGHT + 10).unwrap(), &*client.key);
         stored.advance(MIDNIGHT + 600, 600).unwrap();
-        assert_eq!(stored.export().len(), 39);
+        assert_eq!(stored.export().len(), 87);
         // Without grace, or past it already at the advance, no previous key is kept.
         let mut late = key();
         late.advance(MIDNIGHT + 600, 600).unwrap();
-        assert_eq!(late.export().len(), 39);
+        assert_eq!(late.export().len(), 87);
         let mut client = key();
         client.advance(MIDNIGHT, 0).unwrap();
         assert_eq!(client.day_key(DAY, MIDNIGHT), Err(Error::Expired));
@@ -264,15 +298,18 @@ mod tests {
     fn a_stored_key_is_checked() {
         let k = key();
         let bytes = k.export().to_vec();
-        assert_eq!(bytes.len(), 39);
-        assert_eq!(&bytes[..2], &[0x02, 0x16]);
+        assert_eq!(bytes.len(), 87);
+        assert_eq!(&bytes[..2], &[0x03, 0x16]);
+        assert_eq!(&bytes[6..54], &[0x5a; 48]);
+        assert_eq!(ServerKey::from_bytes(&bytes).unwrap().peer(), [0x5a; 48]);
         let mut bad = bytes.clone();
-        bad[38] = 2;
+        bad[86] = 2;
         assert_eq!(ServerKey::from_bytes(&bad).unwrap_err(), Error::Malformed);
-        bad[38] = 1;
+        bad[86] = 1;
         assert_eq!(ServerKey::from_bytes(&bad).unwrap_err(), Error::Malformed);
+        // The format without the peer is no longer read.
         let mut old = bytes.clone();
-        old[0] = 1;
+        old[0] = 2;
         assert_eq!(
             ServerKey::from_bytes(&old).unwrap_err(),
             Error::UnsupportedVersion

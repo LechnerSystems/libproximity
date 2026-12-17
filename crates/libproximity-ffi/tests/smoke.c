@@ -27,13 +27,15 @@ static int make_side(side *s) {
     return code;
 }
 
-/* A server key from fixed bytes. A real one comes from a key exchange of purpose LP_PURPOSE_SERVER. */
-static lp_secret *server_key(uint8_t fill) {
-    /* The export of k_C: version 3, type 0x19, purpose LP_PURPOSE_SERVER, unverified, the role, the key. */
-    uint8_t bytes[37];
+/* A server key from fixed bytes, bound to the identity with the fingerprint peer. A real one comes from a key
+   exchange of purpose LP_PURPOSE_SERVER, which names the identity it authenticated. */
+static lp_secret *server_key(uint8_t fill, const uint8_t peer[48]) {
+    /* The export of k_C: version 4, type 0x19, purpose LP_PURPOSE_SERVER, unverified, the role, the key, the peer. */
+    uint8_t bytes[85];
     lp_secret *k_c = NULL, *key = NULL;
-    memset(bytes, fill, sizeof bytes);
-    bytes[0] = 3; bytes[1] = 0x19; bytes[2] = LP_PURPOSE_SERVER; bytes[3] = 0; bytes[4] = 1;
+    memset(bytes, fill, 37);
+    memcpy(bytes + 37, peer, 48);
+    bytes[0] = 4; bytes[1] = 0x19; bytes[2] = LP_PURPOSE_SERVER; bytes[3] = 0; bytes[4] = 1;
     if (lp_secret_import(LP_SECRET_SERVER_EXCHANGE_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
     if (lp_pet_server_key_new(k_c, (uint32_t)(NOW / 86400), &key) != 0) key = NULL;
     lp_secret_free(k_c);
@@ -112,18 +114,20 @@ int main(void) {
     if (memcmp(pair_id, bob_pair_id, 16) != 0) return 30;
 
     /* Both register the pair. The server binds it once both identities sent the same registration. */
-    lp_secret *alice_srv = server_key(1), *bob_srv = server_key(2);
+    lp_secret *alice_srv = server_key(1, alice_print), *bob_srv = server_key(2, bob_print);
     if (alice_srv == NULL || bob_srv == NULL) return 31;
+    uint8_t account[48];
+    if (lp_pet_server_key_peer(alice_srv, account) != 0 || memcmp(account, alice_print, 48) != 0) return 31;
     lp_buffer from_alice = {0}, from_bob = {0};
     if (lp_pet_registration(alice_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, init.ptr, init.len, resp.ptr, resp.len, &from_alice) != 0) return 32;
     if (lp_pet_registration(bob_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, init.ptr, init.len, resp.ptr, resp.len, &from_bob) != 0) return 32;
     uint8_t named[16], bound_pair[16], initiator[48], responder[48];
     bool bound = true;
     if (lp_pet_registration_pair_id(from_alice.ptr, from_alice.len, named) != 0 || memcmp(named, pair_id, 16) != 0) return 33;
-    if (lp_pet_server_register(alice_srv, alice.id.ptr, alice.id.len, from_alice.ptr, from_alice.len, NOW, false, NULL, 0, NULL, 0, false,
+    if (lp_pet_server_register(alice_srv, from_alice.ptr, from_alice.len, NOW, false, NULL, 0, NULL, false,
                                &bound, bound_pair, initiator, responder) != 0 || bound) return 34;
-    if (lp_pet_server_register(bob_srv, bob.id.ptr, bob.id.len, from_bob.ptr, from_bob.len, NOW, true, from_alice.ptr, from_alice.len,
-                               alice.id.ptr, alice.id.len, false, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
+    if (lp_pet_server_register(bob_srv, from_bob.ptr, from_bob.len, NOW, true, from_alice.ptr, from_alice.len,
+                               alice_print, false, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
     if (memcmp(bound_pair, pair_id, 16) != 0 || memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 36;
 
     /* A pair key from an existing channel: Alice drew it, so the claim names her as the initiator. */
