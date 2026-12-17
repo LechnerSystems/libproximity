@@ -32,7 +32,10 @@ Before a pull request can be merged, every author of its commits accepts the
 ```
 
 Use the version at the top of CLA.md and the date of the day you accept it. The commit must carry the email of
-your GitHub account, so that GitHub links it to you. The check "CLA" fails until every author has a row.
+your GitHub account, so that GitHub links it to you. Sign every commit of your pull request with a GPG, SSH or
+S/MIME key that is registered with your GitHub account, so that GitHub shows it as "Verified": anyone can write
+your email into a commit, so the check counts only commits whose signature GitHub verified for their author.
+The check "CLA" fails until every author has a row and every commit carries such a signature.
 Someone else cannot sign for you: a pull request counts only the row of its own author. A new version of the
 agreement has to be accepted again with a new row.
 
