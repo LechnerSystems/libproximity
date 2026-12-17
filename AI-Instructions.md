@@ -134,7 +134,7 @@ license and notices. Do not reproduce code or text of others from memory.
 
 - `ci.yml` runs on pushes and pull requests and calls `build.yml`. `cd.yml` releases and is started by
   hand on `main`. `fuzz.yml` fuzzes for an hour every week.
-- `cla.yml` runs `.github/check-cla.sh` on `pull_request_target`: every commit author needs a row in
+- `cla.yml` runs `.github/check-cla.sh` on `pull_request`: every commit author needs a row in
   `CLA-SIGNATURES.md`. It runs the script of the base branch and must never check out or run code of the pull
   request. Never add a row for someone else.
 - `.github/CODEOWNERS` names the maintainer as reviewer of every change.
