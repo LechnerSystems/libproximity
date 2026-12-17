@@ -12,10 +12,11 @@ use crate::*;
 
 pub use crate::lp_pet_config as PetConfig;
 pub use crate::{
-    LP_PEER_DIGITS as PEER_DIGITS, LP_PEER_QR as PEER_QR, LP_PEER_UNVERIFIED as PEER_UNVERIFIED,
-    LP_PURPOSE_PEER as PURPOSE_PEER, LP_PURPOSE_SERVER as PURPOSE_SERVER,
-    LP_SECRET_IDENTITY as SECRET_IDENTITY, LP_SECRET_KEM as SECRET_KEM,
-    LP_SECRET_KEY as SECRET_KEY, LP_SECRET_SERVER_EXCHANGE_KEY as SECRET_SERVER_EXCHANGE_KEY,
+    LP_PEER_DIGITS as PEER_DIGITS, LP_PEER_PIN as PEER_PIN, LP_PEER_QR as PEER_QR,
+    LP_PEER_UNVERIFIED as PEER_UNVERIFIED, LP_PURPOSE_PEER as PURPOSE_PEER,
+    LP_PURPOSE_SERVER as PURPOSE_SERVER, LP_SECRET_IDENTITY as SECRET_IDENTITY,
+    LP_SECRET_KEM as SECRET_KEM, LP_SECRET_KEY as SECRET_KEY,
+    LP_SECRET_SERVER_EXCHANGE_KEY as SECRET_SERVER_EXCHANGE_KEY,
     LP_SECRET_SERVER_KEY as SECRET_SERVER_KEY,
 };
 
@@ -1093,8 +1094,14 @@ mod tests {
             Some(2)
         );
         assert_eq!(
-            ake_start(&parties(PURPOSE_PEER, &a, &b, 4, &[]), NOW).err(),
+            ake_start(&parties(PURPOSE_PEER, &a, &b, 5, &[]), NOW).err(),
             Some(2)
+        );
+        // A pin from an earlier verified exchange verifies a renewal, and only for the pinned key.
+        assert!(ake_start(&parties(PURPOSE_PEER, &a, &b, PEER_PIN, &b_print), NOW).is_ok());
+        assert_eq!(
+            ake_start(&parties(PURPOSE_PEER, &a, &b, PEER_PIN, &a_print), NOW).err(),
+            Some(14)
         );
         assert_eq!(
             ake_start(&parties(PURPOSE_PEER, &a, &b, PEER_QR, &a_print), NOW).err(),

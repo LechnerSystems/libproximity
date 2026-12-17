@@ -146,7 +146,8 @@ pub fn own_digits(own: &IdentityKey) -> String {
 
 /// Checks a peer's identity key against the fingerprint pinned at an earlier exchange and returns the
 /// fingerprint to store. Fails with `KeyChanged` if the key differs from `pinned`. The only way back is a
-/// new [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`].
+/// new [`Peer::verified_by_qr`] or [`Peer::verified_by_digits`]. A pin stored after a verified exchange can
+/// verify the next exchange with the same peer ([`Peer::verified_by_pin`]).
 pub fn check_pin(pinned: Option<[u8; 48]>, peer: &IdentityKey) -> Result<[u8; 48], Error> {
     let fingerprint = peer.fingerprint();
     match pinned {
@@ -191,6 +192,15 @@ impl Peer {
         } else {
             Err(Error::KeyChanged)
         }
+    }
+
+    /// Verified again: `pinned` is the fingerprint the application stored after an earlier exchange with this
+    /// peer that was itself verified by QR code or digits, for the new key exchange when the chains end. Fails
+    /// with `KeyChanged` unless it equals the fingerprint of `peer`. The library cannot see where a pin came
+    /// from: keep pins of unverified exchanges apart and never pass them here, or a server that swapped the key
+    /// once keeps the swap verified.
+    pub fn verified_by_pin(peer: IdentityKey, pinned: &[u8; 48]) -> Result<Peer, Error> {
+        Peer::verified_by_qr(peer, pinned)
     }
 
     /// Unverified: the key as the server delivered it.
@@ -539,6 +549,12 @@ mod safety_number_tests {
         assert_eq!(pinned, a.fingerprint());
         assert_eq!(check_pin(Some(pinned), &a), Ok(pinned));
         assert_eq!(check_pin(Some(pinned), &b), Err(Error::KeyChanged));
+        // A pin from a verified exchange verifies the next one with the same key, and only that.
+        assert!(Peer::verified_by_pin(a.clone(), &pinned).unwrap().verified);
+        assert_eq!(
+            Peer::verified_by_pin(b, &pinned).map(|p| p.verified),
+            Err(Error::KeyChanged)
+        );
     }
 }
 

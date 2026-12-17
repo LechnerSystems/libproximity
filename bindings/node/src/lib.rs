@@ -167,6 +167,9 @@ pub enum PeerCheck {
     Qr = 2,
     /// The proof is the 30-digit block typed from the peer's screen, as UTF-8 bytes. Spaces are ignored.
     Digits = 3,
+    /// The proof is the 48-byte fingerprint pinned after an earlier verified exchange with the peer, for the
+    /// new key exchange when the chains end.
+    Pin = 4,
 }
 
 /// A secret key in the memory of the library. Objects that came from one call share one key, which is
@@ -313,6 +316,7 @@ impl AkeParties {
                 PeerCheck::Unverified => bridge::PEER_UNVERIFIED,
                 PeerCheck::Qr => bridge::PEER_QR,
                 PeerCheck::Digits => bridge::PEER_DIGITS,
+                PeerCheck::Pin => bridge::PEER_PIN,
             },
             peer_id: &self.peer.identity_key,
             peer_proof: self.peer.proof.as_deref().unwrap_or_default(),

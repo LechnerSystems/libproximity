@@ -240,6 +240,9 @@ public enum PeerCheck
 
     /// <summary>By the 30-digit block typed from the peer's screen.</summary>
     Digits = 3,
+
+    /// <summary>By the fingerprint pinned after an earlier verified exchange with the peer.</summary>
+    Pin = 4,
 }
 
 /// <summary>The peer of a key exchange: its identity key and how it was checked. The agreed key and the chains made
@@ -257,6 +260,11 @@ public readonly record struct Peer(PeerCheck Check, byte[] IdentityKey, byte[] P
     /// <summary>The key checked against the 30 digits typed from the peer's screen (<see cref="Identity.OwnDigits"/>
     /// there). Spaces are ignored.</summary>
     public static Peer VerifiedByDigits(byte[] identityKey, string typed) => new(PeerCheck.Digits, identityKey, Encoding.UTF8.GetBytes(typed));
+
+    /// <summary>The key checked against the fingerprint pinned after an earlier exchange with this peer that was
+    /// itself verified, for the new key exchange when the chains end. Never pass a pin of an unverified
+    /// exchange.</summary>
+    public static Peer VerifiedByPin(byte[] identityKey, byte[] pinnedFingerprint) => new(PeerCheck.Pin, identityKey, pinnedFingerprint);
 }
 
 /// <summary>A secret key in the memory of the library. Its bytes leave the library only through <see cref="Export"/>.</summary>

@@ -222,6 +222,12 @@ pub enum Peer {
         identity_key: Vec<u8>,
         typed: String,
     },
+    /// The key checked against the 48-byte fingerprint pinned after an earlier verified exchange with the
+    /// peer, for the new key exchange when the chains end.
+    VerifiedByPin {
+        identity_key: Vec<u8>,
+        pinned_fingerprint: Vec<u8>,
+    },
 }
 
 impl Peer {
@@ -237,6 +243,10 @@ impl Peer {
                 identity_key,
                 typed,
             } => (bridge::PEER_DIGITS, identity_key, typed.as_bytes()),
+            Peer::VerifiedByPin {
+                identity_key,
+                pinned_fingerprint,
+            } => (bridge::PEER_PIN, identity_key, pinned_fingerprint),
         }
     }
 }
