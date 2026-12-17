@@ -6,10 +6,11 @@ counts as breaking, and "Verifying a release" how users check a release.
 ## Starting a release
 
 To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`, choose
-`PreRelease` or `Release` as the release type, and approve the job `Release signature` when it waits for the review of the environment `release`. That job is the only
-one that sees the release key. It runs no build: it gets the checksum file from the job `Package` and the
-signing program from the job `Signing tool`, checks the program's SHA-384, signs and verifies. The job
-`Release` then tags and publishes.
+`PreRelease` or `Release` as the release type, and approve the job `Release signature and tag` when it waits
+for the review of the environment `release`. That job is the only one that sees the release and commit-signing
+keys. It runs no build: it gets release artifacts from the job `Package` and the signing program from the job
+`Signing tool`, checks their hashes, signs the checksums, and creates the signed release commit and tag. The
+job `Release` then publishes.
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
@@ -82,10 +83,17 @@ cargo run --example release --features pairing -p libproximity -- keygen <folder
    cannot ask for the key. Turn off "Allow administrators to bypass configured protection rules".
 5. Store the content of `release-key.secret` as the secret `LP_RELEASE_KEY` of that environment, then delete
    the file. Do not store the key as a repository secret: every job could read it without a review.
+6. Generate a dedicated, unencrypted Ed25519 SSH signing key for the release commit. Register its public key
+   with the GitHub account whose verified email will identify the commit, selecting **Signing key**. Store
+   the private key as `LP_RELEASE_COMMIT_SIGNING_KEY`, and that account's name and verified email as
+   `LP_RELEASE_COMMIT_SIGNING_NAME` and `LP_RELEASE_COMMIT_SIGNING_EMAIL` in the same `release` environment.
+   Do not reuse `release-key.secret`: the SSH key signs the Git commit, while `LP_RELEASE_KEY` signs the
+   release checksums.
 
 With one maintainer the reviewer is the person who starts the release, so the review is a second look by
 the same person. Someone with administrator rights on the repository can change these rules.
 
-The job `Release signature` fails, and nothing is tagged or published, if the secret or `release-key.pub`
-is missing, if the signing program does not match its hash, or if the signature does not verify against
-`release-key.pub`.
+The job `Release signature and tag` fails, and nothing is published, if a required secret or `release-key.pub`
+is missing, if the signing program does not match its hash, or if the checksum signature does not verify
+against `release-key.pub`. GitHub also rejects the tag if its release commit is not verified by the registered
+SSH signing key.
