@@ -14,9 +14,9 @@ job `Release` then publishes.
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
-marked as a prerelease and not as the latest, npm publishes it under the dist-tag `next`, and the
-documentation on GitHub Pages stays at the last release. Choose `Release` for a release users get by
-default. `PRERELEASE=true sh .github/version.sh` prints the version of a prerelease.
+marked as a prerelease and not as the latest, and npm publishes it under the dist-tag `next`. The
+documentation on GitHub Pages is updated for releases and prereleases alike. Choose `Release` for a release
+users get by default. `PRERELEASE=true sh .github/version.sh` prints the version of a prerelease.
 
 Major and minor are the first two parts of `version` in `Cargo.toml` and are raised by hand. The workflow
 sets the patch number from the time of the commit. `sh .github/version.sh` prints the version of the commit

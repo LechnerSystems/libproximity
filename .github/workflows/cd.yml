@@ -1,7 +1,7 @@
 # Publishes a release or a prerelease. Start it by hand on main and choose the type; the default is a
 # prerelease. A prerelease has the version suffix -pre, so package registries do not install it by default:
-# its GitHub release is not marked as the latest, npm gets the dist-tag next, and the documentation on GitHub
-# Pages stays at the last release.
+# its GitHub release is not marked as the latest and npm gets the dist-tag next. The documentation on GitHub
+# Pages follows every release and prerelease.
 #
 # The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
 # in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
@@ -385,8 +385,6 @@ jobs:
   docs:
     name: Documentation
     needs: release
-    # The documentation shows the last release, not a prerelease.
-    if: inputs.release_type == 'Release'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
