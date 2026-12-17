@@ -12,6 +12,10 @@
 //! The library stores nothing. The byte vectors in this file stand for the rows of the application's
 //! database: one `StickyCell` and one `LimitState` per account, one `SybilState` per target and device
 //! or network.
+//!
+//! A real application reads, checks and writes each of these rows in one transaction, or writes it only if
+//! its row version is unchanged, and runs the call again on a conflict. Parallel requests of one account
+//! otherwise start from the same state, and the later write loses what the earlier one recorded.
 
 use libproximity::{
     Bands, Decision, Error, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell,
@@ -21,7 +25,7 @@ use libproximity::{
 /// What the application keeps for one account.
 struct Account {
     id: [u8; 16],
-    /// `StickyCell::to_bytes` of the last accepted cell: the cell and the time slot it was decided in.
+    /// `StickyCell::to_bytes` of the last accepted cell: the cell, the time slot it was decided in and the slot length.
     cell: Vec<u8>,
     /// `LimitState::to_bytes` of the account. Empty before the first position.
     limit_state: Vec<u8>,

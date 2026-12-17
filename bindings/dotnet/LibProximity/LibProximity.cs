@@ -558,7 +558,7 @@ public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
 /// <summary>Settings of the chains of a pair. There are no default values. Every field must be the same on both
 /// sides. <see cref="Canaries"/> equal to
 /// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
-/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.
+/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, a whole multiple of <see cref="SlotS"/>.
 /// <see cref="AllowUnverified"/> lets chains start from a key whose peer was not verified; it is local and need not match.</summary>
 public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS, bool AllowUnverified)
 {
@@ -649,7 +649,9 @@ public static unsafe class Pet
     }
 
     /// <summary>Starts the chain in which this side responds and the one in which it asks, and takes the pair key
-    /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key. <paramref name="pairId"/> has
+    /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key, and each chain keeps it: the
+    /// asking chain gives no responder batch, the responding one no initiator batch and no <see cref="Chain.Finish"/>,
+    /// with <see cref="ErrorCode.InvalidConfig"/>. <paramref name="pairId"/> has
     /// 16 bytes and comes from the key exchange. <paramref name="previous"/> is the old responding chain after a new
     /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch, and the old one is
     /// used up and throws <see cref="ErrorCode.Expired"/> from then on. On an error the pair key stays in its object and

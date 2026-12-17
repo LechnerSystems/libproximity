@@ -201,8 +201,14 @@ There is no prebuilt C package. Build the library from a release tag with
 ## Usage
 
 Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
-arrays in the message format of the whitepaper (version 1, chain keys version 2), cells as MGRS references.
-Layer 2 takes a new position only as the stored `StickyCell` of `snap_sticky`, never as a bare reference. The examples below snap two positions to 10 km
+arrays in the message format of the whitepaper (every format has its own version byte), cells as MGRS references.
+Layer 2 takes a new position only as the stored `StickyCell` of `snap_sticky`, never as a bare reference.
+A cell holds until the end of the slot in which it was decided, measured in the interval stored with it. A
+changed `interval_s` applies from the next decision on.
+Parallel requests of one account start from the same `LimitState`, `SybilState` and `StickyCell`, and the
+later write overwrites the earlier one. Read, check and write each state in one transaction or with a
+conditional write on a row version, and run the call again on a conflict. Count thresholds of
+`LimitPolicy::new` above 65534 are `InvalidConfig`. The examples below snap two positions to 10 km
 cells and compute the distance band between them. The distance counts between the centres of the two cells,
 so these two neighbouring cells lie in band 1 (up to 25 km).
 
@@ -327,7 +333,8 @@ public API in any language, a changed C ABI, and a changed message or storage fo
 carries a breaking change, so accept updates of the patch number only: for example `~0.1.263450827` in npm,
 `[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift.
 
-A changed message or storage format also gets a new version byte.
+A changed message or storage format also gets a new version byte. It also gets new domain labels whenever
+the derivation of a key or value changes; a format that only adds or moves fields keeps its labels.
 
 ## Verifying a release
 

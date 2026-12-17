@@ -89,8 +89,9 @@ If you change the C ABI, also run `cargo +nightly miri test -p libproximity-ffi`
 to `fuzz/fuzz_targets/parse.rs`.
 
 - New logic comes with a test. A bug fix comes with a test that fails without the fix.
-- A changed message or storage format gets a new version byte and new labels. The tests with known answers
-  must fail until it does.
+- A changed message or storage format gets a new version byte. It also gets new domain labels whenever the
+  derivation of a key or value changes; a format that only adds or moves fields keeps its labels. The tests
+  with known answers must fail until it does.
 - Every public item of the core crate has a doc comment.
 - Do not edit `bindings/dotnet/LibProximity/NativeMethods.g.cs` by hand. Regenerate it with
   `cargo build -p libproximity-ffi --features csharp`.

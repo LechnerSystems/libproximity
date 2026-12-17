@@ -158,6 +158,8 @@ int main(void) {
     lp_buffer server = {0}, next = {0};
     bool close = false;
     if (lp_pet_chain_advance(bob_chain, 1) != 0) return 44;
+    /* A chain keeps its role: Bob's responding chain does not ask. */
+    if (lp_pet_initiator_batch(bob_chain, bob_srv, false, 0, 0, NOW + 60, &from_a) != 2) return 59;
     if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 60, &from_b) != 0) return 45;
     /* A batch whose tag does not match is refused. */
     from_b.ptr[from_b.len - 1] ^= 1;

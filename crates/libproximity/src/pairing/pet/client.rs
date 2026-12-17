@@ -26,10 +26,9 @@
 //!
 //! # Export
 //!
-//! [`Client::export`] gives version `0x03`, type `0x18`, the [`ChainKey`] export of the chain in which the
+//! [`Client::export`] gives version `0x05`, type `0x18`, the [`ChainKey`] export of the chain in which the
 //! device responds and that of the chain in which it asks ([`ChainKey::LEN`] bytes each), then the
-//! [`ServerKey`] export: 261 or 301 bytes. Version `0x02` held the slot length as a u32 after the type and is
-//! no longer read.
+//! [`ServerKey`] export: 309 or 349 bytes. Older versions are no longer read.
 //!
 //! # Reacting to a match
 //!
@@ -72,7 +71,7 @@ use crate::wire::Reader;
 use zeroize::Zeroizing;
 
 /// Format version of an exported [`Client`].
-const CLIENT_VERSION: u8 = 0x04;
+const CLIENT_VERSION: u8 = 0x05;
 /// Type byte of an exported [`Client`].
 const TYPE_CLIENT: u8 = 0x18;
 
@@ -113,7 +112,8 @@ impl Client {
     /// Takes the two chains of [`super::chains`], in the order it returns them, and the device's server key.
     /// The slots are `min_interval_s` of the chains long.
     ///
-    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings.
+    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, or if the first
+    /// is not the chain in which this side responds and the second the one in which it asks.
     pub fn new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error> {
         Client::checked(chains.0, chains.1, key)
     }
@@ -132,7 +132,11 @@ impl Client {
                 c.min_interval_s,
             )
         };
-        let same_pair = settings(&respond) == settings(&ask) && respond.direction != ask.direction;
+        let same_pair = settings(&respond) == settings(&ask)
+            && respond.direction != ask.direction
+            // Swapped chains would ask in the peer's direction with the peer's masks.
+            && respond.responds
+            && !ask.responds;
         // `min_interval_s` is at least 300 s (`pet::chains` and `ChainKey::from_bytes` check it), so a chain's
         // lifetime holds far fewer slots than one step of a chain may skip.
         if !same_pair {
@@ -221,7 +225,7 @@ impl Client {
         Ok(())
     }
 
-    /// Explicit export for the device's key store: version `0x04`, type `0x18`, the chain in which the device
+    /// Explicit export for the device's key store: version `0x05`, type `0x18`, the chain in which the device
     /// responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the export of the server
     /// key. 309 or 349 bytes.
     ///
@@ -239,7 +243,7 @@ impl Client {
         out
     }
 
-    /// Reads an exported client. Only format version 4 is accepted. The checks of [`Client::new`] apply.
+    /// Reads an exported client. Only format version 5 is accepted. The checks of [`Client::new`] apply.
     pub fn from_bytes(bytes: &[u8]) -> Result<Client, Error> {
         let mut r = Reader::header_of_version(bytes, CLIENT_VERSION, None, TYPE_CLIENT)?;
         let respond = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
@@ -592,10 +596,10 @@ mod tests {
     fn a_stored_client_is_checked() {
         let (x, _) = pair();
         let bytes = x.export().to_vec();
-        assert_eq!(&bytes[..2], &[0x04, 0x18]);
-        // Version 3 held a server key without its peer and is no longer read.
+        assert_eq!(&bytes[..2], &[0x05, 0x18]);
+        // Version 4 held chains without their role and is no longer read.
         let mut old = bytes.clone();
-        old[0] = 0x03;
+        old[0] = 0x04;
         assert_eq!(
             Client::from_bytes(&old).unwrap_err(),
             Error::UnsupportedVersion
@@ -620,7 +624,7 @@ mod tests {
         };
         // Chains of different schedules.
         let slower = PetConfig {
-            min_interval_s: SCHEDULE + 1,
+            min_interval_s: 2 * SCHEDULE,
             ..CONFIG
         };
         let (respond, ask) = (start(&CONFIG).0, start(&slower).1);
@@ -628,5 +632,16 @@ mod tests {
             Client::new((respond, ask), server_key(1)).unwrap_err(),
             Error::InvalidConfig
         );
+        // Swapped chains: the device would ask in the direction in which its peer asks too, with the same
+        // masks, and the server could subtract the two batches.
+        let (respond, ask) = start(&CONFIG);
+        assert_eq!(
+            Client::new((ask, respond), server_key(1)).unwrap_err(),
+            Error::InvalidConfig
+        );
+        let mut swapped = x.export().to_vec();
+        swapped[2..2 + 110].copy_from_slice(&x.export()[2 + 110..2 + 220]);
+        swapped[2 + 110..2 + 220].copy_from_slice(&x.export()[2..2 + 110]);
+        assert_eq!(Client::from_bytes(&swapped).unwrap_err(), Error::Malformed);
     }
 }

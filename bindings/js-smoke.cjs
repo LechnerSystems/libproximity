@@ -153,6 +153,8 @@ const farAway = { lat: 47.0707, lng: 15.4395 };
 assert.equal(code(() => bChain.responderBatch(a.secret, here, now)), 5);
 let state = new Uint8Array();
 bChain.advance(1n);
+// A chain keeps its role: B's responding chain does not ask.
+assert.equal(code(() => bChain.initiatorBatch(bSrv, here, now)), 2);
 let t = now;
 for (const [position, expected] of [[near, true], [farAway, false]]) {
     t += 300n;

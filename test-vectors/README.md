@@ -31,7 +31,8 @@ not the version of a single format.
 - Positions are decimal strings (`"48.2082"`), because the files contain no floating-point numbers.
 - Times are Unix seconds. The clock of every run is 1,700,000,000, which falls on UTC day 19,675.
 - In the run files, `direction` is 0: the device that started the key exchange responds (B), the other one
-  asks (A).
+  asks (A). A chain export carries its role in flag `0x10`, set on the chain in which the device responds.
+- The labels of the chains, the equality test and the server key are `libproximity/v5/…`.
 
 ## Fixed inputs
 
@@ -60,7 +61,7 @@ Each value has one of three sources:
 
 ## Files
 
-### `chain.json`: chain keys, `ChainKey` (version 4), `Client` (version 3)
+### `chain.json`: chain keys, `ChainKey` (version 5), `Client` (version 5)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
@@ -68,11 +69,11 @@ Each value has one of three sources:
 | `k` | `K` for these settings (`PetConfig::max_candidates`) | Library |
 | `c0_dir0`, `c0_dir1` | `c_0` of both directions. Every field of `config` enters it | Python |
 | `c1_dir0`, `c2_dir0` | `c_1`, `c_2` of direction 0 | Python |
-| `export_dir0_counter0`, `export_dir1_counter0` | exports at counter 0. Counter 0 belongs to no run, so the spent flag is set | Python |
-| `export_dir0_counter1`, `export_dir0_counter2` | exports after `advance` | Python |
-| `client` | export (type `0x18`, version 4) of the device that started the exchange: both chains at counter 0 and its `ServerKey`, from `k_c` and `peer`. The slot length is the chains' `min_interval_s` | Python |
+| `export_dir0_counter0`, `export_dir1_counter0` | exports at counter 0 of the device that started the exchange. Counter 0 belongs to no run, so the spent flag is set; direction 0 is its responding chain, so it has the role flag `0x10` too | Python |
+| `export_dir0_counter1`, `export_dir0_counter2` | exports of the responding chain after `advance` (flag `0x10`) | Python |
+| `client` | export (type `0x18`, version 5) of the device that started the exchange: both chains at counter 0 and its `ServerKey`, from `k_c` and `peer`. The slot length is the chains' `min_interval_s` | Python |
 
-### `server_key.json`: daily ratchet, `ServerKey` (version 3)
+### `server_key.json`: daily ratchet, `ServerKey` (version 4)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
@@ -82,7 +83,7 @@ Each value has one of three sources:
 | `client_advance` | a client at midnight, without grace: key and export of the next day | Python |
 | `server_advance` | the server 10 s after midnight with 600 s of grace: the previous key stays until 00:10 | Python |
 
-### `batch_run.json`: one run with cell values given directly
+### `batch_run.json`: one run with cell values given directly, batches (version 3), `PetServerState` (version 4)
 
 B's value is 7 and A's candidates are 7 and 9, so the result is a match. The library makes B's batch only
 with a random salt and A's batch only from a position. So this test does not create these two batches. It
@@ -97,7 +98,7 @@ batch, so the test first lets the chain send a batch without a position. The uni
 | `intermediate` | canary entries, masks `[k1, k2]`, blinding factors `r`, A's value `a` per entry before masking, and `z = m + k2` (0 means equal). The library does not expose them; the test checks that they agree with the batches. The library pads A's unused entries with random values from `[180 · 2^24, 180 · 2^24 + 2^29)`; the file fixes the `k`-th entry that is not a canary, counted from 0, to `180 · 2^24 + k` | Python |
 | `responder_batch`, `initiator_batch` | B's and A's batch | Python |
 | `state_after_store`, `server_batch`, `state_after_eval` | server state after B's batch, answer, state after the answer | Python |
-| `result`, `initiator_chain_after` | what `finish` returns and A's chain afterwards | Python |
+| `result`, `initiator_chain_after` | what `finish` returns and A's chain afterwards. A's chain is the asking chain of direction 0, held by the device that did not start the exchange, so it has no role flag | Python |
 
 ### `position_run.json`: one run from two positions
 
@@ -114,11 +115,11 @@ replays both recorded batches.
 | `recorded_responder_batch` | B's batch with the salt of one library run. Python computes it from that salt and B's cell | Python |
 | `intermediate.salt`, `intermediate.responder_cell` | salt from the batch, B's sticky cell from its chain export (bytes 57 to 60) | Library |
 | other `intermediate` fields | as in `batch_run.json`; the cell numbers in `a` come from the library | Python |
-| `responder_chain_after` | B's chain with its last cell, given that cell | Python |
+| `responder_chain_after` | B's chain with its last cell, given that cell; flags `0x18` (last cell, responds) | Python |
 | `initiator_batch` | A's batch. Python computes it from A's candidate cells, which come from the library, and the fixed padding of `batch_run.json` | Python |
 | `state_after_store`, `server_batch`, `state_after_eval`, `result`, `initiator_chain_after` | as in `batch_run.json` | Python |
 
-### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 2)
+### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 3)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
@@ -150,13 +151,13 @@ signature against `ecdsa_input` with the P-384 key, which shows that the library
 | `release.context`, `release.ecdsa_input`, `release.header` | context, ECDSA input, version, suite and type | Python |
 | `release.ecdsa_signature` | deterministic ECDSA signature | Library |
 
-### `formats.json`: `StickyCell` (version 1) and `LimitState` (version 2)
+### `formats.json`: `StickyCell` (version 2) and `LimitState` (version 2)
 
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `sticky_cell` inputs | grid, position, margin, time and slot length of `snap_sticky` | input |
 | `sticky_cell.reference` | MGRS reference of the cell | Library |
-| `sticky_cell.slot`, `sticky_cell.bytes` | slot and encoding, given the reference | Python |
+| `sticky_cell.slot`, `sticky_cell.bytes` | slot and encoding, given the reference: version `0x02`, type `0x11`, `interval_s` u32, slot u64, length byte and MGRS reference | Python |
 | `limit_state` inputs | settings, one `check_move` with the sticky cell and one `check_query` | input |
 | `limit_state.move_decision`, `limit_state.query_decision` | decisions | Library |
 | `limit_state.bytes` | the state after both calls, given the reference | Python |

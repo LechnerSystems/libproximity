@@ -270,10 +270,11 @@ fn server_key(k_c: &Json, peer: &[u8], day: &Json) -> ServerKey {
     key
 }
 
-/// Both chains of a vector file, before the first run: direction 0, then direction 1. The key is the
-/// initiator's, who responds in direction 0; the chain keys do not depend on the role.
-fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
-    let k_ab = PairKey::from_channel(v["k_ab"].array(), true);
+/// The chains of one side of a vector file, before the first run: the one in which it responds, then the one
+/// in which it asks. The initiator responds in direction 0 and asks in direction 1, the other side the other
+/// way round. The chain keys do not depend on the role; the exports carry it in flag 0x10.
+fn chains_of(v: &Json, start: &str, initiator: bool) -> (ChainKey, ChainKey) {
+    let k_ab = PairKey::from_channel(v["k_ab"].array(), initiator);
     pet::chains(
         k_ab,
         v["pair_id"].array(),
@@ -282,6 +283,16 @@ fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
         None,
     )
     .unwrap()
+}
+
+/// The initiator's chains: direction 0, in which it responds (B), then direction 1.
+fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
+    chains_of(v, start, true)
+}
+
+/// A's chain of direction 0: the side that did not start the exchange asks in it.
+fn asking_chain(v: &Json, start: &str) -> ChainKey {
+    chains_of(v, start, false).1
 }
 
 #[test]
@@ -446,7 +457,7 @@ fn server_and_finish(v: &Json, from_b: &ResponderBatch, question: &InitiatorBatc
         pet::server_eval(&ka, &state, question, at, v["max_age_s"].u32()).unwrap();
     assert_eq!(answer.as_bytes(), v["server_batch"].hex());
     assert_eq!(*state.to_bytes(), v["state_after_eval"].hex());
-    let mut a_chain = chains(v, "chain_start_unix_s").0;
+    let mut a_chain = asking_chain(v, "chain_start_unix_s");
     assert_eq!(u64::from(a_chain.direction()), v["direction"].u64());
     a_chain.advance(v["counter"].u64()).unwrap();
     // finish takes an answer only at a counter at which the chain sent a batch. The batch from the file
@@ -550,7 +561,7 @@ fn position_run() {
     let cell = u32::from_be_bytes(b_after[57..61].try_into().unwrap());
     assert_eq!(u64::from(cell), i["responder_cell"].u64());
 
-    let mut a_chain = chains(&v, "chain_start_unix_s").0;
+    let mut a_chain = asking_chain(&v, "chain_start_unix_s");
     a_chain.advance(counter).unwrap();
     let question = pet::initiator_batch(
         &mut a_chain,
@@ -774,6 +785,8 @@ fn layer_2_formats() {
         .unwrap();
     assert_eq!(sticky.cell().reference(), s["reference"].str());
     assert_eq!(sticky.slot(), s["slot"].u64());
+    // Format v2 carries the interval the slot was counted in.
+    assert_eq!(u64::from(sticky.interval_s()), s["interval_s"].u64());
     assert_eq!(sticky.to_bytes(), s["bytes"].hex());
     assert_eq!(StickyCell::from_bytes(&s["bytes"].hex()), Ok(sticky));
 

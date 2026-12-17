@@ -321,7 +321,7 @@ pub struct Pair {
 
 /// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
 /// chains give no batch after `not_after_unix_s`, at most 30 days after the start, and B sends at most one
-/// batch every `min_interval_s` seconds, which is at least `slot_s`. `allow_unverified` lets chains start from
+/// batch every `min_interval_s` seconds, a whole multiple of `slot_s`. `allow_unverified` lets chains start from
 /// a key whose peer was not verified; it is local and need not match.
 #[derive(Clone, uniffi::Record)]
 pub struct PetConfig {
@@ -647,7 +647,9 @@ pub fn pet_max_candidates(config: PetConfig) -> Result<u8> {
 }
 
 /// Starts the chain in which this side responds and the one in which it asks, and takes the pair key out of
-/// `pair_key`, which is used up. The role comes from the key. `pair_id` has 16 bytes and comes from the key
+/// `pair_key`, which is used up. The role comes from the key, and each chain keeps it: the asking chain gives
+/// no responder batch, the responding one no initiator batch and no `Chain::finish`, with `InvalidConfig`.
+/// `pair_id` has 16 bytes and comes from the key
 /// exchange. `previous` is the old responding chain after a new key exchange of the pair: the new one keeps
 /// its sticky cell and the time of its last batch, and the old one is used up and fails with `Expired` from
 /// then on. On an error the pair key stays in its object and `previous` as it was.

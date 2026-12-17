@@ -83,7 +83,7 @@ pub const LP_PEER_DIGITS: u8 = 3;
 pub const LP_PEER_PIN: u8 = 4;
 
 /// Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
-/// chain keys and must be the same on both sides. `min_interval_s` is at least `slot_s`. `allow_unverified` is
+/// chain keys and must be the same on both sides. `min_interval_s` is a whole multiple of `slot_s`. `allow_unverified` is
 /// 1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2).
 #[repr(C)]
 pub struct lp_pet_config {
@@ -809,8 +809,10 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
 /// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
 /// `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
-/// `previous` that never sent a batch, such as the asking chain, or one with another `side_m` or `slot_s`,
-/// and a key of purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example
+/// `previous` that is an asking chain, never sent a batch or has another `side_m` or `slot_s`, and a key of
+/// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). Each chain keeps its role: `lp_pet_responder_batch`
+/// refuses the asking chain, `lp_pet_initiator_batch` and `lp_pet_finish` the responding one, with
+/// `InvalidConfig` (2). On an error, for example
 /// `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
@@ -923,7 +925,7 @@ pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
 /// `lat` and `lng`, without it a value that matches nothing. Upload on a fixed schedule, never because the
 /// position changed. The call moves the chain to the next counter and erases the chain key of this run, so
 /// the batch cannot be created again: keep it until it is sent. `RunTampered` (16) on a tampered chain,
-/// `Expired` (11) after the end of the chain or with a key of another day, `TooSoon` (13) within the minimum
+/// `InvalidConfig` (2) for an asking chain, `Expired` (11) after the end of the chain or with a key of another day, `TooSoon` (13) within the minimum
 /// interval. On an error the chain stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_responder_batch(
@@ -951,7 +953,8 @@ pub unsafe extern "C" fn lp_pet_responder_batch(
 /// A. Advance the chain to B's counter first. `server_key` is A's server key of today. Without
 /// `has_position` the batch holds padding only and has the same size. A counter gives one batch: a second
 /// call gives `StaleCounter` (8). The chain stays at this counter until `lp_pet_finish` has read the answer.
-/// `RunTampered` (16) and `Expired` (11) as in `lp_pet_responder_batch`.
+/// `InvalidConfig` (2) for a responding chain, `RunTampered` (16) and `Expired` (11) as in
+/// `lp_pet_responder_batch`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_initiator_batch(
     chain: *mut lp_chain,
@@ -977,7 +980,9 @@ pub unsafe extern "C" fn lp_pet_initiator_batch(
 
 /// Server: keeps a batch from B. `b_key` is the server key of the account that holds B's role, advanced to
 /// `at_unix_s`, the server's clock. `state` is empty before the first batch. `AuthFailed` (15) for a wrong
-/// tag, `Expired` (11) for a key day out of grace, `StaleCounter` (8) for a counter that is not larger.
+/// tag, `Expired` (11) for a key day that is neither today, nor yesterday within the grace, nor tomorrow within
+/// the last 300 s before midnight UTC (a device clock that runs ahead), `StaleCounter` (8) for a counter that is
+/// not larger.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_store(
     b_key: *const lp_secret,
@@ -1000,8 +1005,9 @@ pub unsafe extern "C" fn lp_pet_server_store(
 
 /// Server: answers a batch from A and uses up the batch from B. `a_key` is the server key of A's account,
 /// advanced to `at_unix_s`; the state holds the `r_i` of B's batch from `lp_pet_server_store`. A batch from B
-/// that arrived more than `max_age_s` seconds before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
-/// still has the revision of `state` (`lp_pet_server_revision`).
+/// that arrived more than `max_age_s` seconds before gives `Expired` (11); an answer also drops every other
+/// batch of B older than that. Save `state_out` before the answer goes out, and only if the stored state still
+/// has the revision of `state` (`lp_pet_server_revision`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
     a_key: *const lp_secret,
@@ -1064,8 +1070,8 @@ pub unsafe extern "C" fn lp_pet_server_pending(
 
 /// A: `close_out` is true if one of A's candidate cells equals B's cell. A result moves the chain to the next
 /// counter. A failed canary gives `RunTampered` (16), erases the chain key and marks the chain, so every later
-/// call fails the same way: store its export then too. `Malformed` (3) and `StaleCounter` (8) leave the chain
-/// as it was.
+/// call fails the same way: store its export then too. `InvalidConfig` (2) for a responding chain,
+/// `Malformed` (3) and `StaleCounter` (8) leave the chain as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_finish(
     chain: *mut lp_chain,

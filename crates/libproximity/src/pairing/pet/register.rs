@@ -27,7 +27,7 @@ const RESP_BODY_LEN: usize = RespMsg::LEN - 32;
 /// Day u32 and tag at the end of both messages.
 const TRAILER_LEN: usize = 4 + TAG_LEN;
 
-/// Fixed-length message in format version 2 with a suite byte.
+/// Fixed-length message in format version 3 with a suite byte.
 macro_rules! signed_request {
     ($(#[$doc:meta])* $name:ident, $len:expr, $msg_type:expr) => {
         $(#[$doc])*
@@ -88,7 +88,7 @@ macro_rules! signed_request {
             fn check_tag(&self, key: &ServerKey, at_unix_s: u64) -> Result<(), Error> {
                 let day_key = key.day_key(self.day(), at_unix_s)?;
                 let (body, received) = self.0.split_at($len - TAG_LEN);
-                if !bool::from(tag(day_key, body)[..].ct_eq(received)) {
+                if !bool::from(tag(&day_key, body)[..].ct_eq(received)) {
                     return Err(Error::AuthFailed);
                 }
                 Ok(())
@@ -104,7 +104,7 @@ macro_rules! signed_request {
 }
 
 signed_request!(
-    /// A client to the server after a key exchange of purpose `Peer`: version `0x02`, suite, type `0x15`, the
+    /// A client to the server after a key exchange of purpose `Peer`: version `0x03`, suite, type `0x15`, the
     /// identity keys of initiator and responder, the `InitMsg`, the `RespMsg` without its HMAC field, the UTC
     /// day of the sender's server key and a tag of that key. 12,089 bytes.
     PairRegistration,
@@ -113,7 +113,7 @@ signed_request!(
 );
 
 signed_request!(
-    /// A client to the server for a pair key from an existing channel: version `0x02`, suite, type `0x17`, the
+    /// A client to the server for a pair key from an existing channel: version `0x03`, suite, type `0x17`, the
     /// identity keys of initiator and responder, the `pair_id`, the UTC day of the sender's server key and a
     /// tag of that key. 5,439 bytes.
     PairClaim,

@@ -59,8 +59,9 @@ every change as security relevant.
   `sign_randomized`, ML-KEM encapsulates with `encapsulate_with_rng(&mut UnwrapErr(SysRng))`.
 - Keep secrets in types that zeroize on drop. Compare secrets in constant time. Never log or print a key,
   a pair key, a chain key or a position.
-- A changed message or storage format gets a new version byte and new domain labels. The tests with known
-  answers in `pairing` must fail until it does. Never "fix" such a test by updating the expected bytes
+- A changed message or storage format gets a new version byte. It also gets new domain labels whenever the
+  derivation of a key or value changes; a format that only adds or moves fields keeps its labels. The tests
+  with known answers in `pairing` must fail until it does. Never "fix" such a test by updating the expected bytes
   alone.
 
 ## Building and testing

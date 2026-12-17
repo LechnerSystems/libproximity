@@ -158,6 +158,7 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     (double Lat, double Lng) here = (48.2082, 16.3738), near = (48.2100, 16.3770), graz = (47.0707, 15.4395);
     byte[] state = [];
     bobChain.Advance(1);
+    Expect(Code(() => bobChain.InitiatorBatch(bobServerKey, here, now)) == ErrorCode.InvalidConfig, "a chain keeps its role");
     var t = now;
     foreach (var (position, expected) in new[] { (near, true), (graz, false) })
     {

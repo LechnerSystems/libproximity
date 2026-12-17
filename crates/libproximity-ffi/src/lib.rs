@@ -153,7 +153,10 @@ pub unsafe extern "C" fn lp_grid_snap(
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
 /// `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
-/// `lp_limits_check_move`. `cell_ref_out` is its cell, for example for `lp_bands_between`.
+/// `lp_limits_check_move`. `sticky_out` (format version 2) holds the cell, its slot and the `interval_s` the
+/// slot was counted in. A cell holds until the end of the slot in which it was decided, measured in the interval
+/// stored with it. A changed `interval_s` applies from the next decision on. `cell_ref_out` is its cell, for
+/// example for `lp_bands_between`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_grid_snap_sticky(
     precision_m: u32,

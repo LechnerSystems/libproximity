@@ -58,21 +58,23 @@ pub const MIN_MARGIN_M: u32 = 100;
 /// Longest time a chain may run before the parties need a new key exchange: 30 days.
 pub const MAX_CHAIN_LIFETIME_S: u64 = 30 * 86_400;
 
-/// Format version of the batches, `PetServerState`, `ServerKey`, `PairRegistration` and `PairClaim`.
-pub(crate) const FORMAT_VERSION: u8 = 0x02;
+/// Format version of the batches, `PairRegistration` and `PairClaim`: 3 since their masks, `r_i` and tags
+/// come from the labels `libproximity/v5/…`.
+pub(crate) const FORMAT_VERSION: u8 = 0x03;
 /// Format version of `ChainKey`.
-const CHAIN_VERSION: u8 = 0x04;
+const CHAIN_VERSION: u8 = 0x05;
 const TYPE_SERVER_STATE: u8 = 0x0D;
-/// Version of `PetServerState`: from 3 on it holds the `r_i` of each batch instead of its day and salt.
-const SERVER_STATE_VERSION: u8 = 0x03;
+/// Version of `PetServerState`: from 3 on it holds the `r_i` of each batch instead of its day and salt, from 4
+/// on those `r_i` come from the labels `libproximity/v5/…`.
+const SERVER_STATE_VERSION: u8 = 0x04;
 const TYPE_CHAIN_KEY: u8 = 0x10;
 const TYPE_RESPONDER: u8 = 0x12;
 const TYPE_INITIATOR: u8 = 0x13;
 const TYPE_SERVER: u8 = 0x14;
-const PET_LABEL: &[u8] = b"libproximity/v4/pet";
-const CANARY_LABEL: &[u8] = b"libproximity/v4/canary";
-const CHAIN_LABEL: &[u8] = b"libproximity/v4/chain";
-const STEP_LABEL: &[u8] = b"libproximity/v4/step";
+const PET_LABEL: &[u8] = b"libproximity/v5/pet";
+const CANARY_LABEL: &[u8] = b"libproximity/v5/canary";
+const CHAIN_LABEL: &[u8] = b"libproximity/v5/chain";
+const STEP_LABEL: &[u8] = b"libproximity/v5/step";
 /// Largest number of chain steps in one call. A counter from the network must not buy unbounded work.
 const MAX_STEPS: u64 = 1 << 20;
 /// Batches from B that the server keeps unanswered. Older ones are dropped.
@@ -85,6 +87,7 @@ const FLAG_SPENT: u8 = 1;
 const FLAG_TAMPERED: u8 = 2;
 const FLAG_VERIFIED: u8 = 4;
 const FLAG_LAST_CELL: u8 = 8;
+const FLAG_RESPONDS: u8 = 0x10;
 
 /// Settings of the chains of a pair (RFC 0001, 2.3). There are no default values.
 ///
@@ -99,8 +102,8 @@ pub struct PetConfig {
     pub radius_m: u32,
     /// Margin of the sticky rule: B keeps its cell until its position lies more than this outside it.
     pub margin_m: u32,
-    /// Slot length of the sticky rule, at least 1 s and at most `min_interval_s`. B's cell changes at most
-    /// once per slot.
+    /// Slot length of the sticky rule, at least 1 s, at most `min_interval_s` and a divisor of it. B's cell
+    /// changes at most once per slot.
     pub slot_s: u32,
     /// Number `C` of canary entries, from `K` ([`PetConfig::max_candidates`]) to [`MAX_CANARIES`]. With fewer
     /// canaries a server that changes every other entry stays unnoticed too often: with `C = 1` and `K = 7` in
@@ -109,8 +112,9 @@ pub struct PetConfig {
     /// After this time the chains give no batch. It lies after the start and at most
     /// [`MAX_CHAIN_LIFETIME_S`] later.
     pub not_after_unix_s: u64,
-    /// Shortest time between two batches of B, at least `slot_s`, so every batch starts a new slot of the
-    /// sticky rule, and at least [`MIN_INTERVAL_S`]. [`client::Client`] uses it as its schedule.
+    /// Shortest time between two batches of B, a whole multiple of `slot_s`, so every batch starts a new slot
+    /// of the sticky rule, and at least [`MIN_INTERVAL_S`]. Otherwise two batches could fall into one slot,
+    /// and the second would carry the old cell although B left it. [`client::Client`] uses it as its schedule.
     pub min_interval_s: u32,
     /// Starts chains from a pair key whose peer was not verified ([`PairKey::peer_verified`]). Without the
     /// check, a server that delivers the identity keys can swap them and read every position. A local
@@ -138,6 +142,8 @@ fn settings_k(
     let k = entries_for(side_m, radius_m, margin_m)?;
     if slot_s == 0
         || min_interval_s < slot_s
+        // A schedule that is not a whole number of slots puts two batches into one slot now and then.
+        || !min_interval_s.is_multiple_of(slot_s)
         || min_interval_s < MIN_INTERVAL_S
         || margin_m < MIN_MARGIN_M
         || canaries == 0
@@ -176,6 +182,8 @@ pub struct ChainKey {
     tampered: bool,
     /// The key exchange ran with a peer verified by QR code or digits.
     verified: bool,
+    /// This side responds in the chain (B). Otherwise it asks (A).
+    responds: bool,
 }
 
 impl Drop for ChainKey {
@@ -199,8 +207,11 @@ impl core::fmt::Debug for ChainKey {
 
 /// Starts one chain per direction and consumes the pair key. Returns the chain in which this side responds
 /// and the one in which it asks. The role comes from the key ([`PairKey::initiator`]): the initiator responds
-/// in direction `0x00` and asks in `0x01`, the other side the other way round. Two sides can therefore never
-/// ask with the same chain, which would show the server the difference of their cells.
+/// in direction `0x00` and asks in `0x01`, the other side the other way round. Each chain keeps its role:
+/// [`responder_batch`] refuses the asking chain, [`initiator_batch`] and [`finish`] the responding one, with
+/// `InvalidConfig`. A device that swapped its two chains would otherwise ask in the same direction as its peer
+/// with the same masks `k1_i`, and the server would read the difference of their candidate cells from the
+/// two `InitiatorBatch`es.
 ///
 /// The chains take over whether the key exchange ran with a verified peer ([`PairKey::peer_verified`]).
 /// `now_unix_s` is the clock of this device.
@@ -218,9 +229,10 @@ impl core::fmt::Debug for ChainKey {
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
-/// its peer was not verified and `allow_unverified` is not set, or if `previous` never sent a batch (then it
-/// is the asking chain or an unused one, and would carry nothing over) or has another `side_m` or `slot_s`
-/// (then its cell would be dropped). A renewal keeps those two settings. The pair key is dropped then too.
+/// its peer was not verified and `allow_unverified` is not set, or if `previous` is an asking chain, never
+/// sent a batch (then it would carry nothing over; pass `None` and delete it) or has another `side_m` or
+/// `slot_s` (then its cell would be dropped). A renewal keeps those two settings. The pair key is dropped then
+/// too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
@@ -232,7 +244,9 @@ pub fn chains(
         || !(k_ab.peer_verified() || config.allow_unverified)
         // The cell and the slot mean something only under the same side length and slot length.
         || previous.as_ref().is_some_and(|p| {
-            p.last_sent == 0 || (p.side_m, p.slot_s) != (config.side_m, config.slot_s)
+            !p.responds
+                || p.last_sent == 0
+                || (p.side_m, p.slot_s) != (config.side_m, config.slot_s)
         })
     {
         return Err(Error::InvalidConfig);
@@ -250,7 +264,7 @@ pub fn chains(
     {
         return Err(Error::InvalidConfig);
     }
-    let chain = |direction: u8| ChainKey {
+    let chain = |direction: u8, responds: bool| ChainKey {
         key: hmac_sha256(
             k_ab.bytes(),
             &[
@@ -282,11 +296,12 @@ pub fn chains(
         spent: true,
         tampered: false,
         verified: k_ab.peer_verified(),
+        responds,
     };
     let (mut respond, ask) = if k_ab.initiator() {
-        (chain(0), chain(1))
+        (chain(0, true), chain(1, false))
     } else {
-        (chain(1), chain(0))
+        (chain(1, true), chain(0, false))
     };
     if let Some(previous) = previous {
         respond.last_sent = previous.last_sent.min(now_unix_s);
@@ -374,15 +389,15 @@ impl ChainKey {
         self.spent = false;
     }
 
-    /// Explicit export, so a device can keep its chain across restarts: version `0x04`, type `0x10`, pair
+    /// Explicit export, so a device can keep its chain across restarts: version `0x05`, type `0x10`, pair
     /// 16 B, direction, `side_m`, `radius_m`, `margin_m` and `slot_s` u32 each, `K`, `C`, end u64, minimum
     /// interval u32, time of the last batch u64, last cell u32 and its slot u64, counter u64, flags (1 spent,
-    /// 2 tampered, 4 verified, 8 has a last cell), chain key 32 B.
+    /// 2 tampered, 4 verified, 8 has a last cell, 16 this side responds), chain key 32 B.
     ///
     /// It holds the last cell of B, which is location data. Store it like a key, on the device only and
     /// excluded from backups, where only the application can write: the flags are not integrity-protected,
-    /// so whoever can change the export can mark the chain verified or clear the tamper flag. An all-zero key
-    /// without the tamper flag is refused on import.
+    /// so whoever can change the export can mark the chain verified, clear the tamper flag or change its
+    /// role. An all-zero key without the tamper flag is refused on import.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
         out.extend([CHAIN_VERSION, TYPE_CHAIN_KEY]);
@@ -404,13 +419,14 @@ impl ChainKey {
             flag(self.spent, FLAG_SPENT)
                 | flag(self.tampered, FLAG_TAMPERED)
                 | flag(self.verified, FLAG_VERIFIED)
-                | flag(self.last_cell.is_some(), FLAG_LAST_CELL),
+                | flag(self.last_cell.is_some(), FLAG_LAST_CELL)
+                | flag(self.responds, FLAG_RESPONDS),
         );
         out.extend(&self.key[..]);
         out
     }
 
-    /// Reads an exported chain key. Only format version 4 is accepted.
+    /// Reads an exported chain key. Only format version 5 is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<ChainKey, Error> {
         let mut r = Reader::header_of_version(bytes, CHAIN_VERSION, None, TYPE_CHAIN_KEY)?;
         let (pair_id, direction) = (r.array()?, r.u8()?);
@@ -422,7 +438,7 @@ impl ChainKey {
         let key = Zeroizing::new(r.array()?);
         r.end()?;
         let valid = direction <= 1
-            && flags & !0x0F == 0
+            && flags & !0x1F == 0
             // The largest counter value is not used, so a step after a run always exists.
             && counter != u64::MAX
             // Counter 0 belongs to no run: its key is c_0, which must never mask a run.
@@ -460,7 +476,16 @@ impl ChainKey {
             spent: flags & FLAG_SPENT != 0,
             tampered,
             verified: flags & FLAG_VERIFIED != 0,
+            responds: flags & FLAG_RESPONDS != 0,
         })
+    }
+
+    /// Refuses a chain of the other role with `InvalidConfig`. See [`chains`] for why a role never changes.
+    fn role(&self, responds: bool) -> Result<(), Error> {
+        if self.responds != responds {
+            return Err(Error::InvalidConfig);
+        }
+        Ok(())
     }
 
     /// The checks every call runs first: not tampered, not past its end.
@@ -501,7 +526,7 @@ impl ChainKey {
     }
 
     /// Which entries of the current run are canaries: the first `C` indices in the order of
-    /// `HMAC(c_n, "libproximity/v4/canary" ‖ pair_id ‖ direction ‖ counter ‖ i)`, ties by index. Computed without
+    /// `HMAC(c_n, "libproximity/v5/canary" ‖ pair_id ‖ direction ‖ counter ‖ i)`, ties by index. Computed without
     /// a branch on the order, so the positions do not show in the timing.
     fn canaries(&self) -> [Choice; MAX_ENTRIES] {
         let n = self.entries();
@@ -810,9 +835,10 @@ impl InitiatorBatch {
 /// this run, so the batch cannot be created again: keep it until it is sent. A device that keeps the chain
 /// across restarts stores its export before it sends.
 ///
-/// Fails with `RunTampered` on a tampered chain, with `Expired` after the end of the chain or if `key` is not
-/// the key of today, and with `TooSoon` if the chain gave a batch less than its minimum interval ago. Upload on a
-/// fixed schedule, never because the position changed. On an error the chain stays as it was.
+/// Fails with `RunTampered` on a tampered chain, with `InvalidConfig` for the chain in which this side asks,
+/// with `Expired` after the end of the chain or if `key` is not the key of today, and with `TooSoon` if the
+/// chain gave a batch less than its minimum interval ago. Upload on a fixed schedule, never because the
+/// position changed. On an error the chain stays as it was.
 pub fn responder_batch(
     chain: &mut ChainKey,
     key: &ServerKey,
@@ -820,6 +846,7 @@ pub fn responder_batch(
     now_unix_s: u64,
 ) -> Result<ResponderBatch, Error> {
     chain.check(now_unix_s)?;
+    chain.role(true)?;
     let day_key = key.own_key(now_unix_s)?;
     // A clock that went back also waits, so a wrong clock cannot speed up the batches.
     if now_unix_s
@@ -905,9 +932,9 @@ fn respond(
 /// in [`client::Outgoing::candidates_dropped`].
 ///
 /// A counter gives one batch: a second call at the same counter fails with `StaleCounter`. The chain stays at
-/// this counter until [`finish`] has read the answer. Fails with `RunTampered` on a tampered chain and with
-/// `Expired` after the end of the chain or if `key` is not the key of today. On an error the chain stays as it
-/// was.
+/// this counter until [`finish`] has read the answer. Fails with `RunTampered` on a tampered chain, with
+/// `InvalidConfig` for the chain in which this side responds, and with `Expired` after the end of the chain or
+/// if `key` is not the key of today. On an error the chain stays as it was.
 pub fn initiator_batch(
     chain: &mut ChainKey,
     key: &ServerKey,
@@ -926,6 +953,7 @@ pub(crate) fn initiator_batch_with_overflow(
     now_unix_s: u64,
 ) -> Result<(InitiatorBatch, bool), Error> {
     chain.check(now_unix_s)?;
+    chain.role(false)?;
     let day_key = key.own_key(now_unix_s)?;
     let rho = f64::from(chain.radius_m) + f64::from(chain.margin_m);
     let set = match within_range(p) {
@@ -1047,7 +1075,7 @@ impl PetServerState {
         self.pending.iter().map(|m| m.counter).collect()
     }
 
-    /// Format v3: version `0x03`, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, revision
+    /// Format v4: version `0x04`, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, revision
     /// u64, count u8, each pending batch as counter u64, time of arrival u64, `n` u8, `n` × `m_B` 5 B and
     /// `n` × `r` 5 B. The `r_i` are secret: store the state like a key.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
@@ -1087,7 +1115,7 @@ impl PetServerState {
         out
     }
 
-    /// Empty input is the state before the first batch. Only format version 3 is accepted.
+    /// Empty input is the state before the first batch. Only format version 4 is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<PetServerState, Error> {
         if bytes.is_empty() {
             return Ok(PetServerState::default());
@@ -1151,7 +1179,8 @@ impl PetServerState {
 /// [`PairBinding`]); advance it to `at_unix_s`, the server's clock, first. [`server_eval`] answers the batch
 /// only while it is young enough.
 ///
-/// Fails with `Expired` if the batch's day is neither today nor, within the grace period, yesterday, with
+/// Fails with `Expired` if the batch's day is neither today, nor yesterday within the grace period, nor
+/// tomorrow within the last 300 s before midnight UTC (a device clock that runs ahead), with
 /// `AuthFailed` if the tag does not match, with `Malformed` for another pair or direction than the state's and
 /// with `StaleCounter` for a counter that is not larger. The state is never changed in place.
 pub fn server_store(
@@ -1161,7 +1190,8 @@ pub fn server_store(
     at_unix_s: u64,
 ) -> Result<PetServerState, Error> {
     let b = &b.0;
-    b.check_tag(b_key.day_key(b.day, at_unix_s)?)?;
+    let day_key = b_key.day_key(b.day, at_unix_s)?;
+    b.check_tag(&day_key)?;
     let run = (b.header.pair_id, b.header.direction);
     if s.run.is_some_and(|r| r != run) {
         return Err(Error::Malformed);
@@ -1175,7 +1205,7 @@ pub fn server_store(
     s.revision = s.revision.wrapping_add(1);
     // A ResponderBatch always has a salt: its layout reads one.
     let salt = b.salt.ok_or(Error::Malformed)?;
-    let k_r = r_key(b_key.day_key(b.day, at_unix_s)?);
+    let k_r = r_key(&day_key);
     let r = (0..b.values.len())
         .map(|i| blinding(&k_r, &b.header, i, &salt))
         .collect();
@@ -1190,7 +1220,8 @@ pub fn server_store(
     Ok(s)
 }
 
-/// Server: answers A's batch with `m_i = r_i · m_A,i - m_B,i` and removes B's batch from the state.
+/// Server: answers A's batch with `m_i = r_i · m_A,i - m_B,i` and removes B's batch from the state, together
+/// with every other batch of B that arrived more than `max_age_s` seconds ago.
 ///
 /// `a_key` is the server key of the account that asks; advance it to `at_unix_s`, the server's clock, first.
 /// The `r_i` were computed from B's key of the day when B's batch arrived ([`server_store`]).
@@ -1210,7 +1241,7 @@ pub fn server_eval(
     max_age_s: u32,
 ) -> Result<(ServerBatch, PetServerState), Error> {
     let a = &a.0;
-    a.check_tag(a_key.day_key(a.day, at_unix_s)?)?;
+    a.check_tag(&*a_key.day_key(a.day, at_unix_s)?)?;
     if s.run
         .is_some_and(|r| r != (a.header.pair_id, a.header.direction))
     {
@@ -1237,7 +1268,10 @@ pub fn server_eval(
         .collect();
     let mut s = s.clone();
     s.revision = s.revision.wrapping_add(1);
-    s.pending.remove(at);
+    // B's batch is used up, and every batch too old to be answered goes with it, so its r_i leave the state.
+    let (counter, max_age) = (a.header.counter, u64::from(max_age_s));
+    s.pending
+        .retain(|m| m.counter != counter && at_unix_s.saturating_sub(m.received_unix_s) <= max_age);
     let answer = Batch::build(&SERVER, a.header, 0, None, values, None);
     Ok((ServerBatch(answer), s))
 }
@@ -1249,13 +1283,15 @@ pub fn server_eval(
 /// the chain, so every later call fails the same way. Store the export then too. The parties need a new key
 /// exchange. The error names no culprit; A cannot tell a cheating server from a cheating B.
 ///
-/// Fails with `Malformed` for another pair, direction or number of entries and with `StaleCounter` for
-/// another counter or a counter at which this chain sent no batch; the chain then stays as it was. If no answer arrives, the chain key stays until the next
+/// Fails with `InvalidConfig` for the chain in which this side responds, with `Malformed` for another pair,
+/// direction or number of entries and with `StaleCounter` for another counter or a counter at which this chain
+/// sent no batch; the chain then stays as it was. If no answer arrives, the chain key stays until the next
 /// [`ChainKey::advance`].
 pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
     if chain.tampered {
         return Err(Error::RunTampered);
     }
+    chain.role(false)?;
     let m = &m.0;
     if (m.header.pair_id, m.header.direction) != (chain.pair_id, chain.direction)
         || m.values.len() != chain.entries()

@@ -47,7 +47,10 @@ typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
 /* prev: sticky_out of the previous call, empty for the first position. Store sticky_out and pass it to
-   lp_limits_check_move. cell_ref_out is its cell, for example for lp_bands_between. */
+   lp_limits_check_move. sticky_out (format version 2) holds the cell, its slot and the interval_s the slot was
+   counted in. A cell holds until the end of the slot in which it was decided, measured in the interval stored
+   with it. A changed interval_s applies from the next decision on. cell_ref_out is its cell, for example for
+   lp_bands_between. */
 int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t prev_len, double lat, double lng,
                             uint32_t margin_m, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *sticky_out, lp_buffer *cell_ref_out);
 /* band_out equal to n means: beyond the largest limit */
@@ -196,7 +199,7 @@ int32_t lp_pet_server_key_peer(const lp_secret *server_key, uint8_t fingerprint_
 /* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
    must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
    (lp_pet_max_candidates) to 16; margin_m at least 100; not_after_unix_s after the start and at most 30 days later;
-   slot_s not 0; min_interval_s at least slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
+   slot_s not 0; min_interval_s a whole multiple of slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
    refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
     uint32_t side_m;
@@ -217,8 +220,9 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
    batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
    up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
-   that never sent a batch, such as the asking one, or one with another side_m or slot_s gives InvalidConfig (2), as
-   does a key of purpose LP_PURPOSE_SERVER. On an error, for example InvalidConfig (2), k_ab keeps the key and
+   that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
+   of purpose LP_PURPOSE_SERVER. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
+   lp_pet_initiator_batch and lp_pet_finish the responding one, with InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key and
    previous stays as it was. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
@@ -239,23 +243,26 @@ void    lp_pet_chain_free(lp_chain *chain);
 /* B. server_key: B's server key of today. With has_position the batch holds the own sticky cell of lat and lng,
    without it a value that matches nothing. Upload on a fixed schedule, never because the position changed.
    The call moves the chain to the next counter and erases the chain key of this run, so the batch cannot be
-   created again: keep it until it is sent. RunTampered (16) on a tampered chain, Expired (11) after the end of
+   created again: keep it until it is sent. RunTampered (16) on a tampered chain, InvalidConfig (2) for an asking
+   chain, Expired (11) after the end of
    the chain or with a key of another day, TooSoon (13) within the minimum interval. On an error the chain
    stays as it was. */
 int32_t lp_pet_responder_batch(lp_chain *chain, const lp_secret *server_key, bool has_position, double lat, double lng,
                                uint64_t now_unix_s, lp_buffer *batch_out);
 /* A. Advance the chain to B's counter first. server_key: A's server key of today. Without has_position the batch
    holds padding only and has the same size. A counter gives one batch: a second call gives StaleCounter (8).
-   The chain stays at this counter until lp_pet_finish has read the answer. */
+   The chain stays at this counter until lp_pet_finish has read the answer. InvalidConfig (2) for a responding chain. */
 int32_t lp_pet_initiator_batch(lp_chain *chain, const lp_secret *server_key, bool has_position, double lat, double lng,
                                uint64_t now_unix_s, lp_buffer *batch_out);
 /* Server. b_key: server key of the account that holds B's role, advanced to at_unix_s, the server's clock.
-   AuthFailed (15) for a wrong tag, Expired (11) for a key day out of grace, StaleCounter (8) for a counter that
-   is not larger. */
+   AuthFailed (15) for a wrong tag, Expired (11) for a key day that is neither today, nor yesterday within the
+   grace, nor tomorrow within the last 300 s before midnight UTC (a device clock that runs ahead), StaleCounter (8)
+   for a counter that is not larger. */
 int32_t lp_pet_server_store(const lp_secret *b_key, const uint8_t *state, size_t state_len,
                             const uint8_t *b_batch, size_t b_len, uint64_t at_unix_s, lp_buffer *state_out);
 /* Server. a_key: server key of A's account, advanced to at_unix_s. The state holds the r of B's batch from
-   lp_pet_server_store. A batch from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11).
+   lp_pet_server_store. A batch from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11);
+   an answer also drops every other batch of B older than that.
    Save state_out before the answer goes out, and only if the stored state still has the revision of state. Store
    the state like a key. */
 int32_t lp_pet_server_eval(const lp_secret *a_key, const uint8_t *state, size_t state_len,
@@ -266,8 +273,8 @@ int32_t lp_pet_server_revision(const uint8_t *state, size_t state_len, uint64_t 
 /* Server. Counters of the batches from B that A can still answer, 8 bytes each, big-endian. */
 int32_t lp_pet_server_pending(const uint8_t *state, size_t state_len, lp_buffer *counters_out);
 /* A. close_out: one of A's candidate cells equals B's cell. A result moves the chain to the next counter.
-   A failed canary gives RunTampered (16) and marks the chain: store its export then too. Malformed (3) and
-   StaleCounter (8) leave the chain as it was. */
+   A failed canary gives RunTampered (16) and marks the chain: store its export then too. InvalidConfig (2) for a
+   responding chain, Malformed (3) and StaleCounter (8) leave the chain as it was. */
 int32_t lp_pet_finish(lp_chain *chain, const uint8_t *server_batch, size_t len, bool *close_out);
 
 /* binding a pair to its two identities on the server */
@@ -292,7 +299,7 @@ int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_o
    bytes), bound_out is true once the two senders
    differ and sent the same content; the other outputs then hold the pair_id and the fingerprints of initiator
    and responder, otherwise zeros. In direction 0 the initiator responds, in direction 1 the responder.
-   already_bound: this pair_id is bound. Expired (11) for a key day out of grace; AuthFailed (15) for a wrong
+   already_bound: this pair_id is bound. Expired (11) for a key day lp_pet_server_store refuses; AuthFailed (15) for a wrong
    tag, a sender the message does not name, one identity in both roles or a bound pair_id; Malformed (3) for
    other content. lp_pet_server_claim does the same for claims. */
 int32_t lp_pet_server_register(const lp_secret *server_key,

@@ -11,18 +11,23 @@ use crate::Error;
 use crate::wire::Reader;
 use zeroize::Zeroizing;
 
-/// Format version of an exported [`ServerKey`]: 3 since it carries the fingerprint of its peer.
-const SERVER_KEY_VERSION: u8 = 0x03;
+/// Format version of an exported [`ServerKey`]: 3 since it carries the fingerprint of its peer, 4 since its
+/// keys come from the labels `libproximity/v5/…`.
+const SERVER_KEY_VERSION: u8 = 0x04;
 const TYPE_SERVER_KEY: u8 = 0x16;
-const START_LABEL: &[u8] = b"libproximity/v2/server-start";
-const STEP_LABEL: &[u8] = b"libproximity/v2/server-step";
-const R_LABEL: &[u8] = b"libproximity/v2/pet-r";
-const AUTH_LABEL: &[u8] = b"libproximity/v2/pet-auth";
+const START_LABEL: &[u8] = b"libproximity/v5/server-start";
+const STEP_LABEL: &[u8] = b"libproximity/v5/server-step";
+const R_LABEL: &[u8] = b"libproximity/v5/pet-r";
+const AUTH_LABEL: &[u8] = b"libproximity/v5/pet-auth";
 /// Largest step of the ratchet in one call. The chains and with them this key are renewed every 30 days.
 pub const MAX_DAY_STEPS: u32 = 400;
 /// Longest time after midnight UTC for which the server keeps the key of the previous day.
 pub const MAX_GRACE_S: u32 = 3600;
 const DAY_S: u64 = 86_400;
+/// Time before midnight UTC from which the server takes a message tagged with the key of the next day. A
+/// device whose clock runs up to this far ahead has moved its key already; without it, its batches of the
+/// last minutes of a day fail with `Expired`.
+const EARLY_S: u64 = 300;
 
 /// The key of one UTC day that a client shares with the server, derived from `k_C` of the exchange of
 /// purpose `Server`. Advancing erases the key of the old day. Erased when dropped.
@@ -123,16 +128,26 @@ impl ServerKey {
     }
 
     /// Key of `day` for a message that the server handles at `at_unix_s`: the current key on its own day, the
-    /// previous key within the grace period. Anything else is `Expired`.
-    pub(crate) fn day_key(&self, day: u32, at_unix_s: u64) -> Result<&[u8; 32], Error> {
+    /// previous key within the grace period, and the key of the next day within the last [`EARLY_S`] seconds
+    /// before midnight UTC, for a device whose clock runs ahead. Anything else is `Expired`.
+    ///
+    /// The next day's key is derived by the step of [`ServerKey::advance`] and returned as a copy; the stored
+    /// key does not move, so the server still holds no key of a day that has not begun.
+    pub(crate) fn day_key(&self, day: u32, at_unix_s: u64) -> Result<Zeroizing<[u8; 32]>, Error> {
         if day_of(at_unix_s)? != self.day {
             return Err(Error::Expired);
         }
         if day == self.day {
-            return Ok(&self.key);
+            return Ok(self.key.clone());
+        }
+        let tomorrow = self.day.checked_add(1);
+        if tomorrow == Some(day) && at_unix_s >= u64::from(day) * DAY_S - EARLY_S {
+            return Ok(hmac_sha256(&self.key[..], &[STEP_LABEL]));
         }
         match &self.previous {
-            Some((key, end)) if day.checked_add(1) == Some(self.day) && at_unix_s < *end => Ok(key),
+            Some((key, end)) if day.checked_add(1) == Some(self.day) && at_unix_s < *end => {
+                Ok(key.clone())
+            }
             _ => Err(Error::Expired),
         }
     }
@@ -150,7 +165,7 @@ impl ServerKey {
         Ok(&self.key)
     }
 
-    /// Explicit export: version `0x03`, type `0x16`, day u32, the fingerprint of the peer 48 B, key 32 B,
+    /// Explicit export: version `0x04`, type `0x16`, day u32, the fingerprint of the peer 48 B, key 32 B,
     /// flag, and if the flag is 1 the key of the previous day 32 B and the end of its grace u64. 87 or 127
     /// bytes. Store it like a key, where only the server or the application can write: the fingerprint is not
     /// integrity-protected.
@@ -269,11 +284,11 @@ mod tests {
         let client = key();
         server.advance(MIDNIGHT + 10, 600).unwrap();
         // The client still made its message with the key of yesterday.
-        assert_eq!(server.day_key(DAY, MIDNIGHT + 599).unwrap(), &*client.key);
+        assert_eq!(*server.day_key(DAY, MIDNIGHT + 599).unwrap(), *client.key);
         assert_eq!(server.day_key(DAY, MIDNIGHT + 600), Err(Error::Expired));
         assert_eq!(
-            server.day_key(DAY + 1, MIDNIGHT + 600).unwrap(),
-            &*server.key
+            *server.day_key(DAY + 1, MIDNIGHT + 600).unwrap(),
+            *server.key
         );
         // Two days back, a day ahead, or a server clock on another day than its key.
         assert_eq!(server.day_key(DAY - 1, MIDNIGHT + 10), Err(Error::Expired));
@@ -282,7 +297,7 @@ mod tests {
         // The grace survives the export and ends with a later advance.
         let mut stored = copy(&server);
         assert_eq!(stored.export().len(), ServerKey::MAX_LEN);
-        assert_eq!(stored.day_key(DAY, MIDNIGHT + 10).unwrap(), &*client.key);
+        assert_eq!(*stored.day_key(DAY, MIDNIGHT + 10).unwrap(), *client.key);
         stored.advance(MIDNIGHT + 600, 600).unwrap();
         assert_eq!(stored.export().len(), 87);
         // Without grace, or past it already at the advance, no previous key is kept.
@@ -294,12 +309,33 @@ mod tests {
         assert_eq!(client.day_key(DAY, MIDNIGHT), Err(Error::Expired));
     }
 
+    /// A client clock that runs ahead tags with the key of tomorrow shortly before the server's midnight.
+    #[test]
+    fn the_key_of_tomorrow_is_accepted_just_before_midnight() {
+        let server = key();
+        let mut client = key();
+        client.advance(MIDNIGHT, 0).unwrap();
+        for at in [MIDNIGHT - 300, MIDNIGHT - 1] {
+            assert_eq!(*server.day_key(DAY + 1, at).unwrap(), *client.key);
+        }
+        assert_eq!(
+            server.day_key(DAY + 1, MIDNIGHT - 301).map(drop),
+            Err(Error::Expired)
+        );
+        assert_eq!(
+            server.day_key(DAY + 2, MIDNIGHT - 1).map(drop),
+            Err(Error::Expired)
+        );
+        // The server's own key stays on its day.
+        assert_eq!((server.day(), *server.key), (DAY, *key().key));
+    }
+
     #[test]
     fn a_stored_key_is_checked() {
         let k = key();
         let bytes = k.export().to_vec();
         assert_eq!(bytes.len(), 87);
-        assert_eq!(&bytes[..2], &[0x03, 0x16]);
+        assert_eq!(&bytes[..2], &[0x04, 0x16]);
         assert_eq!(&bytes[6..54], &[0x5a; 48]);
         assert_eq!(ServerKey::from_bytes(&bytes).unwrap().peer(), [0x5a; 48]);
         let mut bad = bytes.clone();
@@ -307,13 +343,15 @@ mod tests {
         assert_eq!(ServerKey::from_bytes(&bad).unwrap_err(), Error::Malformed);
         bad[86] = 1;
         assert_eq!(ServerKey::from_bytes(&bad).unwrap_err(), Error::Malformed);
-        // The format without the peer is no longer read.
-        let mut old = bytes.clone();
-        old[0] = 2;
-        assert_eq!(
-            ServerKey::from_bytes(&old).unwrap_err(),
-            Error::UnsupportedVersion
-        );
+        // The format without the peer (2) and the one under the labels of v2 (3) are no longer read.
+        for version in [2, 3] {
+            let mut old = bytes.clone();
+            old[0] = version;
+            assert_eq!(
+                ServerKey::from_bytes(&old).unwrap_err(),
+                Error::UnsupportedVersion
+            );
+        }
         assert_eq!(format!("{k:?}"), format!("ServerKey(day {DAY})"));
     }
 }

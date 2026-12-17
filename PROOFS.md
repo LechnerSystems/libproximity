@@ -29,15 +29,15 @@ directions, resistance to key-compromise impersonation, no unknown key share, an
 
 ## 2. The chain
 
-`c_0 = HMAC(k_AB, "libproximity/v4/chain" ‖ pair_id ‖ direction ‖ side_m ‖ radius_m ‖ margin_m ‖ K ‖ C ‖ not_after ‖ slot_s ‖ min_interval_s)`,
-`c_n = HMAC(c_{n-1}, "libproximity/v4/step")`. The masks of run `n` are
-`HMAC(c_n, "libproximity/v4/pet" ‖ …)` and the canary order uses `HMAC(c_n, "libproximity/v4/canary" ‖ …)`.
+`c_0 = HMAC(k_AB, "libproximity/v5/chain" ‖ pair_id ‖ direction ‖ side_m ‖ radius_m ‖ margin_m ‖ K ‖ C ‖ not_after ‖ slot_s ‖ min_interval_s)`,
+`c_n = HMAC(c_{n-1}, "libproximity/v5/step")`. The masks of run `n` are
+`HMAC(c_n, "libproximity/v5/pet" ‖ …)` and the canary order uses `HMAC(c_n, "libproximity/v5/canary" ‖ …)`.
 
 **Claim.** An attacker who learns `c_n` learns nothing about the masks of runs before `n`, as long as HMAC
 is a PRF.
 
 **Argument.** Under one key `c_{m}`, the chain step and the masks of run `m` are PRF outputs on different
-inputs: the step label differs from the mask and canary labels in its 17th byte (index 16, after the common prefix `libproximity/v4/`), so no input is a prefix
+inputs: the step label differs from the mask and canary labels in its 17th byte (index 16, after the common prefix `libproximity/v5/`), so no input is a prefix
 of another. A PRF gives jointly pseudo-random outputs on distinct inputs, so `c_{m+1}` is independent of the
 masks of run `m` up to the PRF advantage. By induction over `m = n-1, …, 0`, the view `c_n` is independent
 of every earlier mask, with a loss of `n` times the PRF advantage. The device erases `c_{m}` as soon as it

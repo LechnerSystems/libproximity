@@ -164,7 +164,7 @@ fn main() -> Result<(), Error> {
     // Each device starts one chain per direction and stores them. The pair key is used up. Both sides use the
     // same settings, which all enter the chain keys. The chains end after 7 days, at most 30 are allowed, and
     // then the two run a new key exchange. Bob uploads at most every 15 minutes, and his cell changes at most
-    // once per 15-minute slot; the minimum interval may not be shorter than the slot.
+    // once per 15-minute slot; the minimum interval must be a whole number of slots.
     let mut config = PetConfig {
         side_m: 4000,
         radius_m: 1000,
