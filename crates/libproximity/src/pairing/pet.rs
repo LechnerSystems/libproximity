@@ -202,16 +202,17 @@ impl core::fmt::Debug for ChainKey {
 /// `now_unix_s` is the clock of this device.
 ///
 /// `previous` is the chain in which this side responded under the pair key before, after a new key
-/// exchange. The new responding chain takes over its time of the last batch and, with the same `side_m`
-/// and `slot_s`, its sticky cell. Without it, the first batch would show the cell without the margin and
+/// exchange. The new responding chain takes over its time of the last batch and its sticky cell. Pass it at
+/// every renewal of a pair; the first key of a pair has none. Without it, the first batch would show the cell without the margin and
 /// without the minimum interval, and a peer that forces new key exchanges could see the cell flip at a
 /// border each time. A time or slot after `now_unix_s`, from a clock that jumped ahead, is cut back to
-/// `now_unix_s`, so a new key exchange heals such a jump. Pass `None` for the first key of a pair.
+/// `now_unix_s`, so a new key exchange heals such a jump.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
-/// its peer was not verified and `allow_unverified` is not set, or if `previous` never sent a batch: then it
-/// is the asking chain or an unused one, and would carry nothing over. The pair key is dropped then too.
+/// its peer was not verified and `allow_unverified` is not set, or if `previous` never sent a batch (then it
+/// is the asking chain or an unused one, and would carry nothing over) or has another `side_m` or `slot_s`
+/// (then its cell would be dropped). A renewal keeps those two settings. The pair key is dropped then too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
@@ -221,7 +222,10 @@ pub fn chains(
 ) -> Result<(ChainKey, ChainKey), Error> {
     if k_ab.purpose() != Purpose::Peer
         || !(k_ab.peer_verified() || config.allow_unverified)
-        || previous.is_some_and(|p| p.last_sent == 0)
+        // The cell and the slot mean something only under the same side length and slot length.
+        || previous.is_some_and(|p| {
+            p.last_sent == 0 || (p.side_m, p.slot_s) != (config.side_m, config.slot_s)
+        })
     {
         return Err(Error::InvalidConfig);
     }
@@ -278,13 +282,10 @@ pub fn chains(
     };
     if let Some(previous) = previous {
         respond.last_sent = previous.last_sent.min(now_unix_s);
-        // A cell of another side length or a slot of another length means nothing under the new settings.
-        if (previous.side_m, previous.slot_s) == (config.side_m, config.slot_s) {
-            let now_slot = now_unix_s / u64::from(config.slot_s);
-            respond.last_cell = previous
-                .last_cell
-                .map(|(cell, slot)| (cell, slot.min(now_slot)));
-        }
+        let now_slot = now_unix_s / u64::from(config.slot_s);
+        respond.last_cell = previous
+            .last_cell
+            .map(|(cell, slot)| (cell, slot.min(now_slot)));
     }
     Ok((respond, ask))
 }
@@ -333,6 +334,10 @@ impl ChainKey {
     /// current counter or equal to it once it gave its batch, and with `Malformed` if `to_ctr` is more than
     /// 2^20 steps ahead or the largest value of a counter, which is not used. On an error the chain stays as
     /// it was.
+    ///
+    /// A step cannot be undone. Check a counter the server reports against the slot the chain expects before
+    /// passing it here, or a server can use up the chain. [`client::Client`] derives its counters from the
+    /// clock and needs no such check.
     pub fn advance(&mut self, to_ctr: u64) -> Result<(), Error> {
         if self.tampered {
             return Err(Error::RunTampered);

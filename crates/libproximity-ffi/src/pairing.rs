@@ -67,6 +67,9 @@ pub const LP_PEER_UNVERIFIED: u8 = 1;
 pub const LP_PEER_QR: u8 = 2;
 /// How the peer's identity key was checked: the proof is the 30-digit block typed from its screen, UTF-8.
 pub const LP_PEER_DIGITS: u8 = 3;
+/// How the peer's identity key was checked: the proof is the 48-byte fingerprint pinned after an earlier
+/// exchange with this peer that was itself verified. For the new key exchange when the chains end.
+pub const LP_PEER_PIN: u8 = 4;
 
 /// Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
 /// chain keys and must be the same on both sides. `min_interval_s` is at least `slot_s`. `allow_unverified` is
@@ -441,6 +444,7 @@ unsafe fn peer(
         LP_PEER_UNVERIFIED if proof.is_empty() => Ok(Peer::unverified(key)),
         LP_PEER_UNVERIFIED => Err(Error::Malformed),
         LP_PEER_QR => Peer::verified_by_qr(key, proof.try_into().map_err(|_| Error::Malformed)?),
+        LP_PEER_PIN => Peer::verified_by_pin(key, proof.try_into().map_err(|_| Error::Malformed)?),
         LP_PEER_DIGITS => Peer::verified_by_digits(
             key,
             core::str::from_utf8(proof).map_err(|_| Error::Malformed)?,
@@ -727,8 +731,9 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
 /// `previous` is the chain in which this side responded under the pair's key before, after a new key
 /// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
-/// back to `now_unix_s`. A `previous` that never sent a batch, such as the asking chain, and a key of
-/// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
+/// back to `now_unix_s`; pass it at every renewal. A `previous` that never sent a batch, such as the asking
+/// chain, or one with another `side_m` or `slot_s`, and a key of purpose `LP_PURPOSE_SERVER` give
+/// `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
 /// `k_ab` keeps the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(

@@ -449,8 +449,18 @@ fn new_chains_keep_the_sticky_state() {
         canaries: K_LARGE,
         ..CONFIG
     };
-    let new = start(Some(&old), &other);
-    assert_eq!((new.last_cell, new.last_sent), (None, AT));
+    // A renewal with another side length would drop the cell: refused.
+    assert_eq!(
+        super::chains(
+            PairKey::from_channel([0x12; 32], true),
+            PAIR,
+            &other,
+            AT,
+            Some(&old)
+        )
+        .map(drop),
+        Err(Error::InvalidConfig)
+    );
 
     // The asking chain, or one that never sent, would carry nothing over: refused.
     let ask = super::chains(

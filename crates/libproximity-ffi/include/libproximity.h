@@ -107,6 +107,7 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 #define LP_PEER_UNVERIFIED 1   /* not at all: the key as the server delivered it. The proof is empty. */
 #define LP_PEER_QR         2   /* the proof is the 48-byte fingerprint scanned from the peer's QR code */
 #define LP_PEER_DIGITS     3   /* the proof is the 30-digit block typed from the peer's screen, UTF-8, spaces ignored */
+#define LP_PEER_PIN        4   /* the proof is the 48-byte fingerprint pinned after an earlier verified exchange with the peer */
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
    other value gives InvalidConfig (2). An exported key (37 bytes) carries its purpose, whether its peer was
@@ -208,12 +209,15 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
 /* Takes the pair key out of k_ab: the handle is used up and must still be freed. respond_out is the chain in which
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
-   batch the new one keeps, cut back to now_unix_s, else NULL. A previous chain that never sent a batch, such as the
-   asking one, gives InvalidConfig (2), as does a key of purpose LP_PURPOSE_SERVER. On an error, for example
+   batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. A previous chain that never
+   sent a batch, such as the asking one, or one with another side_m or slot_s gives InvalidConfig (2), as does a key
+   of purpose LP_PURPOSE_SERVER. On an error, for example
    InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       const lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
-/* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)
+/* A step to the current counter does nothing as long as that counter has not given its batch. A step cannot be undone
+   and may skip up to 2^20 counters: check a counter the server reports against the slot the chain expects before
+   calling this, or a server can use up the chain. RunTampered (16)
    on a tampered chain. On an error the chain stays as it was. */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
 /* entries_out: K + canaries. peer_verified_out: the key exchange ran with a verified peer. tampered_out: a canary
