@@ -110,7 +110,7 @@ assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
-const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.concat([Buffer.from([2, 0x19, 2, 0]), Buffer.alloc(32, fill)])), Number(now / 86400n));
+const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.concat([Buffer.from([3, 0x19, 2, 0, 1]), Buffer.alloc(32, fill)])), Number(now / 86400n));
 const [aSrv, bSrv] = [serverKey(1), serverKey(2)];
 assert.equal(aSrv.serverKeyDay(), Number(now / 86400n));
 assert.equal(code(() => aSrv.advanceServerKey(now, 3601)), 2);
@@ -124,10 +124,13 @@ assert.equal(code(() => lp.petServerRegister(aSrv, b.id, fromB, now, null, false
 const binding = lp.petServerRegister(bSrv, b.id, fromB, now, { message: fromA, senderId: a.id }, false);
 assert.deepEqual(Buffer.from(binding.initiator), Buffer.from(aPrint));
 assert.deepEqual(Buffer.from(binding.responder), Buffer.from(bPrint));
-const claim = lp.petClaim(aSrv, a.id, b.id, Buffer.alloc(16, 3));
+// A pair key from an existing channel: A drew it, so A is the initiator, and the claim names A first.
+const channelKey = lp.Secret.fromChannel(Buffer.alloc(32, 9), true);
+const claim = lp.petClaim(aSrv, a.id, b.id, channelKey, Buffer.alloc(16, 3));
 assert.deepEqual(Buffer.from(lp.petClaimPairId(claim)), Buffer.alloc(16, 3));
 
-// A started the exchange, so B responds in direction 1 and A asks.
+// A started the exchange, so B responds in direction 1 and A asks in it. Each side gets the chain in which it
+// responds first.
 const end = now + 86400n;
 const pet = { sideM: 4000, radiusM: 1000, marginM: 500, slotS: 60, canaries: 0, notAfterUnixS: end, minIntervalS: 60, allowUnverified: false };
 pet.canaries = lp.petMaxCandidates(pet);
@@ -136,7 +139,7 @@ pet.canaries = lp.petMaxCandidates(pet);
 assert.equal(code(() => lp.petChains(finished.pairKey, finished.pairId, { ...pet, sideM: 2 ** 32 + 4000 }, now)), 2);
 assert.equal(code(() => lp.petChains(finished.pairKey, finished.pairId, { ...pet, notAfterUnixS: now }, now)), 2);
 const [, aChain] = lp.petChains(finished.pairKey, finished.pairId, pet, now);
-const [, bChain] = lp.petChains(bPair.pairKey, bPair.pairId, pet, now);
+const [bChain] = lp.petChains(bPair.pairKey, bPair.pairId, pet, now);
 assert.equal(code(() => finished.pairKey.export()), 3);
 const status = aChain.status();
 assert.equal(status.direction, 1);
@@ -158,7 +161,7 @@ for (const [position, expected] of [[near, true], [farAway, false]]) {
     state = lp.petServerStore(bSrv, state, fromB, t);
     for (const counter of lp.petServerPending(state)) {
         aChain.advance(counter);
-        const answer = lp.petServerEval(aSrv, bSrv, state, aChain.initiatorBatch(aSrv, position, t), t, 600);
+        const answer = lp.petServerEval(aSrv, state, aChain.initiatorBatch(aSrv, position, t), t, 600);
         state = answer.state;
         assert.equal(aChain.finish(answer.batch), expected);
     }
@@ -171,7 +174,7 @@ assert.equal(lp.petServerRevision(new Uint8Array()), 0n);
 // A server that changes every entry of its answer is caught by the canaries.
 state = lp.petServerStore(bSrv, state, bChain.responderBatch(bSrv, null, t + 60n), t + 60n);
 aChain.advance(3n);
-const changed = Buffer.from(lp.petServerEval(aSrv, bSrv, state, aChain.initiatorBatch(aSrv, here, t + 60n), t + 60n, 600).batch);
+const changed = Buffer.from(lp.petServerEval(aSrv, state, aChain.initiatorBatch(aSrv, here, t + 60n), t + 60n, 600).batch);
 for (let i = 28 + 4; i < changed.length; i += 5) changed[i] ^= 1;
 const restored = lp.Chain.fromBytes(aChain.export());
 assert.equal(code(() => aChain.finish(changed)), 16);

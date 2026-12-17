@@ -183,7 +183,7 @@ mod tests {
 
     fn key() -> ServerKey {
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([0x33; 32]), Purpose::Server, false),
+            PairKey::from_exchange(Zeroizing::new([0x33; 32]), Purpose::Server, false, true),
             DAY,
         )
         .unwrap()

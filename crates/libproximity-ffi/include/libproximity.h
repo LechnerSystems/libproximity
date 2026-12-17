@@ -96,9 +96,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
-#define LP_SECRET_KEY        3   /* k_AB: its export (36 bytes) or 32 bytes from another channel */
+#define LP_SECRET_KEY        3   /* k_AB: its export, 37 bytes; a key from another channel comes through lp_secret_from_channel */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
-#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 36 bytes */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 37 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -109,12 +109,15 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 #define LP_PEER_DIGITS     3   /* the proof is the 30-digit block typed from the peer's screen, UTF-8, spaces ignored */
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
-   other value gives InvalidConfig (2). A pair key from another channel is loaded as 32 bytes with
-   LP_SECRET_KEY. An exported key (36 bytes) carries its purpose and whether its peer was verified; kind must
-   name the same purpose, LP_SECRET_KEY for k_AB and LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise
-   InvalidKey (5). */
+   other value gives InvalidConfig (2). An exported key (37 bytes) carries its purpose, whether its peer was
+   verified and its role; kind must name the same purpose, LP_SECRET_KEY for k_AB and
+   LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise InvalidKey (5). lp_secret_from_channel loads k_AB from an
+   existing end-to-end encrypted channel: 32 bytes one side drew and sent there. drew_key is 1 on that side,
+   which takes the role of the initiator, and 0 on the other; another value gives InvalidConfig (2). Such a key
+   counts as unverified. */
 
 int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
+int32_t lp_secret_from_channel(const uint8_t key[32], uint8_t drew_key, lp_secret **secret_out);
 int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
 void    lp_secret_free(lp_secret *secret);
 
@@ -184,8 +187,8 @@ int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
 /* private equality test */
 
 /* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
-   must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 1 to 16, K
-   (lp_pet_max_candidates) recommended; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
+   must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
+   (lp_pet_max_candidates) to 16; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
    min_interval_s at least slot_s. allow_unverified 1 starts chains from a key whose peer was not verified, 0
    refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
@@ -202,11 +205,13 @@ typedef struct {
 /* K, the largest number of candidate cells of the settings. A batch has K + canaries entries.
    InvalidConfig (2) for settings out of range. */
 int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
-/* Takes the pair key out of k_ab: the handle is used up and must still be freed. The chain of direction 0 is for
-   runs in which the side that started the key exchange responds. A key of purpose LP_PURPOSE_SERVER gives
-   InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key. */
+/* Takes the pair key out of k_ab: the handle is used up and must still be freed. respond_out is the chain in which
+   this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
+   direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
+   batch the new one keeps, else NULL. A key of purpose LP_PURPOSE_SERVER gives InvalidConfig (2). On an error, for
+   example InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
-                      lp_chain **dir0_out, lp_chain **dir1_out);
+                      const lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)
    on a tampered chain. On an error the chain stays as it was. */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
@@ -237,10 +242,11 @@ int32_t lp_pet_initiator_batch(lp_chain *chain, const lp_secret *server_key, boo
    is not larger. */
 int32_t lp_pet_server_store(const lp_secret *b_key, const uint8_t *state, size_t state_len,
                             const uint8_t *b_batch, size_t b_len, uint64_t at_unix_s, lp_buffer *state_out);
-/* Server. a_key, b_key: server keys of the two accounts, advanced to at_unix_s. A batch from B that arrived more
-   than max_age_s seconds before at_unix_s gives Expired (11). Save state_out before the answer goes out, and only
-   if the stored state still has the revision of state. */
-int32_t lp_pet_server_eval(const lp_secret *a_key, const lp_secret *b_key, const uint8_t *state, size_t state_len,
+/* Server. a_key: server key of A's account, advanced to at_unix_s. The state holds the r of B's batch from
+   lp_pet_server_store. A batch from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11).
+   Save state_out before the answer goes out, and only if the stored state still has the revision of state. Store
+   the state like a key. */
+int32_t lp_pet_server_eval(const lp_secret *a_key, const uint8_t *state, size_t state_len,
                            const uint8_t *a_batch, size_t a_len, uint64_t at_unix_s, uint32_t max_age_s,
                            lp_buffer *batch_out, lp_buffer *state_out);
 /* Server. Number of changes of a state so far, 0 for an empty one. */
@@ -259,9 +265,11 @@ int32_t lp_pet_finish(lp_chain *chain, const uint8_t *server_batch, size_t len, 
 int32_t lp_pet_registration(const lp_secret *server_key, const uint8_t *initiator_id, size_t initiator_len,
                             const uint8_t *responder_id, size_t responder_len, const uint8_t *init_msg, size_t init_len,
                             const uint8_t *resp_msg, size_t resp_len, lp_buffer *registration_out);
-/* Client, for a pair key from an existing channel. Both clients name the same initiator and responder. */
-int32_t lp_pet_claim(const lp_secret *server_key, const uint8_t *initiator_id, size_t initiator_len,
-                     const uint8_t *responder_id, size_t responder_len, const uint8_t pair_id[16], lp_buffer *claim_out);
+/* Client, for a pair key from an existing channel. own_id is this client's identity key, peer_id the other side's;
+   the role of k_ab, which stays in its handle, puts them in order. If both sides took the same role, the server
+   never binds the pair. */
+int32_t lp_pet_claim(const lp_secret *server_key, const uint8_t *own_id, size_t own_len, const uint8_t *peer_id,
+                     size_t peer_len, const lp_secret *k_ab, const uint8_t pair_id[16], lp_buffer *claim_out);
 /* Server. The pair_id under which to store a registration or claim and to look up an earlier one. */
 int32_t lp_pet_registration_pair_id(const uint8_t *registration, size_t len, uint8_t pair_id_out[16]);
 int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_out[16]);

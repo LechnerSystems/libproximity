@@ -178,8 +178,11 @@ fn main() -> Result<(), Error> {
     };
     // As many canaries as candidates, as recommended.
     config.canaries = config.max_candidates()?;
-    let (_, mut alice_chain) = pet::chains(pair.a_key, pair.pair_id, &config, now)?;
-    let (_, mut bob_chain) = pet::chains(pair.b_key, pair.pair_id, &config, now)?;
+    // Each side gets the chain in which it responds and the one in which it asks, by its role in the key
+    // exchange. Alice asks here, Bob responds. After a new key exchange, pass the old responding chain as the
+    // last argument, so the sticky cell survives.
+    let (_, mut alice_chain) = pet::chains(pair.a_key, pair.pair_id, &config, now, None)?;
+    let (mut bob_chain, _) = pet::chains(pair.b_key, pair.pair_id, &config, now, None)?;
     assert!(alice_chain.peer_verified() && bob_chain.peer_verified());
     // A chain survives a restart through its export. Store it like a key, on the device only: in the iOS
     // keychain with kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, on Android encrypted with a key from
@@ -195,7 +198,7 @@ fn main() -> Result<(), Error> {
         lng: 16.3738,
     };
     // The server keeps one state per pair and direction. Empty bytes are the state before the first batch.
-    let mut server_state = Vec::new();
+    let mut server_state = zeroize::Zeroizing::new(Vec::new());
 
     let mut clock = now;
     for (name, bob_position, alice_position, expected) in [
@@ -252,14 +255,8 @@ fn main() -> Result<(), Error> {
             // before the answer goes out, and only if the stored one still has the revision this call started
             // from, for example with `UPDATE ... WHERE revision = ?`.
             let state = PetServerState::from_bytes(&server_state)?;
-            let (answer, state) = pet::server_eval(
-                &server_alice,
-                &server_bob,
-                &state,
-                &question,
-                clock + 30,
-                600,
-            )?;
+            let (answer, state) =
+                pet::server_eval(&server_alice, &state, &question, clock + 30, 600)?;
             server_state = state.to_bytes();
 
             // Alice's device: only Alice learns the result, and only whether one of her cells is Bob's. A

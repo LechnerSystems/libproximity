@@ -117,7 +117,7 @@ Expect(Code(() => aliceState.Finish(bobState.Message)) == ErrorCode.Malformed, "
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
 static Secret ServerKey(byte fill)
 {
-    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, new byte[] { 2, 0x19, 2, 0 }.Concat(Enumerable.Repeat(fill, 32)).ToArray());
+    using var kC = Secret.FromBytes(SecretKind.ServerExchangeKey, new byte[] { 3, 0x19, 2, 0, 1 }.Concat(Enumerable.Repeat(fill, 32)).ToArray());
     return Pet.NewServerKey(kC, (uint)(now / 86_400));
 }
 using var aliceServerKey = ServerKey(1);
@@ -125,7 +125,7 @@ using var bobServerKey = ServerKey(2);
 Expect(Pet.ServerKeyDay(aliceServerKey) == now / 86_400, "server key day");
 Expect(Code(() => Pet.AdvanceServerKey(aliceServerKey, now, 3601)) == ErrorCode.InvalidConfig, "grace too long");
 // One object as both keys takes its lock twice on the same thread.
-Expect(Code(() => Pet.ServerEval(aliceServerKey, aliceServerKey, [], [2], now, 600)) != null, "same server key twice");
+Expect(Code(() => Pet.Claim(aliceServerKey, [1], [2], aliceServerKey, new byte[16])) != null, "same key twice");
 
 // Both register the pair. The server binds it once both identities sent the same registration.
 var fromAlice = Pet.Registration(aliceServerKey, alice.Id, bob.Id, aliceState.Message, bobState.Message);
@@ -135,15 +135,18 @@ Expect(Pet.ServerRegister(aliceServerKey, alice.Id, fromAlice, now, null, false)
 Expect(Code(() => Pet.ServerRegister(aliceServerKey, bob.Id, fromBob, now, null, false)) == ErrorCode.AuthFailed, "registration with another account's key");
 var binding = Pet.ServerRegister(bobServerKey, bob.Id, fromBob, now, new EarlierRequest(fromAlice, alice.Id), false);
 Expect(binding is { } bound && bound.PairId.AsSpan().SequenceEqual(finished.PairId) && bound.Initiator.AsSpan().SequenceEqual(alicePrint) && bound.Responder.AsSpan().SequenceEqual(bobPrint), "binding");
-var claim = Pet.Claim(aliceServerKey, alice.Id, bob.Id, new byte[16]);
+// A pair key from an existing channel: Alice drew it, so she is the initiator, and the claim names her first.
+using var channelKey = Secret.FromChannel(new byte[32], true);
+var claim = Pet.Claim(aliceServerKey, alice.Id, bob.Id, channelKey, new byte[16]);
 Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceServerKey, alice.Id, claim, now, null, false) == null, "claim");
 
-// Alice started the exchange, so Bob responds in direction 1 and Alice asks.
+// Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
+// which it responds first.
 var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 60, false);
 petConfig = petConfig with { Canaries = Pet.MaxCandidates(petConfig) };
 Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, petConfig with { NotAfterUnixS = now }, now)) == ErrorCode.InvalidConfig, "chain without time to run");
 var (aliceOther, aliceChain) = Pet.Chains(aliceKey, finished.PairId, petConfig, now);
-var (bobOther, bobChain) = Pet.Chains(bobKey, bobPair.PairId, petConfig, now);
+var (bobChain, bobOther) = Pet.Chains(bobKey, bobPair.PairId, petConfig, now);
 using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
 {
     Expect(Code(() => aliceKey.Export()) == ErrorCode.Malformed, "pair key gone from its object");
@@ -165,7 +168,7 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
         foreach (var counter in Pet.ServerPending(state))
         {
             aliceChain.Advance(counter);
-            var answer = Pet.ServerEval(aliceServerKey, bobServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, position, t), t, 600);
+            var answer = Pet.ServerEval(aliceServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, position, t), t, 600);
             state = answer.State;
             Expect(aliceChain.Finish(answer.Batch) == expected, $"equality test, close {expected}");
         }
@@ -177,7 +180,7 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     // A server that changes every entry of its answer is caught by the canaries.
     state = Pet.ServerStore(bobServerKey, state, bobChain.ResponderBatch(bobServerKey, null, t + 60), t + 60);
     aliceChain.Advance(3);
-    var changed = Pet.ServerEval(aliceServerKey, bobServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, here, t + 60), t + 60, 600).Batch;
+    var changed = Pet.ServerEval(aliceServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, here, t + 60), t + 60, 600).Batch;
     for (var i = 28 + 4; i < changed.Length; i += 5)
     {
         changed[i] ^= 1;

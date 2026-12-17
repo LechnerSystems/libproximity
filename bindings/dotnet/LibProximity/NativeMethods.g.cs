@@ -78,13 +78,22 @@ namespace LibProximity
 
         /// <summary>
         ///  Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
-        ///  value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-        ///  `LP_SECRET_KEY`. An exported key (36 bytes) carries its purpose and whether its peer was verified;
-        ///  `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and `LP_SECRET_SERVER_EXCHANGE_KEY` for
-        ///  `k_C`, otherwise `InvalidKey` (5).
+        ///  value gives `InvalidConfig` (2). An exported key (37 bytes) carries its purpose, whether its peer was
+        ///  verified and its role; `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and
+        ///  `LP_SECRET_SERVER_EXCHANGE_KEY` for `k_C`, otherwise `InvalidKey` (5). A pair key from another channel
+        ///  comes in through [`lp_secret_from_channel`].
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_secret_import", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lp_secret_import(byte kind, byte* secret, nuint secret_len, lp_secret** secret_out);
+
+        /// <summary>
+        ///  The pair key `k_AB` from an existing end-to-end encrypted channel: 32 random bytes that one side drew and
+        ///  sent to the other there. `drew_key` is 1 on that side, which takes the role of the initiator, and 0 on
+        ///  the receiving side; another value gives `InvalidConfig` (2). The key has the kind `LP_SECRET_KEY` and
+        ///  counts as unverified.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_secret_from_channel", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_secret_from_channel(byte* key, byte drew_key, lp_secret** secret_out);
 
         /// <summary>
         ///  Exports a secret so the application can keep it across restarts. Store the bytes like a key.
@@ -206,13 +215,16 @@ namespace LibProximity
         internal static extern int lp_pet_max_candidates(lp_pet_config* config, byte* k_out);
 
         /// <summary>
-        ///  Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
-        ///  be freed. `pair_id` has 16 bytes and comes from the key exchange. The chains are verified if the key
-        ///  exchange ran with a verified peer. A key of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an
-        ///  error, for example `InvalidConfig` (2), `k_ab` keeps the key.
+        ///  Starts the chain in which this side responds and the one in which it asks; the role comes from the key.
+        ///  Takes the pair key out of `k_ab`: the handle is used up and must still be freed. `pair_id` has 16 bytes
+        ///  and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
+        ///  `previous` is the chain in which this side responded under the pair's key before, after a new key
+        ///  exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch. A key
+        ///  of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
+        ///  `k_ab` keeps the key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_pet_config* config, ulong now_unix_s, lp_chain** dir0_out, lp_chain** dir1_out);
+        internal static extern int lp_pet_chains(lp_secret* k_ab, byte* pair_id, lp_pet_config* config, ulong now_unix_s, lp_chain* previous, lp_chain** respond_out, lp_chain** ask_out);
 
         /// <summary>
         ///  Advances the chain to a larger counter and erases the old chain keys. A step to the current counter does
@@ -272,13 +284,13 @@ namespace LibProximity
         internal static extern int lp_pet_server_store(lp_secret* b_key, byte* state, nuint state_len, byte* b_batch, nuint b_len, ulong at_unix_s, lp_buffer* state_out);
 
         /// <summary>
-        ///  Server: answers a batch from A and uses up the batch from B. `a_key` and `b_key` are the server keys of
-        ///  the two accounts, advanced to `at_unix_s`. A batch from B that arrived more than `max_age_s` seconds
-        ///  before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
+        ///  Server: answers a batch from A and uses up the batch from B. `a_key` is the server key of A's account,
+        ///  advanced to `at_unix_s`; the state holds the `r_i` of B's batch from `lp_pet_server_store`. A batch from B
+        ///  that arrived more than `max_age_s` seconds before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
         ///  still has the revision of `state` (`lp_pet_server_revision`).
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_server_eval", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_server_eval(lp_secret* a_key, lp_secret* b_key, byte* state, nuint state_len, byte* a_batch, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* batch_out, lp_buffer* state_out);
+        internal static extern int lp_pet_server_eval(lp_secret* a_key, byte* state, nuint state_len, byte* a_batch, nuint a_len, ulong at_unix_s, uint max_age_s, lp_buffer* batch_out, lp_buffer* state_out);
 
         /// <summary>
         ///  Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored one
@@ -311,11 +323,12 @@ namespace LibProximity
         internal static extern int lp_pet_registration(lp_secret* server_key, byte* initiator_id, nuint initiator_len, byte* responder_id, nuint responder_len, byte* init_msg, nuint init_len, byte* resp_msg, nuint resp_len, lp_buffer* registration_out);
 
         /// <summary>
-        ///  Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
-        ///  and responder.
+        ///  Client: the claim of a pair whose key came over an existing channel. `own_id` is this client's identity
+        ///  key, `peer_id` the other side's; the role of `k_ab`, which stays in its handle, puts them in order. If
+        ///  both sides took the same role, their claims differ and the server never binds the pair.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_claim", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern int lp_pet_claim(lp_secret* server_key, byte* initiator_id, nuint initiator_len, byte* responder_id, nuint responder_len, byte* pair_id, lp_buffer* claim_out);
+        internal static extern int lp_pet_claim(lp_secret* server_key, byte* own_id, nuint own_len, byte* peer_id, nuint peer_len, lp_secret* k_ab, byte* pair_id, lp_buffer* claim_out);
 
         /// <summary>
         ///  Server: the `pair_id` a registration names, computed from its transcript. The server looks up an earlier

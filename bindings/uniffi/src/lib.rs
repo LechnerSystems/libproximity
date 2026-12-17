@@ -346,8 +346,10 @@ pub struct Chain(Mutex<bridge::Chain>);
 
 #[derive(uniffi::Record)]
 pub struct Chains {
-    pub dir0: Arc<Chain>,
-    pub dir1: Arc<Chain>,
+    /// The chain in which this side responds.
+    pub respond: Arc<Chain>,
+    /// The chain in which this side asks.
+    pub ask: Arc<Chain>,
 }
 
 /// What a chain reports about itself. `entries` is `K + C`. `peer_verified`: the key exchange ran with a
@@ -476,6 +478,14 @@ impl Secret {
             SecretKind::ServerExchangeKey => bridge::SECRET_SERVER_EXCHANGE_KEY,
         };
         Ok(secret(bridge::Secret::import(kind, &mut bytes)?))
+    }
+
+    /// The pair key from an existing end-to-end encrypted channel: 32 bytes that one side drew and sent there.
+    /// `drew_key` is `true` on that side, which takes the role of the initiator. The caller erases its own
+    /// copy of the bytes.
+    #[uniffi::constructor]
+    pub fn from_channel(mut bytes: Vec<u8>, drew_key: bool) -> Result<Arc<Secret>> {
+        Ok(secret(bridge::Secret::from_channel(&mut bytes, drew_key)?))
     }
 
     /// The bytes of the secret, to keep it across restarts. Store them like a key.
@@ -618,21 +628,29 @@ pub fn pet_max_candidates(config: PetConfig) -> Result<u8> {
     Ok(bridge::pet_max_candidates(&config.raw())?)
 }
 
-/// Starts one chain per direction and takes the pair key out of `pair_key`, which is used up. `pair_id`
-/// has 16 bytes and comes from the key exchange. `dir0` is for runs in which the side that started the key
-/// exchange responds. On an error the pair key stays in its object.
+/// Starts the chain in which this side responds and the one in which it asks, and takes the pair key out of
+/// `pair_key`, which is used up. The role comes from the key. `pair_id` has 16 bytes and comes from the key
+/// exchange. `previous` is the old responding chain after a new key exchange of the pair: the new one keeps
+/// its sticky cell and the time of its last batch. On an error the pair key stays in its object.
 #[uniffi::export]
 pub fn pet_chains(
     pair_key: Arc<Secret>,
     pair_id: Vec<u8>,
     config: PetConfig,
     now_unix_s: u64,
+    previous: Option<Arc<Chain>>,
 ) -> Result<Chains> {
-    let (dir0, dir1) =
-        bridge::pet_chains(&mut lock(&pair_key.0), &pair_id, &config.raw(), now_unix_s)?;
+    let previous = previous.as_ref().map(|c| lock(&c.0));
+    let (respond, ask) = bridge::pet_chains(
+        &mut lock(&pair_key.0),
+        &pair_id,
+        &config.raw(),
+        now_unix_s,
+        previous.as_deref(),
+    )?;
     Ok(Chains {
-        dir0: Arc::new(Chain(Mutex::new(dir0))),
-        dir1: Arc::new(Chain(Mutex::new(dir1))),
+        respond: Arc::new(Chain(Mutex::new(respond))),
+        ask: Arc::new(Chain(Mutex::new(ask))),
     })
 }
 
@@ -729,22 +747,24 @@ pub fn pet_server_store(
     )?)
 }
 
-/// Server: answers a batch from A. `a_key` and `b_key` are the server keys of the two accounts. A batch from
-/// B that arrived more than `max_age_s` seconds before `at_unix_s` fails with `Expired`. Save the new state
+/// Server: answers a batch from A. `a_key` is the server key of A's account. A batch from B that arrived more than `max_age_s` seconds before `at_unix_s` fails with `Expired`. Save the new state
 /// before the answer goes out, and only if the stored state still has the revision of `state`
 /// (`pet_server_revision`).
 #[uniffi::export]
 pub fn pet_server_eval(
     a_key: Arc<Secret>,
-    b_key: Arc<Secret>,
     state: Vec<u8>,
     initiator_batch: Vec<u8>,
     at_unix_s: u64,
     max_age_s: u32,
 ) -> Result<ServerAnswer> {
-    let (batch, state) = both(&a_key, &b_key, |a, b| {
-        bridge::pet_server_eval(a, b, &state, &initiator_batch, at_unix_s, max_age_s)
-    })?;
+    let (batch, state) = bridge::pet_server_eval(
+        &lock(&a_key.0),
+        &state,
+        &initiator_batch,
+        at_unix_s,
+        max_age_s,
+    )?;
     Ok(ServerAnswer { batch, state })
 }
 
@@ -780,21 +800,19 @@ pub fn pet_registration(
     )?)
 }
 
-/// Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
-/// and responder.
+/// Client: the claim of a pair whose key came over an existing channel. `own_id` is this client's identity
+/// key, `peer_id` the other side's; the role of `pair_key`, which stays in its object, puts them in order.
 #[uniffi::export]
 pub fn pet_claim(
     server_key: Arc<Secret>,
-    initiator_id: Vec<u8>,
-    responder_id: Vec<u8>,
+    own_id: Vec<u8>,
+    peer_id: Vec<u8>,
+    pair_key: Arc<Secret>,
     pair_id: Vec<u8>,
 ) -> Result<Vec<u8>> {
-    Ok(bridge::pet_claim(
-        &lock(&server_key.0),
-        &initiator_id,
-        &responder_id,
-        &pair_id,
-    )?)
+    Ok(both(&server_key, &pair_key, |k, p| {
+        bridge::pet_claim(k, &own_id, &peer_id, p, &pair_id)
+    })?)
 }
 
 /// Server: the `pair_id` under which to store a registration and look up an earlier one.
@@ -892,20 +910,20 @@ mod tests {
         assert_eq!(grid_snap(48.2082, 16.3738, 10_000).unwrap(), "33UXP04");
     }
 
-    /// The same secret as both server keys must not lock its mutex twice.
+    /// The same secret as server key and pair key must not lock its mutex twice.
     #[test]
     fn one_secret_for_both_keys_does_not_block() {
         let key = |byte| {
             let k_c = Secret::from_bytes(
                 SecretKind::ServerExchangeKey,
-                [vec![2, 0x19, 2, 0], vec![byte; 32]].concat(),
+                [vec![3, 0x19, 2, 0, 1], vec![byte; 32]].concat(),
             )
             .unwrap();
             pet_server_key_new(k_c, 19_675).unwrap()
         };
         let (a, b) = (key(1), key(2));
         for (x, y) in [(&a, &a), (&a, &b), (&b, &a)] {
-            assert!(pet_server_eval(x.clone(), y.clone(), vec![], vec![1], 0, 600).is_err());
+            assert!(pet_claim(x.clone(), vec![1], vec![1], y.clone(), vec![0; 16]).is_err());
         }
     }
 }

@@ -110,26 +110,14 @@ fn copy(chain: &ChainKey) -> Result<ChainKey, Error> {
 }
 
 impl Client {
-    /// Takes the two chains of [`super::chains`] and the device's server key.
-    ///
-    /// `started_exchange` is `true` on the device that sent the `InitMsg` of the pair's key exchange: it
-    /// responds in direction `0x00` and asks in `0x01`; the other device the other way round. The slots are
-    /// `min_interval_s` of the chains long.
+    /// Takes the two chains of [`super::chains`], in the order it returns them, and the device's server key.
+    /// The slots are `min_interval_s` of the chains long.
     ///
     /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, or if
     /// `min_interval_s` is so short that a chain's lifetime holds more slots than one step of a chain may skip
     /// (below 3 s).
-    pub fn new(
-        chains: (ChainKey, ChainKey),
-        started_exchange: bool,
-        key: ServerKey,
-    ) -> Result<Client, Error> {
-        let (respond, ask) = if started_exchange {
-            chains
-        } else {
-            (chains.1, chains.0)
-        };
-        Client::checked(respond, ask, key)
+    pub fn new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error> {
+        Client::checked(chains.0, chains.1, key)
     }
 
     fn checked(respond: ChainKey, ask: ChainKey, key: ServerKey) -> Result<Client, Error> {
@@ -158,6 +146,12 @@ impl Client {
     /// The slot length in seconds.
     fn schedule(&self) -> u64 {
         u64::from(self.respond.min_interval_s)
+    }
+
+    /// The chain in which this device responds. After a new key exchange of the pair, pass it to
+    /// [`super::chains`] as `previous`, so the new chains keep the sticky cell and the time of the last batch.
+    pub fn responding_chain(&self) -> &ChainKey {
+        &self.respond
     }
 
     /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
@@ -270,7 +264,7 @@ mod tests {
         radius_m: 1000,
         margin_m: 500,
         slot_s: SCHEDULE,
-        canaries: 2,
+        canaries: 4,
         not_after_unix_s: AT + 86_400,
         min_interval_s: SCHEDULE,
         allow_unverified: true,
@@ -287,7 +281,7 @@ mod tests {
     /// The server key a device and the server share.
     fn server_key(seed: u8) -> ServerKey {
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([seed; 32]), Purpose::Server, false),
+            PairKey::from_exchange(Zeroizing::new([seed; 32]), Purpose::Server, false, true),
             DAY,
         )
         .unwrap()
@@ -295,10 +289,19 @@ mod tests {
 
     /// The two devices of a pair: `x` started the exchange, `y` responded.
     fn pair() -> (Client, Client) {
-        let chains = || chains(PairKey::from_channel([0x11; 32]), PAIR, &CONFIG, AT).unwrap();
+        let chains = |drew| {
+            chains(
+                PairKey::from_channel([0x11; 32], drew),
+                PAIR,
+                &CONFIG,
+                AT,
+                None,
+            )
+            .unwrap()
+        };
         (
-            Client::new(chains(), true, server_key(0x44)).unwrap(),
-            Client::new(chains(), false, server_key(0x22)).unwrap(),
+            Client::new(chains(true), server_key(0x44)).unwrap(),
+            Client::new(chains(false), server_key(0x22)).unwrap(),
         )
     }
 
@@ -335,15 +338,8 @@ mod tests {
         fn answer(&mut self, from: usize, out: &Outgoing, at: u64) -> Option<ServerBatch> {
             let a = &out.initiator;
             let d = usize::from(a.direction());
-            let (answer, state) = server_eval(
-                &self.keys[from],
-                &self.keys[1 - from],
-                &self.states[d],
-                a,
-                at,
-                2 * SCHEDULE,
-            )
-            .ok()?;
+            let (answer, state) =
+                server_eval(&self.keys[from], &self.states[d], a, at, 2 * SCHEDULE).ok()?;
             self.states[d] = state;
             Some(answer)
         }
@@ -390,9 +386,9 @@ mod tests {
         for (shapes, _) in &runs[1..] {
             assert_eq!(shapes, &runs[0].0);
         }
-        // Types and sizes for n = K + C = 6: B 80 + 5n, A 64 + 5n.
-        assert_eq!((runs[0].0[0].0, runs[0].0[0].1), (0x12, 110));
-        assert_eq!((runs[0].0[1].0, runs[0].0[1].1), (0x13, 94));
+        // Types and sizes for n = K + C = 8: B 80 + 5n, A 64 + 5n.
+        assert_eq!((runs[0].0[0].0, runs[0].0[0].1), (0x12, 120));
+        assert_eq!((runs[0].0[1].0, runs[0].0[1].1), (0x13, 104));
         // The first slot has no run of the peer to ask about, every later one gives an answer.
         assert_eq!(runs[0].1, [true, true, true]);
         for (_, results) in &runs[1..] {
@@ -413,10 +409,11 @@ mod tests {
                     .saturating_add_signed(shift * s as i64),
                 ..CONFIG
             };
-            let start =
-                |c: &PetConfig| chains(PairKey::from_channel([0x11; 32]), PAIR, c, AT).unwrap();
-            let mut x = Client::new(start(&CONFIG), true, server_key(0x44)).unwrap();
-            let mut y = Client::new(start(&other), false, server_key(0x22)).unwrap();
+            let start = |c: &PetConfig, drew| {
+                chains(PairKey::from_channel([0x11; 32], drew), PAIR, c, AT, None).unwrap()
+            };
+            let mut x = Client::new(start(&CONFIG, true), server_key(0x44)).unwrap();
+            let mut y = Client::new(start(&other, false), server_key(0x22)).unwrap();
             let mut server = Server::new();
             let mut seen = Vec::new();
             for i in 0..3 {
@@ -430,7 +427,6 @@ mod tests {
                 // y asks in direction 0, about x's batches.
                 let asked = server_eval(
                     &server.keys[1],
-                    &server.keys[0],
                     &server.states[0],
                     &from_y.initiator,
                     now + 1,
@@ -591,7 +587,14 @@ mod tests {
         other[1] = 0x10;
         assert_eq!(Client::from_bytes(&other).unwrap_err(), Error::Malformed);
         let start = |config: &PetConfig| {
-            chains(PairKey::from_channel([0x11; 32]), PAIR, config, AT).unwrap()
+            chains(
+                PairKey::from_channel([0x11; 32], true),
+                PAIR,
+                config,
+                AT,
+                None,
+            )
+            .unwrap()
         };
         // Slots so short that a chain's lifetime holds more of them than one step may skip.
         let short = PetConfig {
@@ -600,7 +603,7 @@ mod tests {
             ..CONFIG
         };
         assert_eq!(
-            Client::new(start(&short), true, server_key(1)).unwrap_err(),
+            Client::new(start(&short), server_key(1)).unwrap_err(),
             Error::InvalidConfig
         );
         // Chains of different schedules.
@@ -610,7 +613,7 @@ mod tests {
         };
         let (respond, ask) = (start(&CONFIG).0, start(&slower).1);
         assert_eq!(
-            Client::new((respond, ask), true, server_key(1)).unwrap_err(),
+            Client::new((respond, ask), server_key(1)).unwrap_err(),
             Error::InvalidConfig
         );
     }

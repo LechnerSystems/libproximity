@@ -288,6 +288,27 @@ public sealed unsafe class Secret : IDisposable
         return new Secret(secret);
     }
 
+    /// <summary>The pair key from an existing end-to-end encrypted channel: 32 bytes that one side drew and sent
+    /// there. <paramref name="drewKey"/> is true on that side, which takes the role of the initiator. Overwrites
+    /// <paramref name="bytes"/> with zeros.</summary>
+    public static Secret FromChannel(Span<byte> bytes, bool drewKey)
+    {
+        lp_secret* secret;
+        try
+        {
+            Native.RequireLength(bytes, 32);
+            fixed (byte* pointer = bytes)
+            {
+                Native.Check(NativeMethods.lp_secret_from_channel(pointer, (byte)(drewKey ? 1 : 0), &secret));
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+        return new Secret(secret);
+    }
+
     /// <summary>The bytes of the secret, to keep it across restarts. Store them like a key.</summary>
     public byte[] Export()
     {
@@ -584,22 +605,31 @@ public static unsafe class Pet
         return k;
     }
 
-    /// <summary>Starts one chain per direction and takes the pair key out of <paramref name="pairKey"/>, which is
-    /// used up. <paramref name="pairId"/> has 16 bytes and comes from the key exchange. The chain of direction 0 is
-    /// for runs in which the side that started the key exchange responds. On an error the pair key stays in its
-    /// object.</summary>
-    public static (Chain Direction0, Chain Direction1) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS)
+    /// <summary>Starts the chain in which this side responds and the one in which it asks, and takes the pair key
+    /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key. <paramref name="pairId"/> has
+    /// 16 bytes and comes from the key exchange. <paramref name="previous"/> is the old responding chain after a new
+    /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch. On an error the
+    /// pair key stays in its object.</summary>
+    public static (Chain Respond, Chain Ask) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS, Chain? previous = null)
     {
         ArgumentNullException.ThrowIfNull(pairKey);
         Native.RequireLength(pairId, 16);
         var raw = config.Raw();
-        lp_chain* direction0, direction1;
+        lp_chain* respond, ask;
         using var key = pairKey.Lease();
         fixed (byte* pair = pairId)
         {
-            Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, &direction0, &direction1));
+            if (previous is null)
+            {
+                Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, null, &respond, &ask));
+            }
+            else
+            {
+                using var old = previous.Lease();
+                Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, (lp_chain*)old.Pointer, &respond, &ask));
+            }
         }
-        return (new Chain(direction0), new Chain(direction1));
+        return (new Chain(respond), new Chain(ask));
     }
 
     /// <summary>Server: keeps a batch from B and returns the new state. <paramref name="bKey"/> is the server key of
@@ -618,25 +648,18 @@ public static unsafe class Pet
     }
 
     /// <summary>
-    /// Server: answers a batch from A. <paramref name="aKey"/> and <paramref name="bKey"/> are the server keys of the
-    /// two accounts. A batch from B that arrived more than <paramref name="maxAgeS"/> seconds before
+    /// Server: answers a batch from A. <paramref name="aKey"/> is the server key of A's account. A batch from B that arrived more than <paramref name="maxAgeS"/> seconds before
     /// <paramref name="atUnixS"/> throws <see cref="ErrorCode.Expired"/>. Save the new state before the answer goes out,
     /// and only if the stored state still has the revision of <paramref name="state"/> (<see cref="ServerRevision"/>).
     /// </summary>
-    public static ServerAnswer ServerEval(Secret aKey, Secret bKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorBatch, ulong atUnixS, uint maxAgeS)
+    public static ServerAnswer ServerEval(Secret aKey, ReadOnlySpan<byte> state, ReadOnlySpan<byte> initiatorBatch, ulong atUnixS, uint maxAgeS)
     {
         ArgumentNullException.ThrowIfNull(aKey);
-        ArgumentNullException.ThrowIfNull(bKey);
         lp_buffer answer, next;
-        // Locks in address order, so two calls with the keys in opposite order cannot block each other. The lock is
-        // reentrant, so one object as both keys works too.
-        var (first, second) = aKey.Address <= bKey.Address ? (aKey, bKey) : (bKey, aKey);
-        using var firstLease = first.Lease();
-        using var secondLease = second.Lease();
-        var (a, b) = ReferenceEquals(first, aKey) ? (firstLease.Pointer, secondLease.Pointer) : (secondLease.Pointer, firstLease.Pointer);
+        using var key = aKey.Lease();
         fixed (byte* statePointer = state, batch = initiatorBatch)
         {
-            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)a, (lp_secret*)b, statePointer, (nuint)state.Length, batch, (nuint)initiatorBatch.Length, atUnixS, maxAgeS, &answer, &next));
+            Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, batch, (nuint)initiatorBatch.Length, atUnixS, maxAgeS, &answer, &next));
         }
         return new ServerAnswer(Native.Take(answer), Native.Take(next));
     }
@@ -685,17 +708,24 @@ public static unsafe class Pet
         return Native.Take(registration);
     }
 
-    /// <summary>Client: the claim of a pair whose key came over an existing channel. Both clients name the same
-    /// initiator and responder.</summary>
-    public static byte[] Claim(Secret serverKey, ReadOnlySpan<byte> initiatorId, ReadOnlySpan<byte> responderId, ReadOnlySpan<byte> pairId)
+    /// <summary>Client: the claim of a pair whose key came over an existing channel. <paramref name="ownId"/> is this
+    /// client's identity key, <paramref name="peerId"/> the other side's; the role of <paramref name="pairKey"/>,
+    /// which stays in its object, puts them in order.</summary>
+    public static byte[] Claim(Secret serverKey, ReadOnlySpan<byte> ownId, ReadOnlySpan<byte> peerId, Secret pairKey, ReadOnlySpan<byte> pairId)
     {
         ArgumentNullException.ThrowIfNull(serverKey);
+        ArgumentNullException.ThrowIfNull(pairKey);
         Native.RequireLength(pairId, 16);
         lp_buffer claim;
-        using var key = serverKey.Lease();
-        fixed (byte* initiator = initiatorId, responder = responderId, pair = pairId)
+        // Locks in address order, so two calls with the keys in opposite order cannot block each other. The lock is
+        // reentrant, so one object as both keys works too.
+        var (first, second) = serverKey.Address <= pairKey.Address ? (serverKey, pairKey) : (pairKey, serverKey);
+        using var firstLease = first.Lease();
+        using var secondLease = second.Lease();
+        var (server, pairPointer) = ReferenceEquals(first, serverKey) ? (firstLease.Pointer, secondLease.Pointer) : (secondLease.Pointer, firstLease.Pointer);
+        fixed (byte* own = ownId, peer = peerId, pair = pairId)
         {
-            Native.Check(NativeMethods.lp_pet_claim((lp_secret*)key.Pointer, initiator, (nuint)initiatorId.Length, responder, (nuint)responderId.Length, pair, &claim));
+            Native.Check(NativeMethods.lp_pet_claim((lp_secret*)server, own, (nuint)ownId.Length, peer, (nuint)peerId.Length, (lp_secret*)pairPointer, pair, &claim));
         }
         return Native.Take(claim);
     }
@@ -764,6 +794,8 @@ public sealed unsafe class Chain : IDisposable
 
     internal Chain(lp_chain* chain) =>
         _handle = new NativeHandle((nint)chain, static pointer => NativeMethods.lp_pet_chain_free((lp_chain*)pointer));
+
+    internal HandleLease Lease() => _handle.Lease();
 
     /// <summary>Reads an exported chain.</summary>
     public static Chain FromBytes(ReadOnlySpan<byte> bytes)

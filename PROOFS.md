@@ -93,8 +93,9 @@ there. Adding `δ ≠ 0` to A's or B's value of entry `i` gives `z_i = r_i · δ
 uniform and non-zero; swapping or replaying entries does the same, because each entry has masks of its own.
 The canary positions come from `c_n`, which the server does not know, so the changed entries are a set that
 is independent of the canary set. A misses the change only if no changed entry is a canary, which has the
-probability above. Changing every entry is always detected, because the library requires `C ≥ 1`; it
-recommends `C = K`. A malicious B can break the canaries itself, so a failure
+probability above. Changing every entry is always detected, because the library requires `C ≥ 1`.
+Changing every entry that is not a canary goes unnoticed with probability `1 / binom(K + C, K)`, so the
+library requires `C ≥ K`. A malicious B can break the canaries itself, so a failure
 does not tell A who changed the run.
 
 **Not covered.** The server and one party together learn the other party's cell. A run that the server

@@ -45,9 +45,9 @@ const KIND_CLAIM: i64 = 1;
 /// Settings of the server. There are no default values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Time after midnight UTC for which the key of the previous day stays valid, at most [`MAX_GRACE_S`] and
-    /// at least `max_age_s`: the server computes the answer to a batch of B with the key of the day B made it,
-    /// so a batch from just before midnight needs that key for as long as it can be answered.
+    /// Time after midnight UTC for which the key of the previous day stays valid, at most [`MAX_GRACE_S`]. It
+    /// covers batches that were made just before midnight and arrive after it. The answer to a batch of B
+    /// needs no day key, because the server computes its `r_i` when the batch arrives.
     pub grace_s: u32,
     /// Longest time a batch of B waits for its answer, not 0. At least twice the slot length of the clients
     /// (see [`pet::client`]).
@@ -177,14 +177,10 @@ pub struct Server {
 
 impl Server {
     /// Opens or creates the database at `path` and creates the tables of `sql/sqlite.sql` if they are
-    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or is less than `max_age_s`,
-    /// or if `max_age_s` or `pending_ttl_s` is 0.
+    /// missing. Fails with `InvalidConfig` if `grace_s` exceeds [`MAX_GRACE_S`] or if `max_age_s` or
+    /// `pending_ttl_s` is 0.
     pub fn open(path: impl AsRef<Path>, config: Config) -> Result<Server, ServerError> {
-        if config.grace_s > MAX_GRACE_S
-            || config.grace_s < config.max_age_s
-            || config.max_age_s == 0
-            || config.pending_ttl_s == 0
-        {
+        if config.grace_s > MAX_GRACE_S || config.max_age_s == 0 || config.pending_ttl_s == 0 {
             return Err(ServerError::InvalidConfig);
         }
         let mut conn = Connection::open(path)?;
@@ -329,25 +325,15 @@ impl Server {
         if binding.initiator_of(direction) != Some(a.fingerprint) {
             return Err(ServerError::Forbidden);
         }
-        let b_fingerprint = binding
-            .responder_of(direction)
-            .ok_or(ServerError::Forbidden)?;
-        let b = self.account("fingerprint", &&b_fingerprint[..], now_unix_s)?;
         let (revision, state) = self.state(&pair_id, direction)?;
-        let (answer, state) = pet::server_eval(
-            &a.key,
-            &b.key,
-            &state,
-            &batch,
-            now_unix_s,
-            self.config.max_age_s,
-        )?;
+        let (answer, state) =
+            pet::server_eval(&a.key, &state, &batch, now_unix_s, self.config.max_age_s)?;
         let write = Write {
             pair_id,
             direction,
             revision,
             state,
-            accounts: vec![a, b],
+            accounts: vec![a],
         };
         Ok((answer.as_bytes().to_vec(), write))
     }
@@ -368,7 +354,7 @@ impl Server {
              WHERE pair_id = ?3 AND direction = ?4 AND revision = ?5",
             params![
                 revision,
-                w.state.to_bytes(),
+                &w.state.to_bytes()[..],
                 &w.pair_id[..],
                 w.direction,
                 w.revision
@@ -411,43 +397,60 @@ impl Server {
         )?;
         // A retired pair keeps its row, so its pair_id is never bound again.
         let already_bound = optional(binding(&tx, &pair_id))?.is_some();
-        let earlier = optional(tx.query_row_and_then(
-            "SELECT p.message, a.identity_key FROM pending_bindings p \
-             JOIN accounts a ON a.account_id = p.sender WHERE p.pair_id = ?1 AND p.kind = ?2",
-            params![&pair_id[..], kind],
-            |row| {
-                Ok::<_, ServerError>((
-                    parse(row.get_ref(0)?.as_blob()?)?,
-                    IdentityKey::from_bytes(row.get_ref(1)?.as_blob()?)?,
-                ))
-            },
-        ))?;
-        let bound = check(
+        // The request on its own first: a message the library refuses is never stored.
+        check(
             &sender.key,
             &sender.identity,
             &request,
             now_unix_s,
-            earlier.as_ref().map(|(m, id)| (m, id)),
+            None,
             already_bound,
         )?;
-        match (&bound, earlier.is_some()) {
-            (None, false) => {
-                let added = tx.execute(
+        // One waiting message per pair, kind and sender. A message from someone outside the pair waits in a row
+        // of its own, so it cannot block the honest partner until pending_ttl_s ends.
+        let earlier: Vec<(M, IdentityKey)> = {
+            let mut query = tx.prepare(
+                "SELECT p.message, a.identity_key FROM pending_bindings p \
+                 JOIN accounts a ON a.account_id = p.sender \
+                 WHERE p.pair_id = ?1 AND p.kind = ?2 AND p.sender <> ?3",
+            )?;
+            query
+                .query_and_then(params![&pair_id[..], kind, sender.id], |row| {
+                    Ok::<_, ServerError>((
+                        parse(row.get_ref(0)?.as_blob()?)?,
+                        IdentityKey::from_bytes(row.get_ref(1)?.as_blob()?)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        // The first waiting message from the other named identity with the same content binds the pair. The
+        // others do not match this request and keep waiting.
+        let bound = earlier.iter().find_map(|(m, id)| {
+            check(
+                &sender.key,
+                &sender.identity,
+                &request,
+                now_unix_s,
+                Some((m, id)),
+                already_bound,
+            )
+            .ok()
+            .flatten()
+        });
+        match &bound {
+            None => {
+                // The same sender again: its first message stays.
+                tx.execute(
                     "INSERT INTO pending_bindings (pair_id, kind, message, sender, received_unix_s) \
-                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (pair_id, kind) DO NOTHING",
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (pair_id, kind, sender) DO NOTHING",
                     params![&pair_id[..], kind, message, sender.id, now],
                 )?;
-                if added != 1 {
-                    return Err(ServerError::Retry);
-                }
             }
-            // The same identity sent again: the first message stays.
-            (None, true) => {}
-            (Some(b), true) => {
+            Some(b) => {
                 let added = tx.execute(
                     "INSERT INTO bindings (pair_id, initiator, responder, epoch) \
-                     SELECT ?1, ?2, ?3, epoch FROM server_epoch WHERE id = 1 \
-                     ON CONFLICT (pair_id) DO NOTHING",
+             SELECT ?1, ?2, ?3, epoch FROM server_epoch WHERE id = 1 \
+             ON CONFLICT (pair_id) DO NOTHING",
                     params![&b.pair_id[..], &b.initiator[..], &b.responder[..]],
                 )?;
                 if added != 1 {
@@ -457,8 +460,8 @@ impl Server {
                 for direction in [0u8, 1] {
                     tx.execute(
                         "INSERT INTO pet_states (pair_id, direction, revision, state) \
-                         VALUES (?1, ?2, 0, ?3)",
-                        params![&b.pair_id[..], direction, empty],
+                 VALUES (?1, ?2, 0, ?3)",
+                        params![&b.pair_id[..], direction, &empty[..]],
                     )?;
                 }
                 tx.execute(
@@ -466,8 +469,6 @@ impl Server {
                     params![&b.pair_id[..]],
                 )?;
             }
-            // libproximity binds only against an earlier message.
-            (Some(_), false) => return Err(Error::Internal.into()),
         }
         save_key(&tx, &sender)?;
         tx.commit()?;

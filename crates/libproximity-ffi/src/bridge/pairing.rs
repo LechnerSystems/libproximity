@@ -43,6 +43,17 @@ impl Secret {
         Ok(Secret(secret))
     }
 
+    /// The pair key from another channel: 32 bytes that one side drew and sent. `drew_key` is `true` on that
+    /// side, which takes the role of the initiator. Overwrites `bytes` with zeros.
+    pub fn from_channel(bytes: &mut [u8], drew_key: bool) -> Result<Secret> {
+        let mut secret = null_mut();
+        let code = fixed::<32>(bytes)
+            .map(|key| unsafe { lp_secret_from_channel(key, u8::from(drew_key), &mut secret) });
+        bytes.zeroize();
+        check(code?)?;
+        Ok(Secret(secret))
+    }
+
     /// The bytes of the secret, to keep it across restarts. Store them like a key.
     pub fn export(&self) -> Result<Vec<u8>> {
         let mut out = empty();
@@ -289,26 +300,29 @@ pub fn pet_max_candidates(config: &PetConfig) -> Result<u8> {
     Ok(k)
 }
 
-/// Starts one chain per direction and takes the pair key out of `k_ab`, which is used up. `pair_id` has
-/// 16 bytes and comes from the key exchange. On an error `k_ab` keeps the key.
+/// Starts the chain in which this side responds and the one in which it asks, and takes the pair key out of
+/// `k_ab`, which is used up. `pair_id` has 16 bytes and comes from the key exchange. `previous` is the old
+/// responding chain after a new key exchange of the pair. On an error `k_ab` keeps the key.
 pub fn pet_chains(
     k_ab: &mut Secret,
     pair_id: &[u8],
     config: &PetConfig,
     now_unix_s: u64,
+    previous: Option<&Chain>,
 ) -> Result<(Chain, Chain)> {
-    let (mut dir0, mut dir1) = (null_mut(), null_mut());
+    let (mut respond, mut ask) = (null_mut(), null_mut());
     check(unsafe {
         lp_pet_chains(
             k_ab.0,
             fixed::<16>(pair_id)?,
             config,
             now_unix_s,
-            &mut dir0,
-            &mut dir1,
+            previous.map_or(core::ptr::null(), |c| c.0.cast_const()),
+            &mut respond,
+            &mut ask,
         )
     })?;
-    Ok((Chain(dir0), Chain(dir1)))
+    Ok((Chain(respond), Chain(ask)))
 }
 
 /// Chain key of one direction.
@@ -462,11 +476,10 @@ pub fn pet_server_store(
     Ok(take(out))
 }
 
-/// Server: returns the answer for A and the new state. `a_key` and `b_key` are the server keys of the two
-/// accounts. A batch from B that arrived more than `max_age_s` seconds before `at_unix_s` gives `Expired`.
+/// Server: returns the answer for A and the new state. `a_key` is the server key of A's account. A batch
+/// from B that arrived more than `max_age_s` seconds before `at_unix_s` gives `Expired`.
 pub fn pet_server_eval(
     a_key: &Secret,
-    b_key: &Secret,
     state: &[u8],
     a_batch: &[u8],
     at_unix_s: u64,
@@ -476,7 +489,6 @@ pub fn pet_server_eval(
     check(unsafe {
         lp_pet_server_eval(
             a_key.0,
-            b_key.0,
             state.as_ptr(),
             state.len(),
             a_batch.as_ptr(),
@@ -535,21 +547,24 @@ pub fn pet_registration(
     Ok(take(out))
 }
 
-/// Client: the claim of a pair whose key came over an existing channel.
+/// Client: the claim of a pair whose key came over an existing channel. The role of `k_ab` puts `own_id` and
+/// `peer_id` in order; the key stays in its handle.
 pub fn pet_claim(
     server_key: &Secret,
-    initiator_id: &[u8],
-    responder_id: &[u8],
+    own_id: &[u8],
+    peer_id: &[u8],
+    k_ab: &Secret,
     pair_id: &[u8],
 ) -> Result<Vec<u8>> {
     let mut out = empty();
     check(unsafe {
         lp_pet_claim(
             server_key.0,
-            initiator_id.as_ptr(),
-            initiator_id.len(),
-            responder_id.as_ptr(),
-            responder_id.len(),
+            own_id.as_ptr(),
+            own_id.len(),
+            peer_id.as_ptr(),
+            peer_id.len(),
+            k_ab.0,
             fixed::<16>(pair_id)?,
             &mut out,
         )
@@ -722,10 +737,11 @@ mod tests {
         c
     }
 
-    /// The export of a key: version 2, type 0x19, purpose, unverified, the key filled with `byte`.
-    fn key_export(purpose: u8, byte: u8) -> [u8; 36] {
-        let mut out = [byte; 36];
-        out[..4].copy_from_slice(&[2, 0x19, purpose, 0]);
+    /// The export of a key: version 3, type 0x19, purpose, unverified, the initiator's role, the key filled
+    /// with `byte`.
+    fn key_export(purpose: u8, byte: u8) -> [u8; 37] {
+        let mut out = [byte; 37];
+        out[..5].copy_from_slice(&[3, 0x19, purpose, 0, 1]);
         out
     }
 
@@ -739,10 +755,12 @@ mod tests {
     /// load the same pair key, which a real pair gets from the key exchange.
     #[test]
     fn layer_3_handles_and_errors_through_the_c_abi() {
-        // A secret is copied in, the caller's bytes are wiped, and the export gives the same bytes back.
+        // A key from another channel is copied in, the caller's bytes are wiped, and the export gives the
+        // key with its role back.
         let mut bytes = [5u8; 32];
-        let mut k_ab = Secret::import(SECRET_KEY, &mut bytes).unwrap();
+        let mut k_ab = Secret::from_channel(&mut bytes, true).unwrap();
         assert_eq!(bytes, [0; 32]);
+        assert_eq!(Secret::from_channel(&mut [5; 31], true).err(), Some(3));
         assert_eq!(k_ab.export().unwrap(), key_export(1, 5));
         let mut again = k_ab.export().unwrap();
         assert_eq!(
@@ -762,9 +780,17 @@ mod tests {
             Some(5)
         );
         assert!(Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut [5; 32]).is_err());
+        // Raw bytes are no export, and an export without the role (version 2) is no longer read.
+        assert_eq!(Secret::import(SECRET_KEY, &mut [5; 32]).err(), Some(4));
+        let mut old = key_export(1, 5);
+        old[0] = 2;
+        assert_eq!(Secret::import(SECRET_KEY, &mut old).err(), Some(4));
+        let mut role = key_export(1, 5);
+        role[4] = 2;
+        assert_eq!(Secret::import(SECRET_KEY, &mut role).err(), Some(3));
         assert_eq!(Secret::import(6, &mut [0; 32]).err(), Some(2));
         assert_eq!(Secret::import(SECRET_KEY, &mut [0; 31]).err(), Some(4));
-        assert_eq!(Secret::import(SECRET_KEY, &mut [2; 31]).err(), Some(3));
+        assert_eq!(Secret::import(SECRET_KEY, &mut [3; 36]).err(), Some(3));
         assert_eq!(Secret::import(SECRET_IDENTITY, &mut []).err(), Some(3));
         assert_eq!(
             Secret::import(SECRET_SERVER_KEY, &mut [0; 39]).err(),
@@ -773,12 +799,12 @@ mod tests {
 
         // A key keeps its purpose: the server key refuses a pair key and the chains refuse k_C, and both
         // leave the key in its handle.
-        let mut wrong = Secret::import(SECRET_KEY, &mut [7; 32]).unwrap();
+        let mut wrong = Secret::from_channel(&mut [7; 32], true).unwrap();
         assert_eq!(pet_server_key(&mut wrong, DAY).err(), Some(2));
         assert_eq!(wrong.export().unwrap(), key_export(1, 7));
         let mut wrong = Secret::import(SECRET_SERVER_EXCHANGE_KEY, &mut key_export(2, 5)).unwrap();
         assert_eq!(
-            pet_chains(&mut wrong, &[0; 16], &config(), NOW).err(),
+            pet_chains(&mut wrong, &[0; 16], &config(), NOW, None).err(),
             Some(2)
         );
         assert_eq!(wrong.export().unwrap(), key_export(2, 5));
@@ -800,7 +826,10 @@ mod tests {
         let config = config();
         let k = config.canaries;
         assert!(k > 0);
-        assert_eq!(pet_chains(&mut k_ab, &[0; 15], &config, NOW).err(), Some(3));
+        assert_eq!(
+            pet_chains(&mut k_ab, &[0; 15], &config, NOW, None).err(),
+            Some(3)
+        );
         for bad in [
             PetConfig {
                 side_m: 999,
@@ -836,16 +865,21 @@ mod tests {
                 ..config
             },
         ] {
-            assert_eq!(pet_chains(&mut k_ab, &[9; 16], &bad, NOW).err(), Some(2));
+            assert_eq!(
+                pet_chains(&mut k_ab, &[9; 16], &bad, NOW, None).err(),
+                Some(2)
+            );
         }
         assert_eq!(k_ab.export().unwrap(), key_export(1, 5));
-        let (mut b_chain, _) = pet_chains(&mut k_ab, &[9; 16], &config, NOW).unwrap();
+        let (mut b_chain, _) = pet_chains(&mut k_ab, &[9; 16], &config, NOW, None).unwrap();
         assert_eq!(k_ab.export().err(), Some(3));
-        let (mut a_chain, _) = pet_chains(
-            &mut Secret::import(SECRET_KEY, &mut [5; 32]).unwrap(),
+        // The side that received the key asks in direction 0, in which the other side responds.
+        let (_, mut a_chain) = pet_chains(
+            &mut Secret::from_channel(&mut [5; 32], false).unwrap(),
             &[9; 16],
             &config,
             NOW,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -908,10 +942,25 @@ mod tests {
             a_chain.initiator_batch(&a_srv, Some(HERE), t).err(),
             Some(8)
         );
-        let (answer, state) = pet_server_eval(&a_srv, &b_srv, &state, &from_a, t + 1, 600).unwrap();
+        let (answer, state) = pet_server_eval(&a_srv, &state, &from_a, t + 1, 600).unwrap();
         assert_eq!(pet_server_pending(&state), Ok(vec![]));
         assert_eq!(pet_server_revision(&state), Ok(2));
         assert_eq!(a_chain.finish(&answer), Ok(true));
+
+        // New chains after a new key exchange take over the time of B's last batch from the old one.
+        let (mut renewed, _) = pet_chains(
+            &mut Secret::from_channel(&mut [6; 32], true).unwrap(),
+            &[9; 16],
+            &config,
+            NOW,
+            Some(&b_chain),
+        )
+        .unwrap();
+        renewed.advance(1).unwrap();
+        assert_eq!(
+            renewed.responder_batch(&b_srv, Some(HERE), t + 1).err(),
+            Some(13)
+        );
 
         // A second run without a position for A. The server changes every entry of its answer, so the
         // canaries fail: the chain refuses every later call.
@@ -919,8 +968,7 @@ mod tests {
         let state = pet_server_store(&b_srv, &state, &from_b, t + 60).unwrap();
         a_chain.advance(2).unwrap();
         let from_a = a_chain.initiator_batch(&a_srv, None, t + 60).unwrap();
-        let (mut answer, _) =
-            pet_server_eval(&a_srv, &b_srv, &state, &from_a, t + 60, 600).unwrap();
+        let (mut answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 60, 600).unwrap();
         // The values start after version, type, pair, direction, counter and n: 28 bytes, 5 bytes each.
         for value in answer[28..].as_chunks_mut::<5>().0 {
             value[4] ^= 1;
@@ -933,7 +981,7 @@ mod tests {
         let mut tampered = Chain::import(&a_chain.export().unwrap()).unwrap();
         assert_eq!(tampered.advance(3), Err(16));
         // The chain before the answer still reads the true answer: no match without a position.
-        let (answer, _) = pet_server_eval(&a_srv, &b_srv, &state, &from_a, t + 60, 600).unwrap();
+        let (answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 60, 600).unwrap();
         assert_eq!(Chain::import(&saved).unwrap().finish(&answer), Ok(false));
         assert_eq!(Chain::import(&saved[..saved.len() - 1]).err(), Some(3));
         assert_eq!(Chain::import(&[]).err(), Some(3));
@@ -949,12 +997,12 @@ mod tests {
             assert!(identity_verify_bundle(garbage, garbage, 0).is_err());
             assert!(pet_server_revision(garbage).is_err() || garbage.is_empty());
             assert!(pet_server_store(&b_srv, &[], garbage, t).is_err());
-            assert!(pet_server_eval(&a_srv, &b_srv, &[], garbage, t, 600).is_err());
+            assert!(pet_server_eval(&a_srv, &[], garbage, t, 600).is_err());
             assert!(tampered.finish(garbage).is_err());
             assert!(pet_registration_pair_id(garbage).is_err());
             assert!(pet_claim_pair_id(garbage).is_err());
             assert!(pet_registration(&a_srv, garbage, garbage, garbage, garbage).is_err());
-            assert!(pet_claim(&a_srv, garbage, garbage, &[1; 16]).is_err());
+            assert!(pet_claim(&a_srv, garbage, garbage, &a_chain_key(), &[1; 16]).is_err());
             assert!(pet_server_register(&a_srv, garbage, garbage, t, None, false).is_err());
             assert!(
                 pet_server_claim(&a_srv, garbage, garbage, t, Some((garbage, garbage)), false)
@@ -967,7 +1015,7 @@ mod tests {
 
     /// A key that is not a server key.
     fn a_chain_key() -> Secret {
-        Secret::import(SECRET_KEY, &mut [1; 32]).unwrap()
+        Secret::from_channel(&mut [1; 32], true).unwrap()
     }
 
     // Key generation, signatures and the key exchange take hours under Miri. The test above covers the
@@ -1134,9 +1182,11 @@ mod tests {
             pet_server_register(&b_srv, &b.id, &from_b, NOW, Some((&from_a, &a.id)), true),
             Err(15)
         );
-        // A pair key from an existing channel is claimed instead.
-        let claim_a = pet_claim(&a_srv, &a.id, &b.id, &[3; 16]).unwrap();
-        let claim_b = pet_claim(&b_srv, &a.id, &b.id, &[3; 16]).unwrap();
+        // A pair key from an existing channel is claimed instead. A drew it, so A is the initiator.
+        let channel_a = Secret::from_channel(&mut [9; 32], true).unwrap();
+        let channel_b = Secret::from_channel(&mut [9; 32], false).unwrap();
+        let claim_a = pet_claim(&a_srv, &a.id, &b.id, &channel_a, &[3; 16]).unwrap();
+        let claim_b = pet_claim(&b_srv, &b.id, &a.id, &channel_b, &[3; 16]).unwrap();
         assert_eq!(pet_claim_pair_id(&claim_a), Ok([3; 16]));
         assert!(
             pet_server_claim(&b_srv, &b.id, &claim_b, NOW, Some((&claim_a, &a.id)), false)
@@ -1144,10 +1194,11 @@ mod tests {
                 .is_some()
         );
 
-        // A started the exchange, so B responds in direction 1 and A asks.
+        // A started the exchange, so B responds in direction 1 and A asks in it. Each side gets its
+        // responding chain first.
         let config = config();
-        let (_, mut a_chain) = pet_chains(&mut a_key, &pair_id, &config, NOW).unwrap();
-        let (_, mut b_chain) = pet_chains(&mut b_key, &pair_id, &config, NOW).unwrap();
+        let (_, mut a_chain) = pet_chains(&mut a_key, &pair_id, &config, NOW, None).unwrap();
+        let (mut b_chain, _) = pet_chains(&mut b_key, &pair_id, &config, NOW, None).unwrap();
         assert_eq!(a_key.export().err(), Some(3));
         assert!(a_chain.status().unwrap().peer_verified && b_chain.status().unwrap().peer_verified);
         b_chain.advance(1).unwrap();
@@ -1160,8 +1211,7 @@ mod tests {
             for counter in pet_server_pending(&state).unwrap() {
                 a_chain.advance(counter).unwrap();
                 let from_a = a_chain.initiator_batch(&a_srv, Some(position), t).unwrap();
-                let (answer, next) =
-                    pet_server_eval(&a_srv, &b_srv, &state, &from_a, t, 600).unwrap();
+                let (answer, next) = pet_server_eval(&a_srv, &state, &from_a, t, 600).unwrap();
                 state = next;
                 assert_eq!(a_chain.finish(&answer), Ok(expected));
             }
