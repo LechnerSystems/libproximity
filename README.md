@@ -13,7 +13,7 @@ the standards behind it.
 The library only computes. It has no network or database access, so the app calls it on the server or the
 device and stores all data itself.
 
-The API documentation of the latest release is at https://lechnersystems.github.io/libproximity/.
+The API documentation of the latest release or prerelease is at https://lechnersystems.github.io/libproximity/.
 
 The code has had no external audit. Do not use layer 3 in production before one.
 
