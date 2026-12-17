@@ -362,11 +362,12 @@ jobs:
             if [ "$(npm view "@lechnersystems/$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
               echo "@lechnersystems/$name $VERSION is already published."
             else
+              # The ./ keeps npm from reading the path as a GitHub repository (owner/name).
               # A prerelease must not become the dist-tag latest, which npm installs by default.
               if [ "$PRERELEASE" = true ]; then
-                npm publish "dist/lechnersystems-$name-$VERSION.tgz" --tag next
+                npm publish "./dist/lechnersystems-$name-$VERSION.tgz" --tag next
               else
-                npm publish "dist/lechnersystems-$name-$VERSION.tgz"
+                npm publish "./dist/lechnersystems-$name-$VERSION.tgz"
               fi
             fi
           done
