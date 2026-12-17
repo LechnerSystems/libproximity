@@ -192,6 +192,10 @@ impl Grid {
     /// Like [`Grid::snap`], but keeps the cell of `prev` within a time slot and until the position lies more
     /// than `margin_m` beyond its boundary. `None` as `prev` is the first position of an account.
     ///
+    /// `margin_m` 0 turns the hysteresis off: the cell then flips with every step across a border, and a cell
+    /// change shows where the boundary lies. Layer 3 requires at least 100 m (`pet::MIN_MARGIN_M`); use a
+    /// margin of that order here too.
+    ///
     /// The slot number is `at_unix_s / interval_s`. Use the server clock. Only a [`StickyCell`] is accepted
     /// by [`check_move`](crate::check_move). The stored position of an account changes at most once per slot
     /// as long as the application passes the stored `StickyCell` as `prev`; `None` gives a new cell at once.

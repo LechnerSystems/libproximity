@@ -380,7 +380,9 @@ impl ChainKey {
     /// 2 tampered, 4 verified, 8 has a last cell), chain key 32 B.
     ///
     /// It holds the last cell of B, which is location data. Store it like a key, on the device only and
-    /// excluded from backups.
+    /// excluded from backups, where only the application can write: the flags are not integrity-protected,
+    /// so whoever can change the export can mark the chain verified or clear the tamper flag. An all-zero key
+    /// without the tamper flag is refused on import.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
         out.extend([CHAIN_VERSION, TYPE_CHAIN_KEY]);
