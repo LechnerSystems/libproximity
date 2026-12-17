@@ -272,13 +272,12 @@ def request(msg_type, *fields):
     return body + H(auth(ka_day), body)
 
 
-files["ake.json"] = {
+# Inputs such as the fixed identity secrets stay as the file has them; only computed fields are replaced.
+files["ake.json"] = ake | {
     "description": "Key derivation and pair_id of the key exchange, and the PairRegistration (v2) and PairClaim (v2) "
                    "that carry them to the server",
     "kdf": {"k": hx(kdf_in[0]), "k_a": hx(kdf_in[1]), "k_b": hx(kdf_in[2]), "transcript": hx(kdf_in[3]),
             "kc_key": hx(kc_key), "k_ab": hx(k_pair)},
-    "initiator_identity_secret": ake["initiator_identity_secret"],
-    "responder_identity_secret": ake["responder_identity_secret"],
     "initiator_identity_key": hx(id_a), "responder_identity_key": hx(id_b),
     "initiator_fingerprint": hx(hashlib.sha384(id_a).digest()),
     "responder_fingerprint": hx(hashlib.sha384(id_b).digest()),
@@ -298,9 +297,8 @@ signed_part = bundle + u(nb, 8) + u(na, 8)
 ctx_b, ctx_r = b"libproximity/v2/bundle", b"libproximity/v2/release"
 head = bytes([2, 1, 2]) + signed_part
 checksums = b"checksums\n"
-files["signatures.json"] = {
+files["signatures.json"] = sig | {
     "description": "Hybrid signatures in format version 2: ECDSA signs len(context) u8 || context || message",
-    "identity_secret": sig["identity_secret"],
     "bundle": {
         "public_bundle": hx(bundle), "not_before_unix_s": nb, "not_after_unix_s": na,
         "context": hx(ctx_b), "ecdsa_input": hx(bytes([len(ctx_b)]) + ctx_b + signed_part),
