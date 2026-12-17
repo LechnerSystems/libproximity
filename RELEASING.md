@@ -95,5 +95,5 @@ the same person. Someone with administrator rights on the repository can change 
 
 The job `Release signature and tag` fails, and nothing is published, if a required secret or `release-key.pub`
 is missing, if the signing program does not match its hash, or if the checksum signature does not verify
-against `release-key.pub`. GitHub also rejects the tag if its release commit is not verified by the registered
-SSH signing key.
+against `release-key.pub`. The ruleset `Release tags` also rejects the tag if GitHub does not verify its release
+commit with the registered SSH signing key.

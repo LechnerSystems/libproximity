@@ -150,7 +150,7 @@ jobs:
           gradle-version: 9.9.3
       - name: Package files and checksums
         run: |
-          cp apple/LibProximityFFI.xcframework.zip dist/
+          cp apple/LibProximityFFI.xcframework.zip apple/LibProximity.swift dist/
           gradle --no-daemon -p bindings/android assembleRelease -PlibVersion="$VERSION"
           cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
           (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
@@ -167,11 +167,10 @@ jobs:
           if-no-files-found: error
 
   # The only job that sees the release and commit-signing keys. A separate step would not isolate them:
-  # build scripts of dependencies and Gradle plugins can leave processes running on the runner, such as
-  # the Gradle daemon,
-  # that read the environment of later steps or replace the signing tool. So this job runs on a fresh runner,
-  # sets up no Node.js, Java, Gradle or Rust, builds nothing, and gets only release artifacts checked against
-  # the hashes the jobs that built them reported.
+  # build scripts of dependencies and Gradle plugins can leave processes running on the runner, such as the
+  # Gradle daemon, that read the environment of later steps or replace the signing tool. So this job runs on a
+  # fresh runner, sets up no Node.js, Java, Gradle or Rust, builds nothing, and gets only the release files
+  # and the signing tool, checked against the hashes the jobs that built them reported.
   sign:
     name: Release signature and tag
     needs: [signer, package]
@@ -182,6 +181,10 @@ jobs:
       contents: write # push the signed release tag
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The signing tool runs in this job, so the write token stays out of .git/config. Only the push
+          # step gets it.
+          persist-credentials: false
       - name: Version
         run: |
           version=$(sh .github/version.sh --apply)
@@ -239,9 +242,11 @@ jobs:
           cp bindings/swift/Package.swift.in Package.swift
           mkdir -p bindings/swift/Sources/LibProximity
           cp dist/LibProximity.swift bindings/swift/Sources/LibProximity/
+          # Cargo.toml and Cargo.lock carry the release version, for users who depend on the tag through git.
           git add --force Package.swift bindings/swift/Sources/LibProximity/LibProximity.swift bindings/swift/LibProximityFFI.xcframework \
             Cargo.toml Cargo.lock
           if [ "${TAG_EXISTS:-}" = true ]; then
+            # Same files as in the tag: this run finishes the release that an earlier attempt started.
             if git diff --cached --quiet "v$VERSION"; then
               exit 0
             fi
@@ -259,6 +264,16 @@ jobs:
           git config commit.gpgsign true
           git commit -S -m "Release v$VERSION"
           git tag "v$VERSION"
+      # The ruleset "Release tags" only accepts a tag whose commit GitHub verified.
+      - name: Push the tag
+        if: env.TAG_EXISTS != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The token goes to git through the environment, never on the command line or into .git/config.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          export GIT_CONFIG_VALUE_0
           git push origin "refs/tags/v$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
