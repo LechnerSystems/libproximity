@@ -187,6 +187,12 @@ fn chains_need_a_valid_config() {
             ..CONFIG
         },
         // Shorter than a slot: two batches could carry the same slot.
+        // Faster than the floor, even with a short slot.
+        PetConfig {
+            slot_s: 60,
+            min_interval_s: MIN_INTERVAL_S - 1,
+            ..CONFIG
+        },
         PetConfig {
             min_interval_s: 599,
             ..CONFIG
@@ -445,6 +451,40 @@ fn new_chains_keep_the_sticky_state() {
     };
     let new = start(Some(&old), &other);
     assert_eq!((new.last_cell, new.last_sent), (None, AT));
+
+    // The asking chain, or one that never sent, would carry nothing over: refused.
+    let ask = super::chains(
+        PairKey::from_channel([0x12; 32], true),
+        PAIR,
+        &CONFIG,
+        AT,
+        None,
+    )
+    .unwrap()
+    .1;
+    let refused = |previous: &ChainKey| {
+        super::chains(
+            PairKey::from_channel([0x12; 32], true),
+            PAIR,
+            &CONFIG,
+            AT,
+            Some(previous),
+        )
+        .map(drop)
+    };
+    assert_eq!(refused(&ask), Err(Error::InvalidConfig));
+    assert_eq!(refused(&start(None, &CONFIG)), Err(Error::InvalidConfig));
+
+    // A clock that jumped ahead: the new chains cut the time and the slot back to now.
+    let mut ahead = start(None, &CONFIG);
+    ahead.advance(1).unwrap();
+    responder_batch(&mut ahead, &kb, Some(VIENNA), AT + 3_000).unwrap();
+    let healed = start(Some(&ahead), &CONFIG);
+    assert_eq!(healed.last_sent, AT);
+    assert_eq!(
+        healed.last_cell.map(|(_, slot)| slot),
+        Some(AT / u64::from(CONFIG.slot_s))
+    );
 }
 
 /// Without canaries A would never detect a server that changes the answers.

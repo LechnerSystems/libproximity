@@ -142,7 +142,7 @@ Expect(Pet.ClaimPairId(claim).All(value => value == 0) && Pet.ServerClaim(aliceS
 
 // Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
 // which it responds first.
-var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 60, false);
+var petConfig = new PetConfig(4000, 1000, 500, 60, 0, now + 86_400, 300, false);
 petConfig = petConfig with { Canaries = Pet.MaxCandidates(petConfig) };
 Expect(Code(() => Pet.Chains(aliceKey, finished.PairId, petConfig with { NotAfterUnixS = now }, now)) == ErrorCode.InvalidConfig, "chain without time to run");
 var (aliceOther, aliceChain) = Pet.Chains(aliceKey, finished.PairId, petConfig, now);
@@ -159,7 +159,7 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     var t = now;
     foreach (var (position, expected) in new[] { (near, true), (graz, false) })
     {
-        t += 60;
+        t += 300;
         var fromB = bobChain.ResponderBatch(bobServerKey, here, t);
         var forged = (byte[])fromB.Clone();
         forged[^1] ^= 1;
@@ -178,9 +178,9 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     Expect(Pet.ServerRevision(state) == 4 && Pet.ServerRevision([]) == 0, "revision counts the changes");
 
     // A server that changes every entry of its answer is caught by the canaries.
-    state = Pet.ServerStore(bobServerKey, state, bobChain.ResponderBatch(bobServerKey, null, t + 60), t + 60);
+    state = Pet.ServerStore(bobServerKey, state, bobChain.ResponderBatch(bobServerKey, null, t + 300), t + 300);
     aliceChain.Advance(3);
-    var changed = Pet.ServerEval(aliceServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, here, t + 60), t + 60, 600).Batch;
+    var changed = Pet.ServerEval(aliceServerKey, state, aliceChain.InitiatorBatch(aliceServerKey, here, t + 300), t + 300, 600).Batch;
     for (var i = 28 + 4; i < changed.Length; i += 5)
     {
         changed[i] ^= 1;

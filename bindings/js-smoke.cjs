@@ -132,7 +132,7 @@ assert.deepEqual(Buffer.from(lp.petClaimPairId(claim)), Buffer.alloc(16, 3));
 // A started the exchange, so B responds in direction 1 and A asks in it. Each side gets the chain in which it
 // responds first.
 const end = now + 86400n;
-const pet = { sideM: 4000, radiusM: 1000, marginM: 500, slotS: 60, canaries: 0, notAfterUnixS: end, minIntervalS: 60, allowUnverified: false };
+const pet = { sideM: 4000, radiusM: 1000, marginM: 500, slotS: 60, canaries: 0, notAfterUnixS: end, minIntervalS: 300, allowUnverified: false };
 pet.canaries = lp.petMaxCandidates(pet);
 // A setting outside the range of its parameter is refused, and so is a chain that has ended. Both leave the
 // pair key in its object.
@@ -153,7 +153,7 @@ let state = new Uint8Array();
 bChain.advance(1n);
 let t = now;
 for (const [position, expected] of [[near, true], [farAway, false]]) {
-    t += 60n;
+    t += 300n;
     const fromB = bChain.responderBatch(bSrv, here, t);
     const forged = Buffer.from(fromB);
     forged[forged.length - 1] ^= 1;
@@ -172,9 +172,9 @@ assert.equal(lp.petServerRevision(state), 4n);
 assert.equal(lp.petServerRevision(new Uint8Array()), 0n);
 
 // A server that changes every entry of its answer is caught by the canaries.
-state = lp.petServerStore(bSrv, state, bChain.responderBatch(bSrv, null, t + 60n), t + 60n);
+state = lp.petServerStore(bSrv, state, bChain.responderBatch(bSrv, null, t + 300n), t + 300n);
 aChain.advance(3n);
-const changed = Buffer.from(lp.petServerEval(aSrv, state, aChain.initiatorBatch(aSrv, here, t + 60n), t + 60n, 600).batch);
+const changed = Buffer.from(lp.petServerEval(aSrv, state, aChain.initiatorBatch(aSrv, here, t + 300n), t + 300n, 600).batch);
 for (let i = 28 + 4; i < changed.length; i += 5) changed[i] ^= 1;
 const restored = lp.Chain.fromBytes(aChain.export());
 assert.equal(code(() => aChain.finish(changed)), 16);

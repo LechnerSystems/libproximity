@@ -729,7 +729,7 @@ mod tests {
             slot_s: 60,
             canaries: 0,
             not_after_unix_s: NOW + 86_400,
-            min_interval_s: 60,
+            min_interval_s: 300,
             // The keys of this test are loaded from bytes and therefore unverified.
             allow_unverified: 1,
         };
@@ -840,7 +840,7 @@ mod tests {
                 ..config
             },
             PetConfig {
-                min_interval_s: config.slot_s - 1,
+                min_interval_s: 299,
                 ..config
             },
             PetConfig {
@@ -964,11 +964,13 @@ mod tests {
 
         // A second run without a position for A. The server changes every entry of its answer, so the
         // canaries fail: the chain refuses every later call.
-        let from_b = b_chain.responder_batch(&b_srv, Some(HERE), t + 60).unwrap();
-        let state = pet_server_store(&b_srv, &state, &from_b, t + 60).unwrap();
+        let from_b = b_chain
+            .responder_batch(&b_srv, Some(HERE), t + 300)
+            .unwrap();
+        let state = pet_server_store(&b_srv, &state, &from_b, t + 300).unwrap();
         a_chain.advance(2).unwrap();
-        let from_a = a_chain.initiator_batch(&a_srv, None, t + 60).unwrap();
-        let (mut answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 60, 600).unwrap();
+        let from_a = a_chain.initiator_batch(&a_srv, None, t + 300).unwrap();
+        let (mut answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 300, 600).unwrap();
         // The values start after version, type, pair, direction, counter and n: 28 bytes, 5 bytes each.
         for value in answer[28..].as_chunks_mut::<5>().0 {
             value[4] ^= 1;
@@ -981,7 +983,7 @@ mod tests {
         let mut tampered = Chain::import(&a_chain.export().unwrap()).unwrap();
         assert_eq!(tampered.advance(3), Err(16));
         // The chain before the answer still reads the true answer: no match without a position.
-        let (answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 60, 600).unwrap();
+        let (answer, _) = pet_server_eval(&a_srv, &state, &from_a, t + 300, 600).unwrap();
         assert_eq!(Chain::import(&saved).unwrap().finish(&answer), Ok(false));
         assert_eq!(Chain::import(&saved[..saved.len() - 1]).err(), Some(3));
         assert_eq!(Chain::import(&[]).err(), Some(3));
@@ -1205,7 +1207,7 @@ mod tests {
         let mut state = Vec::new();
         let mut t = NOW;
         for (position, expected) in [(HERE, true), (GRAZ, false)] {
-            t += 60;
+            t += 300;
             let from_b = b_chain.responder_batch(&b_srv, Some(HERE), t).unwrap();
             state = pet_server_store(&b_srv, &state, &from_b, t).unwrap();
             for counter in pet_server_pending(&state).unwrap() {

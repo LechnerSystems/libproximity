@@ -189,7 +189,7 @@ int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
 /* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
    must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
    (lp_pet_max_candidates) to 16; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
-   min_interval_s at least slot_s. allow_unverified 1 starts chains from a key whose peer was not verified, 0
+   min_interval_s at least slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
    refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
     uint32_t side_m;
@@ -208,8 +208,9 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
 /* Takes the pair key out of k_ab: the handle is used up and must still be freed. respond_out is the chain in which
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
-   batch the new one keeps, else NULL. A key of purpose LP_PURPOSE_SERVER gives InvalidConfig (2). On an error, for
-   example InvalidConfig (2), k_ab keeps the key. */
+   batch the new one keeps, cut back to now_unix_s, else NULL. A previous chain that never sent a batch, such as the
+   asking one, gives InvalidConfig (2), as does a key of purpose LP_PURPOSE_SERVER. On an error, for example
+   InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       const lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)

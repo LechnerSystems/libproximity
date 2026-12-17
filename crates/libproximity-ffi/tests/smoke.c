@@ -139,7 +139,7 @@ int main(void) {
 
     /* Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
        which it responds first. */
-    lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 60, 0};
+    lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 300, 0};
     if (lp_pet_max_candidates(&pet, &pet.canaries) != 0 || pet.canaries == 0) return 40;
     lp_chain *alice_respond = NULL, *alice_chain = NULL, *bob_ask = NULL, *bob_chain = NULL;
     if (lp_pet_chains(alice_key, pair_id, &pet, NOW, NULL, &alice_respond, &alice_chain) != 0) return 41;
@@ -171,11 +171,11 @@ int main(void) {
     lp_buffer_free(server);
 
     /* A server that changes every entry of its answer is caught by the canaries. */
-    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 120, &from_b) != 0) return 53;
-    if (lp_pet_server_store(bob_srv, next.ptr, next.len, from_b.ptr, from_b.len, NOW + 120, &server) != 0) return 54;
-    if (lp_pet_initiator_batch(alice_chain, alice_srv, false, 0, 0, NOW + 120, &from_a) != 0) return 55;
+    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 360, &from_b) != 0) return 53;
+    if (lp_pet_server_store(bob_srv, next.ptr, next.len, from_b.ptr, from_b.len, NOW + 360, &server) != 0) return 54;
+    if (lp_pet_initiator_batch(alice_chain, alice_srv, false, 0, 0, NOW + 360, &from_a) != 0) return 55;
     lp_buffer_free(next);
-    if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 120, 600, &answer, &next) != 0) return 56;
+    if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 360, 600, &answer, &next) != 0) return 56;
     /* The values start after 28 bytes and have 5 bytes each. */
     for (size_t i = 28 + 4; i < answer.len; i += 5) answer.ptr[i] ^= 1;
     if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 16) return 57;
