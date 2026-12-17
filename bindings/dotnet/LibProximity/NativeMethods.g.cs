@@ -219,8 +219,9 @@ namespace LibProximity
         ///  Takes the pair key out of `k_ab`: the handle is used up and must still be freed. `pair_id` has 16 bytes
         ///  and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
         ///  `previous` is the chain in which this side responded under the pair's key before, after a new key
-        ///  exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch. A key
-        ///  of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
+        ///  exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
+        ///  back to `now_unix_s`. A `previous` that never sent a batch, such as the asking chain, and a key of
+        ///  purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
         ///  `k_ab` keeps the key.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "lp_pet_chains", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

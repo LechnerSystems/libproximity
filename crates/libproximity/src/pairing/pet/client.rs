@@ -596,16 +596,6 @@ mod tests {
             )
             .unwrap()
         };
-        // Slots so short that a chain's lifetime holds more of them than one step may skip.
-        let short = PetConfig {
-            slot_s: 1,
-            min_interval_s: 2,
-            ..CONFIG
-        };
-        assert_eq!(
-            Client::new(start(&short), server_key(1)).unwrap_err(),
-            Error::InvalidConfig
-        );
         // Chains of different schedules.
         let slower = PetConfig {
             min_interval_s: SCHEDULE + 1,

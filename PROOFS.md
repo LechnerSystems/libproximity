@@ -37,7 +37,7 @@ directions, resistance to key-compromise impersonation, no unknown key share, an
 is a PRF.
 
 **Argument.** Under one key `c_{m}`, the chain step and the masks of run `m` are PRF outputs on different
-inputs: the step label differs from the mask and canary labels in its 15th byte, so no input is a prefix
+inputs: the step label differs from the mask and canary labels in its 17th byte (index 16, after the common prefix `libproximity/v4/`), so no input is a prefix
 of another. A PRF gives jointly pseudo-random outputs on distinct inputs, so `c_{m+1}` is independent of the
 masks of run `m` up to the PRF advantage. By induction over `m = n-1, …, 0`, the view `c_n` is independent
 of every earlier mask, with a loss of `n` times the PRF advantage. The device erases `c_{m}` as soon as it

@@ -49,6 +49,9 @@ pub(crate) const CANARY: u64 = (1 << 32) + 2;
 pub const MAX_ENTRIES: usize = 32;
 /// Largest number `C` of canary entries.
 pub const MAX_CANARIES: u8 = 16;
+/// Shortest allowed `min_interval_s`: 300 s. A peer tests K cells per batch, so a shorter interval would let
+/// it find B's cell within minutes and follow every change of it.
+pub const MIN_INTERVAL_S: u32 = 300;
 /// Longest time a chain may run before the parties need a new key exchange: 30 days.
 pub const MAX_CHAIN_LIFETIME_S: u64 = 30 * 86_400;
 
@@ -104,7 +107,7 @@ pub struct PetConfig {
     /// [`MAX_CHAIN_LIFETIME_S`] later.
     pub not_after_unix_s: u64,
     /// Shortest time between two batches of B, at least `slot_s`, so every batch starts a new slot of the
-    /// sticky rule. [`client::Client`] uses it as its schedule.
+    /// sticky rule, and at least [`MIN_INTERVAL_S`]. [`client::Client`] uses it as its schedule.
     pub min_interval_s: u32,
     /// Starts chains from a pair key whose peer was not verified ([`PairKey::peer_verified`]). Without the
     /// check, a server that delivers the identity keys can swap them and read every position. A local
@@ -132,6 +135,7 @@ fn settings_k(
     let k = entries_for(side_m, radius_m, margin_m)?;
     if slot_s == 0
         || min_interval_s < slot_s
+        || min_interval_s < MIN_INTERVAL_S
         || canaries == 0
         || canaries < k
         || canaries > MAX_CANARIES
@@ -201,11 +205,13 @@ impl core::fmt::Debug for ChainKey {
 /// exchange. The new responding chain takes over its time of the last batch and, with the same `side_m`
 /// and `slot_s`, its sticky cell. Without it, the first batch would show the cell without the margin and
 /// without the minimum interval, and a peer that forces new key exchanges could see the cell flip at a
-/// border each time. Pass `None` for the first key of a pair.
+/// border each time. A time or slot after `now_unix_s`, from a clock that jumped ahead, is cut back to
+/// `now_unix_s`, so a new key exchange heals such a jump. Pass `None` for the first key of a pair.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
-/// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), or if
-/// its peer was not verified and `allow_unverified` is not set. The pair key is dropped then too.
+/// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
+/// its peer was not verified and `allow_unverified` is not set, or if `previous` never sent a batch: then it
+/// is the asking chain or an unused one, and would carry nothing over. The pair key is dropped then too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
@@ -213,7 +219,10 @@ pub fn chains(
     now_unix_s: u64,
     previous: Option<&ChainKey>,
 ) -> Result<(ChainKey, ChainKey), Error> {
-    if k_ab.purpose() != Purpose::Peer || !(k_ab.peer_verified() || config.allow_unverified) {
+    if k_ab.purpose() != Purpose::Peer
+        || !(k_ab.peer_verified() || config.allow_unverified)
+        || previous.is_some_and(|p| p.last_sent == 0)
+    {
         return Err(Error::InvalidConfig);
     }
     let k = settings_k(
@@ -268,10 +277,13 @@ pub fn chains(
         (chain(1), chain(0))
     };
     if let Some(previous) = previous {
-        respond.last_sent = previous.last_sent;
+        respond.last_sent = previous.last_sent.min(now_unix_s);
         // A cell of another side length or a slot of another length means nothing under the new settings.
         if (previous.side_m, previous.slot_s) == (config.side_m, config.slot_s) {
-            respond.last_cell = previous.last_cell;
+            let now_slot = now_unix_s / u64::from(config.slot_s);
+            respond.last_cell = previous
+                .last_cell
+                .map(|(cell, slot)| (cell, slot.min(now_slot)));
         }
     }
     Ok((respond, ask))
