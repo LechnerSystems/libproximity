@@ -110,18 +110,20 @@ assert.deepEqual(Buffer.from(finished.pairId), Buffer.from(bPair.pairId));
 assert.equal(code(() => aState.finish(bState.message)), 3);
 
 // Server keys. A real one comes from a key exchange of purpose Server; fixed bytes stand in for it here.
-const serverKey = (fill) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.concat([Buffer.from([3, 0x19, 2, 0, 1]), Buffer.alloc(32, fill)])), Number(now / 86400n));
-const [aSrv, bSrv] = [serverKey(1), serverKey(2)];
+// A real k_C comes from a key exchange of purpose Server and names the identity it authenticated.
+const serverKey = (fill, peer) => lp.petServerKeyNew(lp.Secret.fromBytes(lp.SecretKind.ServerExchangeKey, Buffer.concat([Buffer.from([4, 0x19, 2, 0, 1]), Buffer.alloc(32, fill), Buffer.from(peer)])), Number(now / 86400n));
+const [aSrv, bSrv] = [serverKey(1, aPrint), serverKey(2, bPrint)];
 assert.equal(aSrv.serverKeyDay(), Number(now / 86400n));
+assert.deepEqual(Buffer.from(aSrv.serverKeyPeer()), Buffer.from(aPrint));
 assert.equal(code(() => aSrv.advanceServerKey(now, 3601)), 2);
 
 // Both register the pair. The server binds it once both identities sent the same registration.
 const fromA = lp.petRegistration(aSrv, a.id, b.id, aState.message, bState.message);
 const fromB = lp.petRegistration(bSrv, a.id, b.id, aState.message, bState.message);
 assert.deepEqual(Buffer.from(lp.petRegistrationPairId(fromA)), Buffer.from(finished.pairId));
-assert.equal(lp.petServerRegister(aSrv, a.id, fromA, now, null, false), null);
-assert.equal(code(() => lp.petServerRegister(aSrv, b.id, fromB, now, null, false)), 15);
-const binding = lp.petServerRegister(bSrv, b.id, fromB, now, { message: fromA, senderId: a.id }, false);
+assert.equal(lp.petServerRegister(aSrv, fromA, now, null, false), null);
+assert.equal(code(() => lp.petServerRegister(aSrv, fromB, now, null, false)), 15);
+const binding = lp.petServerRegister(bSrv, fromB, now, { message: fromA, senderFingerprint: aPrint }, false);
 assert.deepEqual(Buffer.from(binding.initiator), Buffer.from(aPrint));
 assert.deepEqual(Buffer.from(binding.responder), Buffer.from(bPrint));
 // A pair key from an existing channel: A drew it, so A is the initiator, and the claim names A first.

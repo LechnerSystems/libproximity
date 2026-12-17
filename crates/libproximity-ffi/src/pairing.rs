@@ -710,6 +710,22 @@ pub unsafe extern "C" fn lp_pet_server_key_day(
     })
 }
 
+/// The SHA-384 fingerprint of the identity key that the exchange of purpose `LP_PURPOSE_SERVER` authenticated
+/// on the other side: on the server the client's. The server stores the account under it, and
+/// `lp_pet_server_register` and `lp_pet_server_claim` take the sender from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_server_key_peer(
+    server_key: *const lp_secret,
+    fingerprint_out: *mut u8,
+) -> i32 {
+    run(|| unsafe {
+        required(&[fingerprint_out.cast_const().cast()])?;
+        let peer = self::server_key(server_key)?.peer();
+        core::ptr::copy_nonoverlapping(peer.as_ptr(), fingerprint_out, peer.len());
+        Ok(())
+    })
+}
+
 // private equality test
 
 /// `K`, the largest number of candidate cells for `side_m`, `radius_m` and `margin_m`. A batch has
@@ -731,17 +747,18 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
 /// `previous` is the chain in which this side responded under the pair's key before, after a new key
 /// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
-/// back to `now_unix_s`; pass it at every renewal. A `previous` that never sent a batch, such as the asking
-/// chain, or one with another `side_m` or `slot_s`, and a key of purpose `LP_PURPOSE_SERVER` give
-/// `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
-/// `k_ab` keeps the key.
+/// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
+/// `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
+/// `previous` that never sent a batch, such as the asking chain, or one with another `side_m` or `slot_s`,
+/// and a key of purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example
+/// `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut lp_secret,
     pair_id: *const u8,
     config: *const lp_pet_config,
     now_unix_s: u64,
-    previous: *const lp_chain,
+    previous: *mut lp_chain,
     respond_out: *mut *mut lp_chain,
     ask_out: *mut *mut lp_chain,
 ) -> i32 {
@@ -752,7 +769,7 @@ pub unsafe extern "C" fn lp_pet_chains(
         let previous = if previous.is_null() {
             None
         } else {
-            Some(chain_key(previous)?)
+            Some(chain_key_mut(previous)?)
         };
         let (respond, ask) = take_key(k_ab, |k| {
             pet::chains(k, pair_id, &config, now_unix_s, previous)
@@ -1118,27 +1135,27 @@ unsafe fn earlier<T>(
     has_earlier: bool,
     message: *const u8,
     message_len: usize,
-    sender_id: *const u8,
-    sender_len: usize,
+    sender: *const u8,
     parse: fn(&[u8]) -> Result<T, Error>,
-) -> Result<Option<(T, IdentityKey)>, Error> {
+) -> Result<Option<(T, [u8; 48])>, Error> {
     if !has_earlier {
         return Ok(None);
     }
     unsafe {
         Ok(Some((
             parse(bytes(message, message_len)?)?,
-            identity_key(sender_id, sender_len)?,
+            *array(sender)?,
         )))
     }
 }
 
-/// Server: handles a registration that arrived over the authenticated channel of the account with the
-/// identity key `sender_id` and the server key `server_key`, advanced to `at_unix_s`.
+/// Server: handles a registration that arrived from the account whose server key is `server_key`, advanced
+/// to `at_unix_s`. The sender is the identity the account's exchange of purpose `LP_PURPOSE_SERVER`
+/// authenticated (`lp_pet_server_key_peer`).
 ///
-/// Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and its
-/// sender under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of that `pair_id`
-/// and its sender, `bound_out` is true once the two senders differ and sent the same content; the other
+/// Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and the
+/// sender's fingerprint under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of
+/// that `pair_id` and that 48-byte fingerprint (`earlier_sender`), `bound_out` is true once the two senders differ and sent the same content; the other
 /// outputs then hold the `pair_id` and the fingerprints of initiator and responder, otherwise zeros. In
 /// direction 0 the initiator responds, in direction 1 the responder. `already_bound` tells whether this
 /// `pair_id` is bound.
@@ -1148,16 +1165,13 @@ unsafe fn earlier<T>(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_register(
     server_key: *const lp_secret,
-    sender_id: *const u8,
-    sender_len: usize,
     registration: *const u8,
     registration_len: usize,
     at_unix_s: u64,
     has_earlier: bool,
     earlier_registration: *const u8,
     earlier_len: usize,
-    earlier_sender_id: *const u8,
-    earlier_sender_len: usize,
+    earlier_sender: *const u8,
     already_bound: bool,
     bound_out: *mut bool,
     pair_id_out: *mut u8,
@@ -1175,13 +1189,11 @@ pub unsafe extern "C" fn lp_pet_server_register(
             has_earlier,
             earlier_registration,
             earlier_len,
-            earlier_sender_id,
-            earlier_sender_len,
+            earlier_sender,
             PairRegistration::from_bytes,
         )?;
         let binding = pet::server_register(
             self::server_key(server_key)?,
-            &identity_key(sender_id, sender_len)?,
             &PairRegistration::from_bytes(bytes(registration, registration_len)?)?,
             at_unix_s,
             earlier.as_ref().map(|(r, s)| (r, s)),
@@ -1202,16 +1214,13 @@ pub unsafe extern "C" fn lp_pet_server_register(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_claim(
     server_key: *const lp_secret,
-    sender_id: *const u8,
-    sender_len: usize,
     claim: *const u8,
     claim_len: usize,
     at_unix_s: u64,
     has_earlier: bool,
     earlier_claim: *const u8,
     earlier_len: usize,
-    earlier_sender_id: *const u8,
-    earlier_sender_len: usize,
+    earlier_sender: *const u8,
     already_bound: bool,
     bound_out: *mut bool,
     pair_id_out: *mut u8,
@@ -1229,13 +1238,11 @@ pub unsafe extern "C" fn lp_pet_server_claim(
             has_earlier,
             earlier_claim,
             earlier_len,
-            earlier_sender_id,
-            earlier_sender_len,
+            earlier_sender,
             PairClaim::from_bytes,
         )?;
         let binding = pet::server_claim(
             self::server_key(server_key)?,
-            &identity_key(sender_id, sender_len)?,
             &PairClaim::from_bytes(bytes(claim, claim_len)?)?,
             at_unix_s,
             earlier.as_ref().map(|(c, s)| (c, s)),

@@ -26,7 +26,6 @@
 
 use libproximity::Error;
 use libproximity::pairing::PairId;
-use libproximity::pairing::identity::IdentityKey;
 use libproximity::pairing::pet::{
     self, InitiatorBatch, MAX_GRACE_S, PairBinding, PairClaim, PairRegistration, PetServerState,
     ResponderBatch, ServerKey,
@@ -129,7 +128,6 @@ fn optional<T>(r: Result<T, ServerError>) -> Result<Option<T>, ServerError> {
 /// An account with its server key advanced to the server's clock.
 struct Account {
     id: i64,
-    identity: IdentityKey,
     fingerprint: [u8; 48],
     key: ServerKey,
     /// Day and export length of the key as stored, to write it back only when the advance changed it.
@@ -153,14 +151,8 @@ struct Write {
 }
 
 /// [`pet::server_register`] or [`pet::server_claim`].
-type ServerCheck<M> = fn(
-    &ServerKey,
-    &IdentityKey,
-    &M,
-    u64,
-    Option<(&M, &IdentityKey)>,
-    bool,
-) -> Result<Option<PairBinding>, Error>;
+type ServerCheck<M> =
+    fn(&ServerKey, &M, u64, Option<(&M, &[u8; 48])>, bool) -> Result<Option<PairBinding>, Error>;
 
 /// A bound pair and whether it was bound under the current epoch.
 struct Bound {
@@ -192,22 +184,20 @@ impl Server {
         Ok(Server { conn, config })
     }
 
-    /// Adds an account with its public identity key and the [`ServerKey`] the server holds for it from the
-    /// key exchange of purpose `Server`. The application calls it after it authenticated the account.
+    /// Adds an account with the [`ServerKey`] the server holds for it from the key exchange of purpose
+    /// `Server`. The account's identity is the one that exchange authenticated ([`ServerKey::peer`]), not a key
+    /// the account names, so nobody can register under someone else's public identity key. The application
+    /// calls it after it authenticated the account.
     pub fn add_account(
         &mut self,
         account_id: i64,
-        identity_key: &[u8],
         server_key: &ServerKey,
     ) -> Result<(), ServerError> {
-        let identity = IdentityKey::from_bytes(identity_key)?;
         self.conn.execute(
-            "INSERT INTO accounts (account_id, identity_key, fingerprint, server_key, key_day) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO accounts (account_id, fingerprint, server_key, key_day) VALUES (?1, ?2, ?3, ?4)",
             params![
                 account_id,
-                identity.as_bytes(),
-                &identity.fingerprint()[..],
+                &server_key.peer()[..],
                 &server_key.export()[..],
                 server_key.day()
             ],
@@ -398,19 +388,12 @@ impl Server {
         // A retired pair keeps its row, so its pair_id is never bound again.
         let already_bound = optional(binding(&tx, &pair_id))?.is_some();
         // The request on its own first: a message the library refuses is never stored.
-        check(
-            &sender.key,
-            &sender.identity,
-            &request,
-            now_unix_s,
-            None,
-            already_bound,
-        )?;
+        check(&sender.key, &request, now_unix_s, None, already_bound)?;
         // One waiting message per pair, kind and sender. A message from someone outside the pair waits in a row
         // of its own, so it cannot block the honest partner until pending_ttl_s ends.
-        let earlier: Vec<(M, IdentityKey)> = {
+        let earlier: Vec<(M, [u8; 48])> = {
             let mut query = tx.prepare(
-                "SELECT p.message, a.identity_key FROM pending_bindings p \
+                "SELECT p.message, a.fingerprint FROM pending_bindings p \
                  JOIN accounts a ON a.account_id = p.sender \
                  WHERE p.pair_id = ?1 AND p.kind = ?2 AND p.sender <> ?3",
             )?;
@@ -418,20 +401,22 @@ impl Server {
                 .query_and_then(params![&pair_id[..], kind, sender.id], |row| {
                     Ok::<_, ServerError>((
                         parse(row.get_ref(0)?.as_blob()?)?,
-                        IdentityKey::from_bytes(row.get_ref(1)?.as_blob()?)?,
+                        row.get_ref(1)?
+                            .as_blob()?
+                            .try_into()
+                            .map_err(|_| Error::Malformed)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?
         };
         // The first waiting message from the other named identity with the same content binds the pair. The
         // others do not match this request and keep waiting.
-        let bound = earlier.iter().find_map(|(m, id)| {
+        let bound = earlier.iter().find_map(|(m, fingerprint)| {
             check(
                 &sender.key,
-                &sender.identity,
                 &request,
                 now_unix_s,
-                Some((m, id)),
+                Some((m, fingerprint)),
                 already_bound,
             )
             .ok()
@@ -483,17 +468,13 @@ impl Server {
         value: &dyn ToSql,
         now_unix_s: u64,
     ) -> Result<Account, ServerError> {
-        let sql = format!(
-            "SELECT account_id, identity_key, server_key FROM accounts WHERE {column} = ?1"
-        );
+        let sql = format!("SELECT account_id, server_key FROM accounts WHERE {column} = ?1");
         let account = optional(self.conn.query_row_and_then(&sql, [value], |row| {
             // Parsed in place from SQLite's buffer, so no copy of the key is left behind.
-            let key = ServerKey::from_bytes(row.get_ref(2)?.as_blob()?)?;
-            let identity = IdentityKey::from_bytes(row.get_ref(1)?.as_blob()?)?;
+            let key = ServerKey::from_bytes(row.get_ref(1)?.as_blob()?)?;
             Ok::<_, ServerError>(Account {
                 id: row.get(0)?,
-                fingerprint: identity.fingerprint(),
-                identity,
+                fingerprint: key.peer(),
                 stored: (key.day(), key.export().len()),
                 key,
             })

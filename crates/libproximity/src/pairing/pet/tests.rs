@@ -37,16 +37,44 @@ const GRAZ: LatLng = LatLng {
     lng: 15.4395,
 };
 
+/// The server's copy of a server key of day `DAY` from `seed`, bound to the account of `client`: the
+/// exchange of purpose `Server` authenticated that identity key.
+fn bound(seed: u8, client: &IdentityKey) -> ServerKey {
+    ServerKey::new(
+        PairKey::from_exchange(
+            Zeroizing::new([seed; 32]),
+            Purpose::Server,
+            false,
+            false,
+            client.fingerprint(),
+        ),
+        DAY,
+    )
+    .unwrap()
+}
+
 /// The server keys of A and of B on day `DAY`.
 fn keys() -> (ServerKey, ServerKey) {
     (
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([0x44; 32]), Purpose::Server, false, true),
+            PairKey::from_exchange(
+                Zeroizing::new([0x44; 32]),
+                Purpose::Server,
+                false,
+                true,
+                [0x5a; 48],
+            ),
             DAY,
         )
         .unwrap(),
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([0x22; 32]), Purpose::Server, false, true),
+            PairKey::from_exchange(
+                Zeroizing::new([0x22; 32]),
+                Purpose::Server,
+                false,
+                true,
+                [0x5a; 48],
+            ),
             DAY,
         )
         .unwrap(),
@@ -187,6 +215,11 @@ fn chains_need_a_valid_config() {
             ..CONFIG
         },
         // Shorter than a slot: two batches could carry the same slot.
+        // No margin, or one so small that the sticky rule does nothing.
+        PetConfig {
+            margin_m: MIN_MARGIN_M - 1,
+            ..CONFIG
+        },
         // Faster than the floor, even with a short slot.
         PetConfig {
             slot_s: 60,
@@ -366,13 +399,25 @@ fn unverified_peers_need_permission() {
         super::chains(unverified, PAIR, &strict, AT, None).unwrap_err(),
         Error::InvalidConfig
     );
-    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true, true);
+    let verified = PairKey::from_exchange(
+        Zeroizing::new([0x11; 32]),
+        Purpose::Peer,
+        true,
+        true,
+        [0x5a; 48],
+    );
     assert!(super::chains(verified, PAIR, &strict, AT, None).is_ok());
 }
 
 #[test]
 fn keys_are_used_only_for_their_purpose() {
-    let k_c = PairKey::from_exchange(Zeroizing::new([0x44; 32]), Purpose::Server, false, true);
+    let k_c = PairKey::from_exchange(
+        Zeroizing::new([0x44; 32]),
+        Purpose::Server,
+        false,
+        true,
+        [0x5a; 48],
+    );
     assert_eq!(
         super::chains(k_c, PAIR, &CONFIG, AT, None).unwrap_err(),
         Error::InvalidConfig
@@ -410,60 +455,62 @@ fn the_role_comes_from_the_key() {
 }
 
 /// A new key exchange keeps B's sticky cell and the time of its last batch, so a peer that forces new keys
-/// sees neither the cell without the margin nor an extra batch.
+/// sees neither the cell without the margin nor an extra batch. The old chain is used up.
 #[test]
 fn new_chains_keep_the_sticky_state() {
-    let (kb, start) = (
-        keys().1,
-        |previous: Option<&ChainKey>, config: &PetConfig| {
-            super::chains(
-                PairKey::from_channel([0x12; 32], true),
-                PAIR,
-                config,
-                AT,
-                previous,
-            )
-            .unwrap()
-            .0
-        },
-    );
-    let mut old = start(None, &CONFIG);
-    old.advance(1).unwrap();
-    responder_batch(&mut old, &kb, Some(VIENNA), AT).unwrap();
-    assert!(old.last_cell.is_some());
+    let kb = keys().1;
+    let start = |previous: Option<&mut ChainKey>, config: &PetConfig| {
+        super::chains(
+            PairKey::from_channel([0x12; 32], true),
+            PAIR,
+            config,
+            AT,
+            previous,
+        )
+        .map(|c| c.0)
+    };
+    let sent = |at: u64| {
+        let mut chain = start(None, &CONFIG).unwrap();
+        chain.advance(1).unwrap();
+        responder_batch(&mut chain, &kb, Some(VIENNA), at).unwrap();
+        chain
+    };
+    let mut old = sent(AT);
+    let old_cell = old.last_cell;
+    assert!(old_cell.is_some());
 
-    let mut new = start(Some(&old), &CONFIG);
-    assert_eq!((new.last_cell, new.last_sent), (old.last_cell, AT));
-    new.advance(1).unwrap();
-    assert_eq!(
-        responder_batch(&mut new, &kb, Some(VIENNA), AT + 1).unwrap_err(),
-        Error::TooSoon
-    );
-    // Without the old chain, the new one would send at once.
-    let mut fresh = start(None, &CONFIG);
-    fresh.advance(1).unwrap();
-    assert!(responder_batch(&mut fresh, &kb, Some(VIENNA), AT + 1).is_ok());
-    // A cell of another side length means nothing under the new settings; the time still counts.
+    // A renewal with another side length would drop the cell: refused, and the old chain stays usable.
     let other = PetConfig {
         side_m: 2000,
         canaries: K_LARGE,
         ..CONFIG
     };
-    // A renewal with another side length would drop the cell: refused.
     assert_eq!(
-        super::chains(
-            PairKey::from_channel([0x12; 32], true),
-            PAIR,
-            &other,
-            AT,
-            Some(&old)
-        )
-        .map(drop),
+        start(Some(&mut old), &other).map(drop),
         Err(Error::InvalidConfig)
     );
+    assert_eq!(old.not_after_unix_s(), CONFIG.not_after_unix_s);
+
+    let mut new = start(Some(&mut old), &CONFIG).unwrap();
+    assert_eq!((new.last_cell, new.last_sent), (old_cell, AT));
+    new.advance(1).unwrap();
+    assert_eq!(
+        responder_batch(&mut new, &kb, Some(VIENNA), AT + 1).unwrap_err(),
+        Error::TooSoon
+    );
+    // The old chain is used up: the peer gets no second budget from it.
+    old.advance(2).unwrap();
+    assert_eq!(
+        responder_batch(&mut old, &kb, Some(VIENNA), AT + 600).unwrap_err(),
+        Error::Expired
+    );
+    // Without the old chain, the new one would send at once.
+    let mut fresh = start(None, &CONFIG).unwrap();
+    fresh.advance(1).unwrap();
+    assert!(responder_batch(&mut fresh, &kb, Some(VIENNA), AT + 1).is_ok());
 
     // The asking chain, or one that never sent, would carry nothing over: refused.
-    let ask = super::chains(
+    let mut ask = super::chains(
         PairKey::from_channel([0x12; 32], true),
         PAIR,
         &CONFIG,
@@ -472,28 +519,45 @@ fn new_chains_keep_the_sticky_state() {
     )
     .unwrap()
     .1;
-    let refused = |previous: &ChainKey| {
-        super::chains(
-            PairKey::from_channel([0x12; 32], true),
-            PAIR,
-            &CONFIG,
-            AT,
-            Some(previous),
-        )
-        .map(drop)
-    };
-    assert_eq!(refused(&ask), Err(Error::InvalidConfig));
-    assert_eq!(refused(&start(None, &CONFIG)), Err(Error::InvalidConfig));
+    assert_eq!(
+        start(Some(&mut ask), &CONFIG).map(drop),
+        Err(Error::InvalidConfig)
+    );
+    let mut unused = start(None, &CONFIG).unwrap();
+    assert_eq!(
+        start(Some(&mut unused), &CONFIG).map(drop),
+        Err(Error::InvalidConfig)
+    );
 
     // A clock that jumped ahead: the new chains cut the time and the slot back to now.
-    let mut ahead = start(None, &CONFIG);
-    ahead.advance(1).unwrap();
-    responder_batch(&mut ahead, &kb, Some(VIENNA), AT + 3_000).unwrap();
-    let healed = start(Some(&ahead), &CONFIG);
+    let mut ahead = sent(AT + 3_000);
+    let healed = start(Some(&mut ahead), &CONFIG).unwrap();
     assert_eq!(healed.last_sent, AT);
     assert_eq!(
         healed.last_cell.map(|(_, slot)| slot),
         Some(AT / u64::from(CONFIG.slot_s))
+    );
+}
+
+/// An all-zero key is what a tampered chain exports. Without the tamper flag it is refused, so a lost flag
+/// cannot turn the chain into one whose masks the server can compute.
+#[test]
+fn a_zero_key_needs_the_tamper_flag() {
+    let chain = super::chains(
+        PairKey::from_channel([0x12; 32], true),
+        PAIR,
+        &CONFIG,
+        AT,
+        None,
+    )
+    .unwrap()
+    .0;
+    let mut bytes = chain.export().to_vec();
+    let key = bytes.len() - 32;
+    bytes[key..].fill(0);
+    assert_eq!(
+        ChainKey::from_bytes(&bytes).map(drop),
+        Err(Error::Malformed)
     );
 }
 
@@ -929,7 +993,13 @@ fn b_holds_its_cell() {
 
 #[test]
 fn chains_carry_the_verification_of_the_peer() {
-    let verified = PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true, true);
+    let verified = PairKey::from_exchange(
+        Zeroizing::new([0x11; 32]),
+        Purpose::Peer,
+        true,
+        true,
+        [0x5a; 48],
+    );
     let (chain, other) = super::chains(verified, PAIR, &CONFIG, AT, None).unwrap();
     assert!(chain.peer_verified() && other.peer_verified());
     assert!(
@@ -942,7 +1012,13 @@ fn chains_carry_the_verification_of_the_peer() {
     // The verification does not enter the key: both sides may differ in it.
     let (unverified, _) = chains_with(&CONFIG, PAIR);
     let (verified, _) = super::chains(
-        PairKey::from_exchange(Zeroizing::new([0x11; 32]), Purpose::Peer, true, true),
+        PairKey::from_exchange(
+            Zeroizing::new([0x11; 32]),
+            Purpose::Peer,
+            true,
+            true,
+            [0x5a; 48],
+        ),
         PAIR,
         &CONFIG,
         AT,
@@ -1301,6 +1377,9 @@ fn inconsistent_stored_states_are_refused() {
 /// format version 3, computed outside the library by `test-vectors/generate.py` with Python's `hmac` from the
 /// formulas of RFC 0001 (`chain.json`, `server_key.json` and `batch_run.json`). If this test fails, a format or a
 /// derivation changed: it needs a new version byte and new labels.
+/// The fingerprint the server keys of the tests keep, as in the vector files.
+const PEER_HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
 #[test]
 fn formats_have_known_answers() {
     let (dir0, dir1) = chains_with(&CONFIG, PAIR);
@@ -1332,7 +1411,10 @@ fn formats_have_known_answers() {
     let (ka, kb) = keys();
     assert_eq!(
         kb.export().as_slice(),
-        hex("021600004cdb0e87fb2335ca056f299b03b24d0a2bd3d6647610a0d946bebc63ef5990ab662b00")
+        hex(&format!(
+            "031600004cdb{}0e87fb2335ca056f299b03b24d0a2bd3d6647610a0d946bebc63ef5990ab662b00",
+            PEER_HEX
+        ))
     );
     let mut next = ServerKey::from_bytes(&kb.export()).unwrap();
     next.advance(MIDNIGHT, 0).unwrap();
@@ -1345,11 +1427,14 @@ fn formats_have_known_answers() {
     server.advance(MIDNIGHT + 10, 600).unwrap();
     assert_eq!(
         server.export().as_slice(),
-        hex("021600004cdc\
+        hex(&format!(
+            "031600004cdc{}\
              6fd56f9041b4b3c58a7ab05c0837c1119a5ff37cb16f988fa8608e954eacb162\
              01\
              0e87fb2335ca056f299b03b24d0a2bd3d6647610a0d946bebc63ef5990ab662b\
-             0000000065540c58")
+             0000000065540c58",
+            PEER_HEX
+        ))
     );
     let k_r = r_key(kb.current());
     assert_eq!(
@@ -1449,7 +1534,13 @@ fn a_pair_binds_once_both_identities_registered() {
     let (alice, bob, mallory) = (party(), party(), party());
     let (ka, kb) = keys();
     let km = ServerKey::new(
-        PairKey::from_exchange(Zeroizing::new([0x66; 32]), Purpose::Server, false, true),
+        PairKey::from_exchange(
+            Zeroizing::new([0x66; 32]),
+            Purpose::Server,
+            false,
+            true,
+            [0x5a; 48],
+        ),
         DAY,
     )
     .unwrap();
@@ -1470,15 +1561,27 @@ fn a_pair_binds_once_both_identities_registered() {
     );
     assert_eq!(from_alice.day(), DAY);
 
-    let register =
-        |key: &ServerKey,
-         sender: &IdentityKey,
-         reg: &PairRegistration,
-         earlier: Option<(&PairRegistration, &IdentityKey)>,
-         bound: bool| server_register(key, sender, reg, AT, earlier, bound);
-    assert_eq!(register(&ka, &alice.id, &from_alice, None, false), Ok(None));
+    // The server's key of each account is bound to the identity key the account ran its exchange with.
+    let register = |seed: u8,
+                    sender: &IdentityKey,
+                    reg: &PairRegistration,
+                    earlier: Option<(&PairRegistration, &IdentityKey)>,
+                    already: bool| {
+        let earlier = earlier.map(|(r, id)| (r, id.fingerprint()));
+        server_register(
+            &bound(seed, sender),
+            reg,
+            AT,
+            earlier.as_ref().map(|(r, f)| (*r, f)),
+            already,
+        )
+    };
+    assert_eq!(
+        register(0x44, &alice.id, &from_alice, None, false),
+        Ok(None)
+    );
     let binding = register(
-        &kb,
+        0x22,
         &bob.id,
         &from_bob,
         Some((&from_alice, &alice.id)),
@@ -1496,7 +1599,7 @@ fn a_pair_binds_once_both_identities_registered() {
     // A bound pair_id is never bound again.
     assert_eq!(
         register(
-            &kb,
+            0x22,
             &bob.id,
             &from_bob,
             Some((&from_alice, &alice.id)),
@@ -1507,7 +1610,7 @@ fn a_pair_binds_once_both_identities_registered() {
     // The same identity twice binds nothing.
     assert_eq!(
         register(
-            &ka,
+            0x44,
             &alice.id,
             &from_alice,
             Some((&from_alice, &alice.id)),
@@ -1518,12 +1621,12 @@ fn a_pair_binds_once_both_identities_registered() {
     // A third identity cannot send a registration that does not name it.
     let from_mallory = registration(&km, &alice.id, &bob.id, &init, &resp);
     assert_eq!(
-        register(&km, &mallory.id, &from_mallory, None, false),
+        register(0x66, &mallory.id, &from_mallory, None, false),
         Err(Error::AuthFailed)
     );
     // Bob's registration over Alice's account: the tag does not match.
     assert_eq!(
-        register(&ka, &bob.id, &from_bob, None, false),
+        register(0x44, &bob.id, &from_bob, None, false),
         Err(Error::AuthFailed)
     );
     // A registration that names Mallory binds nothing until the named victim sends the same, and an
@@ -1531,14 +1634,14 @@ fn a_pair_binds_once_both_identities_registered() {
     let (init2, resp2, _) = exchange(&mallory, &bob);
     let claim_on_bob = registration(&km, &mallory.id, &bob.id, &init2, &resp2);
     assert_eq!(
-        register(&km, &mallory.id, &claim_on_bob, None, false),
+        register(0x66, &mallory.id, &claim_on_bob, None, false),
         Ok(None)
     );
     let accomplice = party();
     let from_accomplice = registration(&ka, &mallory.id, &bob.id, &init2, &resp2);
     assert_eq!(
         register(
-            &ka,
+            0x44,
             &accomplice.id,
             &from_accomplice,
             Some((&claim_on_bob, &mallory.id)),
@@ -1549,7 +1652,7 @@ fn a_pair_binds_once_both_identities_registered() {
     // Other content under the same pair_id.
     assert_eq!(
         register(
-            &kb,
+            0x22,
             &bob.id,
             &from_bob,
             Some((&claim_on_bob, &mallory.id)),
@@ -1560,7 +1663,7 @@ fn a_pair_binds_once_both_identities_registered() {
     // An earlier registration stored under a sender that it does not name binds nothing.
     assert_eq!(
         register(
-            &kb,
+            0x22,
             &bob.id,
             &from_bob,
             Some((&from_alice, &mallory.id)),
@@ -1571,19 +1674,25 @@ fn a_pair_binds_once_both_identities_registered() {
     // One identity in both roles.
     let twice = registration(&ka, &alice.id, &alice.id, &init, &resp);
     assert_eq!(
-        register(&ka, &alice.id, &twice, None, false),
+        register(0x44, &alice.id, &twice, None, false),
         Err(Error::AuthFailed)
     );
     // A tag of another day.
     assert_eq!(
-        server_register(&ka, &alice.id, &from_alice, MIDNIGHT + 1, None, false),
+        server_register(
+            &bound(0x44, &alice.id),
+            &from_alice,
+            MIDNIGHT + 1,
+            None,
+            false
+        ),
         Err(Error::Expired)
     );
     let mut flipped = from_alice.as_bytes().to_vec();
     flipped[PairRegistration::LEN - 1] ^= 1;
     let flipped = PairRegistration::from_bytes(&flipped).unwrap();
     assert_eq!(
-        register(&ka, &alice.id, &flipped, None, false),
+        register(0x44, &alice.id, &flipped, None, false),
         Err(Error::AuthFailed)
     );
     let mut old = from_alice.as_bytes().to_vec();
@@ -1614,15 +1723,14 @@ fn a_pair_from_an_existing_channel_binds_by_claims() {
     );
     assert_eq!(from_alice.pair_id(), pair_id);
     assert_eq!(
-        server_claim(&ka, &alice.id, &from_alice, AT, None, false),
+        server_claim(&bound(0x44, &alice.id), &from_alice, AT, None, false),
         Ok(None)
     );
     let binding = server_claim(
-        &kb,
-        &bob.id,
+        &bound(0x22, &bob.id),
         &from_bob,
         AT,
-        Some((&from_alice, &alice.id)),
+        Some((&from_alice, &alice.id.fingerprint())),
         false,
     )
     .unwrap()
@@ -1639,17 +1747,16 @@ fn a_pair_from_an_existing_channel_binds_by_claims() {
     let swapped = claim(&kb, &bob.id, &alice.id, &alice_key, &pair_id);
     assert_eq!(
         server_claim(
-            &kb,
-            &bob.id,
+            &bound(0x22, &bob.id),
             &swapped,
             AT,
-            Some((&from_alice, &alice.id)),
+            Some((&from_alice, &alice.id.fingerprint())),
             false
         ),
         Err(Error::Malformed)
     );
     assert_eq!(
-        server_claim(&kb, &alice.id, &from_alice, AT, None, false),
+        server_claim(&bound(0x22, &alice.id), &from_alice, AT, None, false),
         Err(Error::AuthFailed)
     );
 }

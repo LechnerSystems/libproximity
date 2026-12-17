@@ -98,7 +98,7 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
 #define LP_SECRET_KEY        3   /* k_AB: its export, 37 bytes; a key from another channel comes through lp_secret_from_channel */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
-#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 37 bytes */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 85 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -110,8 +110,10 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 #define LP_PEER_PIN        4   /* the proof is the 48-byte fingerprint pinned after an earlier verified exchange with the peer */
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
-   other value gives InvalidConfig (2). An exported key (37 bytes) carries its purpose, whether its peer was
-   verified and its role; kind must name the same purpose, LP_SECRET_KEY for k_AB and
+   other value gives InvalidConfig (2). An exported key (37 bytes, 85 for k_C) carries its purpose, whether its
+   peer was verified, its role and, for k_C, the fingerprint of the identity key the exchange authenticated on
+   the other side. The flags and the fingerprint are not integrity-protected: store exports where only the
+   application can write. kind must name the same purpose, LP_SECRET_KEY for k_AB and
    LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise InvalidKey (5). lp_secret_from_channel loads k_AB from an
    existing end-to-end encrypted channel: 32 bytes one side drew and sent there. drew_key is 1 on that side,
    which takes the role of the initiator, and 0 on the other; another value gives InvalidConfig (2). Such a key
@@ -184,13 +186,17 @@ int32_t lp_pet_server_key_new(lp_secret *k_c, uint32_t day0, lp_secret **server_
    days ahead. On an error the key stays as it was. */
 int32_t lp_pet_server_key_advance(lp_secret *server_key, uint64_t now_unix_s, uint32_t grace_s);
 int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
+/* The 48-byte fingerprint of the identity key the exchange of purpose LP_PURPOSE_SERVER authenticated on the other
+   side: on the server the client's. The server stores the account under it; lp_pet_server_register and
+   lp_pet_server_claim take the sender from it. */
+int32_t lp_pet_server_key_peer(const lp_secret *server_key, uint8_t fingerprint_out[48]);
 
 /* private equality test */
 
 /* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
    must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
-   (lp_pet_max_candidates) to 16; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
-   min_interval_s at least slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
+   (lp_pet_max_candidates) to 16; margin_m at least 100; not_after_unix_s after the start and at most 30 days later;
+   slot_s not 0; min_interval_s at least slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
    refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
     uint32_t side_m;
@@ -209,12 +215,13 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
 /* Takes the pair key out of k_ab: the handle is used up and must still be freed. respond_out is the chain in which
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
-   batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. A previous chain that never
-   sent a batch, such as the asking one, or one with another side_m or slot_s gives InvalidConfig (2), as does a key
-   of purpose LP_PURPOSE_SERVER. On an error, for example
-   InvalidConfig (2), k_ab keeps the key. */
+   batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
+   up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
+   that never sent a batch, such as the asking one, or one with another side_m or slot_s gives InvalidConfig (2), as
+   does a key of purpose LP_PURPOSE_SERVER. On an error, for example InvalidConfig (2), k_ab keeps the key and
+   previous stays as it was. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
-                      const lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
+                      lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. A step cannot be undone
    and may skip up to 2^20 counters: check a counter the server reports against the slot the chain expects before
    calling this, or a server can use up the chain. RunTampered (16)
@@ -278,24 +285,26 @@ int32_t lp_pet_claim(const lp_secret *server_key, const uint8_t *own_id, size_t 
 /* Server. The pair_id under which to store a registration or claim and to look up an earlier one. */
 int32_t lp_pet_registration_pair_id(const uint8_t *registration, size_t len, uint8_t pair_id_out[16]);
 int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_out[16]);
-/* Server. A registration from the account with sender_id and server_key, advanced to at_unix_s. Without an earlier
-   registration (has_earlier false, its pointers may be NULL) bound_out is false: store the registration and its
-   sender. With the stored registration of the same pair_id and its sender, bound_out is true once the two senders
+/* Server. A registration from the account whose server key is server_key, advanced to at_unix_s. The sender is the
+   identity that account's exchange with the server authenticated (lp_pet_server_key_peer). Without an earlier
+   registration (has_earlier false, its pointers may be NULL) bound_out is false: store the registration and the
+   sender's fingerprint. With the stored registration of the same pair_id and that fingerprint (earlier_sender, 48
+   bytes), bound_out is true once the two senders
    differ and sent the same content; the other outputs then hold the pair_id and the fingerprints of initiator
    and responder, otherwise zeros. In direction 0 the initiator responds, in direction 1 the responder.
    already_bound: this pair_id is bound. Expired (11) for a key day out of grace; AuthFailed (15) for a wrong
    tag, a sender the message does not name, one identity in both roles or a bound pair_id; Malformed (3) for
    other content. lp_pet_server_claim does the same for claims. */
-int32_t lp_pet_server_register(const lp_secret *server_key, const uint8_t *sender_id, size_t sender_len,
+int32_t lp_pet_server_register(const lp_secret *server_key,
                                const uint8_t *registration, size_t registration_len, uint64_t at_unix_s,
                                bool has_earlier, const uint8_t *earlier_registration, size_t earlier_len,
-                               const uint8_t *earlier_sender_id, size_t earlier_sender_len, bool already_bound,
+                               const uint8_t *earlier_sender, bool already_bound,
                                bool *bound_out, uint8_t pair_id_out[16], uint8_t initiator_out[48],
                                uint8_t responder_out[48]);
-int32_t lp_pet_server_claim(const lp_secret *server_key, const uint8_t *sender_id, size_t sender_len,
+int32_t lp_pet_server_claim(const lp_secret *server_key,
                             const uint8_t *claim, size_t claim_len, uint64_t at_unix_s,
                             bool has_earlier, const uint8_t *earlier_claim, size_t earlier_len,
-                            const uint8_t *earlier_sender_id, size_t earlier_sender_len, bool already_bound,
+                            const uint8_t *earlier_sender, bool already_bound,
                             bool *bound_out, uint8_t pair_id_out[16], uint8_t initiator_out[48],
                             uint8_t responder_out[48]);
 

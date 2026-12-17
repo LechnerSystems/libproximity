@@ -63,7 +63,7 @@
 
 use super::server_key::ServerKey;
 use super::{
-    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, MAX_STEPS, ResponderBatch, ServerBatch, finish,
+    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, ResponderBatch, ServerBatch, finish,
     initiator_batch_with_overflow, responder_batch,
 };
 use crate::Error;
@@ -72,7 +72,7 @@ use crate::wire::Reader;
 use zeroize::Zeroizing;
 
 /// Format version of an exported [`Client`].
-const CLIENT_VERSION: u8 = 0x03;
+const CLIENT_VERSION: u8 = 0x04;
 /// Type byte of an exported [`Client`].
 const TYPE_CLIENT: u8 = 0x18;
 
@@ -113,9 +113,7 @@ impl Client {
     /// Takes the two chains of [`super::chains`], in the order it returns them, and the device's server key.
     /// The slots are `min_interval_s` of the chains long.
     ///
-    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, or if
-    /// `min_interval_s` is so short that a chain's lifetime holds more slots than one step of a chain may skip
-    /// (below 3 s).
+    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings.
     pub fn new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error> {
         Client::checked(chains.0, chains.1, key)
     }
@@ -135,9 +133,9 @@ impl Client {
             )
         };
         let same_pair = settings(&respond) == settings(&ask) && respond.direction != ask.direction;
-        if !same_pair
-            || MAX_CHAIN_LIFETIME_S / u64::from(respond.min_interval_s.max(1)) + 3 > MAX_STEPS
-        {
+        // `min_interval_s` is at least 300 s (`pet::chains` and `ChainKey::from_bytes` check it), so a chain's
+        // lifetime holds far fewer slots than one step of a chain may skip.
+        if !same_pair {
             return Err(Error::InvalidConfig);
         }
         Ok(Client { respond, ask, key })
@@ -150,8 +148,9 @@ impl Client {
 
     /// The chain in which this device responds. After a new key exchange of the pair, pass it to
     /// [`super::chains`] as `previous`, so the new chains keep the sticky cell and the time of the last batch.
-    pub fn responding_chain(&self) -> &ChainKey {
-        &self.respond
+    /// That uses it up, and this client gives no batch after it.
+    pub fn responding_chain(&mut self) -> &mut ChainKey {
+        &mut self.respond
     }
 
     /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
@@ -159,9 +158,8 @@ impl Client {
         self.respond.tampered || self.ask.tampered
     }
 
-    /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: `min_interval_s` after
-    /// the last batch, which lies in the slot after the last one. A tick that waits past the end of that slot
-    /// skips it.
+    /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: the start of the slot
+    /// after the last batch. A tick that waits past the end of that slot skips it.
     pub fn next_tick_unix_s(&self) -> u64 {
         self.respond.last_sent.saturating_add(self.schedule())
     }
@@ -196,6 +194,9 @@ impl Client {
         key.advance(now_unix_s, 0)?;
         respond.advance(counter)?;
         let responder = responder_batch(&mut respond, &key, p, now_unix_s)?;
+        // The time of the last batch is kept as the start of its slot. The exact second would let a late tick
+        // delay every later one and give the server a lasting offset by which it recognises the device.
+        respond.last_sent = slot * s;
         ask.advance(counter - 1)?;
         let (initiator, candidates_dropped) =
             initiator_batch_with_overflow(&mut ask, &key, p, now_unix_s)?;
@@ -220,15 +221,17 @@ impl Client {
         Ok(())
     }
 
-    /// Explicit export for the device's key store: version `0x03`, type `0x18`, the chain in which the device
+    /// Explicit export for the device's key store: version `0x04`, type `0x18`, the chain in which the device
     /// responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the export of the server
-    /// key. 261 or 301 bytes.
+    /// key. 309 or 349 bytes.
     ///
     /// It holds keys and the last cell of the device, which is location data. Store it like a key, on the
     /// device only and excluded from backups.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         // Sized up front, so no reallocation leaves key bytes behind.
-        let mut out = Zeroizing::new(Vec::with_capacity(2 + 2 * ChainKey::LEN + 79));
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            2 + 2 * ChainKey::LEN + ServerKey::MAX_LEN,
+        ));
         out.extend([CLIENT_VERSION, TYPE_CLIENT]);
         out.extend(&self.respond.export()[..]);
         out.extend(&self.ask.export()[..]);
@@ -236,7 +239,7 @@ impl Client {
         out
     }
 
-    /// Reads an exported client. Only format version 3 is accepted. The checks of [`Client::new`] apply.
+    /// Reads an exported client. Only format version 4 is accepted. The checks of [`Client::new`] apply.
     pub fn from_bytes(bytes: &[u8]) -> Result<Client, Error> {
         let mut r = Reader::header_of_version(bytes, CLIENT_VERSION, None, TYPE_CLIENT)?;
         let respond = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
@@ -281,7 +284,13 @@ mod tests {
     /// The server key a device and the server share.
     fn server_key(seed: u8) -> ServerKey {
         ServerKey::new(
-            PairKey::from_exchange(Zeroizing::new([seed; 32]), Purpose::Server, false, true),
+            PairKey::from_exchange(
+                Zeroizing::new([seed; 32]),
+                Purpose::Server,
+                false,
+                true,
+                [0x5a; 48],
+            ),
             DAY,
         )
         .unwrap()
@@ -456,9 +465,9 @@ mod tests {
         assert_eq!(x.tick(Some(VIENNA), now + 1).unwrap_err(), Error::TooSoon);
         assert_eq!(x.tick(None, now - 10).unwrap_err(), Error::TooSoon);
         assert_eq!(x.export(), before);
-        assert_eq!(x.next_tick_unix_s(), slot_time(1));
-        // The next slot, but earlier in it than the last tick: the minimum interval has not passed.
-        assert_eq!(x.tick(None, slot_time(1) - 1).unwrap_err(), Error::TooSoon);
+        // The next tick is due at the start of the next slot, whatever the offset of the last one.
+        assert_eq!(x.next_tick_unix_s(), slot_time(1) - 7);
+        assert_eq!(x.tick(None, slot_time(1) - 8).unwrap_err(), Error::TooSoon);
         assert_eq!(x.export(), before);
         // An invalid position changes nothing either.
         let nowhere = LatLng {
@@ -468,6 +477,19 @@ mod tests {
         assert!(x.tick(Some(nowhere), slot_time(1)).is_err());
         assert_eq!(x.export(), before);
         assert!(x.tick(None, slot_time(1)).is_ok());
+    }
+
+    /// A tick late in its slot does not delay the next one: the time of the last batch is its slot, not its
+    /// second, so the server sees no lasting offset of the device.
+    #[test]
+    fn a_late_tick_leaves_no_offset() {
+        let (mut x, _) = pair();
+        let late = slot_time(0) + u64::from(SCHEDULE) - 20;
+        x.tick(Some(VIENNA), late).unwrap();
+        let next = slot_time(1) - 7;
+        assert_eq!(x.next_tick_unix_s(), next);
+        assert!(x.tick(Some(VIENNA), next).is_ok());
+        assert_eq!(x.responding_chain().last_sent, next);
     }
 
     #[test]
@@ -547,11 +569,11 @@ mod tests {
             let now = slot_time(i);
             if i == 2 {
                 let bytes = x.export();
-                assert_eq!(bytes.len(), 261);
+                assert_eq!(bytes.len(), 309);
                 x = Client::from_bytes(&bytes).unwrap();
                 assert_eq!(x.export(), bytes);
-                // The restored client knows when the last batch went out.
-                assert_eq!(x.next_tick_unix_s(), now);
+                // The restored client knows the slot of the last batch.
+                assert_eq!(x.next_tick_unix_s(), now - 7);
             }
             let (from_x, from_y) = (
                 x.tick(Some(VIENNA), now).unwrap(),
@@ -570,10 +592,10 @@ mod tests {
     fn a_stored_client_is_checked() {
         let (x, _) = pair();
         let bytes = x.export().to_vec();
-        assert_eq!(&bytes[..2], &[0x03, 0x18]);
-        // Version 2 held the slot length and is no longer read.
+        assert_eq!(&bytes[..2], &[0x04, 0x18]);
+        // Version 3 held a server key without its peer and is no longer read.
         let mut old = bytes.clone();
-        old[0] = 0x02;
+        old[0] = 0x03;
         assert_eq!(
             Client::from_bytes(&old).unwrap_err(),
             Error::UnsupportedVersion

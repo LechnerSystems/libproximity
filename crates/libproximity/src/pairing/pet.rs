@@ -52,6 +52,9 @@ pub const MAX_CANARIES: u8 = 16;
 /// Shortest allowed `min_interval_s`: 300 s. A peer tests K cells per batch, so a shorter interval would let
 /// it find B's cell within minutes and follow every change of it.
 pub const MIN_INTERVAL_S: u32 = 300;
+/// Smallest allowed `margin_m`: 100 m. With no margin the sticky rule does nothing, and B's cell flips with
+/// every step across a border.
+pub const MIN_MARGIN_M: u32 = 100;
 /// Longest time a chain may run before the parties need a new key exchange: 30 days.
 pub const MAX_CHAIN_LIFETIME_S: u64 = 30 * 86_400;
 
@@ -136,6 +139,7 @@ fn settings_k(
     if slot_s == 0
         || min_interval_s < slot_s
         || min_interval_s < MIN_INTERVAL_S
+        || margin_m < MIN_MARGIN_M
         || canaries == 0
         || canaries < k
         || canaries > MAX_CANARIES
@@ -203,10 +207,14 @@ impl core::fmt::Debug for ChainKey {
 ///
 /// `previous` is the chain in which this side responded under the pair key before, after a new key
 /// exchange. The new responding chain takes over its time of the last batch and its sticky cell. Pass it at
-/// every renewal of a pair; the first key of a pair has none. Without it, the first batch would show the cell without the margin and
-/// without the minimum interval, and a peer that forces new key exchanges could see the cell flip at a
-/// border each time. A time or slot after `now_unix_s`, from a clock that jumped ahead, is cut back to
-/// `now_unix_s`, so a new key exchange heals such a jump.
+/// every renewal of a pair; the first key of a pair has none. Without it, the first batch would show the
+/// cell without the margin and without the minimum interval, and a peer that forces new key exchanges could
+/// see the cell flip at a border each time. A time or slot after `now_unix_s`, from a clock that jumped
+/// ahead, is cut back to `now_unix_s`, so a new key exchange heals such a jump.
+///
+/// On success `previous` is used up: it ends at `now_unix_s`, and every later call on it fails with
+/// `Expired`, so the peer gets one budget per pair and not one per chain. Delete its stored export too; an
+/// import of an older export would bring it back. On an error `previous` stays as it was.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
@@ -218,12 +226,12 @@ pub fn chains(
     pair_id: PairId,
     config: &PetConfig,
     now_unix_s: u64,
-    previous: Option<&ChainKey>,
+    previous: Option<&mut ChainKey>,
 ) -> Result<(ChainKey, ChainKey), Error> {
     if k_ab.purpose() != Purpose::Peer
         || !(k_ab.peer_verified() || config.allow_unverified)
         // The cell and the slot mean something only under the same side length and slot length.
-        || previous.is_some_and(|p| {
+        || previous.as_ref().is_some_and(|p| {
             p.last_sent == 0 || (p.side_m, p.slot_s) != (config.side_m, config.slot_s)
         })
     {
@@ -286,6 +294,7 @@ pub fn chains(
         respond.last_cell = previous
             .last_cell
             .map(|(cell, slot)| (cell, slot.min(now_slot)));
+        previous.not_after = previous.not_after.min(now_unix_s.saturating_sub(1));
     }
     Ok((respond, ask))
 }
@@ -422,6 +431,11 @@ impl ChainKey {
             return Err(Error::Malformed);
         }
         let tampered = flags & FLAG_TAMPERED != 0;
+        // A tampered chain is exported with its key erased. An all-zero key without the flag is a tampered
+        // chain whose flag got lost: the server could compute every mask under that key.
+        if !tampered && bool::from(key.ct_eq(&[0; 32])) {
+            return Err(Error::Malformed);
+        }
         Ok(ChainKey {
             key: if tampered {
                 Zeroizing::new([0; 32])

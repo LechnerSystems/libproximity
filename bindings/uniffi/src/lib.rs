@@ -388,11 +388,12 @@ pub struct ServerAnswer {
     pub state: Vec<u8>,
 }
 
-/// An earlier registration or claim that the server stored, with the identity key of its sender.
+/// An earlier registration or claim that the server stored, with the 48-byte fingerprint of its sender
+/// (`server_key_peer` of the account that sent it).
 #[derive(uniffi::Record)]
 pub struct EarlierRequest {
     pub message: Vec<u8>,
-    pub sender_id: Vec<u8>,
+    pub sender_fingerprint: Vec<u8>,
 }
 
 /// A pair bound to two identities, given by the 48-byte fingerprints of their identity keys. In direction 0
@@ -512,6 +513,13 @@ impl Secret {
     /// Server key: UTC day of the current key.
     pub fn server_key_day(&self) -> Result<u32> {
         Ok(lock(&self.0).server_key_day()?)
+    }
+
+    /// Server key: the 48-byte fingerprint of the identity key the exchange of purpose `Server`
+    /// authenticated on the other side. On the server it names the account, and `pet_server_register` and
+    /// `pet_server_claim` take the sender from it.
+    pub fn server_key_peer(&self) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).server_key_peer()?)
     }
 }
 
@@ -641,7 +649,8 @@ pub fn pet_max_candidates(config: PetConfig) -> Result<u8> {
 /// Starts the chain in which this side responds and the one in which it asks, and takes the pair key out of
 /// `pair_key`, which is used up. The role comes from the key. `pair_id` has 16 bytes and comes from the key
 /// exchange. `previous` is the old responding chain after a new key exchange of the pair: the new one keeps
-/// its sticky cell and the time of its last batch. On an error the pair key stays in its object.
+/// its sticky cell and the time of its last batch, and the old one is used up and fails with `Expired` from
+/// then on. On an error the pair key stays in its object and `previous` as it was.
 #[uniffi::export]
 pub fn pet_chains(
     pair_key: Arc<Secret>,
@@ -650,13 +659,13 @@ pub fn pet_chains(
     now_unix_s: u64,
     previous: Option<Arc<Chain>>,
 ) -> Result<Chains> {
-    let previous = previous.as_ref().map(|c| lock(&c.0));
+    let mut previous = previous.as_ref().map(|c| lock(&c.0));
     let (respond, ask) = bridge::pet_chains(
         &mut lock(&pair_key.0),
         &pair_id,
         &config.raw(),
         now_unix_s,
-        previous.as_deref(),
+        previous.as_deref_mut(),
     )?;
     Ok(Chains {
         respond: Arc::new(Chain(Mutex::new(respond))),
@@ -845,15 +854,14 @@ fn binding(binding: Option<bridge::PairBinding>) -> Option<PairBinding> {
     })
 }
 
-/// Server: handles a registration from the account with the identity key `sender_id` and the server key
-/// `server_key`. Without `earlier` it returns nothing: store the registration and its sender under
-/// `pet_registration_pair_id`. With the stored registration of that pair it returns the binding once two
+/// Server: handles a registration from the account whose server key is `server_key`. The sender is the
+/// identity that account's key exchange with the server authenticated (`server_key_peer`). Without `earlier`
+/// it returns nothing: store the registration and the sender's fingerprint under `pet_registration_pair_id`. With the stored registration of that pair it returns the binding once two
 /// different named identities sent the same content. `AuthFailed` for a wrong tag, a sender the registration
 /// does not name, or a pair that `already_bound` says is bound.
 #[uniffi::export]
 pub fn pet_server_register(
     server_key: Arc<Secret>,
-    sender_id: Vec<u8>,
     registration: Vec<u8>,
     at_unix_s: u64,
     earlier: Option<EarlierRequest>,
@@ -861,10 +869,11 @@ pub fn pet_server_register(
 ) -> Result<Option<PairBinding>> {
     Ok(binding(bridge::pet_server_register(
         &lock(&server_key.0),
-        &sender_id,
         &registration,
         at_unix_s,
-        earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..])),
+        earlier
+            .as_ref()
+            .map(|e| (&e.message[..], &e.sender_fingerprint[..])),
         already_bound,
     )?))
 }
@@ -873,7 +882,6 @@ pub fn pet_server_register(
 #[uniffi::export]
 pub fn pet_server_claim(
     server_key: Arc<Secret>,
-    sender_id: Vec<u8>,
     claim: Vec<u8>,
     at_unix_s: u64,
     earlier: Option<EarlierRequest>,
@@ -881,10 +889,11 @@ pub fn pet_server_claim(
 ) -> Result<Option<PairBinding>> {
     Ok(binding(bridge::pet_server_claim(
         &lock(&server_key.0),
-        &sender_id,
         &claim,
         at_unix_s,
-        earlier.as_ref().map(|e| (&e.message[..], &e.sender_id[..])),
+        earlier
+            .as_ref()
+            .map(|e| (&e.message[..], &e.sender_fingerprint[..])),
         already_bound,
     )?))
 }
@@ -926,7 +935,7 @@ mod tests {
         let key = |byte| {
             let k_c = Secret::from_bytes(
                 SecretKind::ServerExchangeKey,
-                [vec![3, 0x19, 2, 0, 1], vec![byte; 32]].concat(),
+                [vec![4, 0x19, 2, 0, 1], vec![byte; 32], vec![0x5a; 48]].concat(),
             )
             .unwrap();
             pet_server_key_new(k_c, 19_675).unwrap()

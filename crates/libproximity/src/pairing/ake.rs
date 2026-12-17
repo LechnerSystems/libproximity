@@ -95,6 +95,8 @@ pub struct RespState {
     pair_id: PairId,
     purpose: Purpose,
     peer_verified: bool,
+    /// Fingerprint of the identity key whose signature `respond` checked.
+    peer: [u8; 48],
 }
 
 /// A, step 2: verifies B's signed key, generates the ephemeral key and encapsulates to B's static key.
@@ -184,6 +186,7 @@ pub fn respond(
             pair_id: pair_id(&transcript),
             purpose,
             peer_verified: peer.is_verified(),
+            peer: peer_id.fingerprint(),
         },
         RespMsg::build(&[&c, &c_a, &tag[..]]),
     ))
@@ -227,7 +230,13 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     );
     // `state` is dropped here: the ephemeral key is erased after the exchange (SP 800-227, RS6).
     Ok((
-        PairKey::from_exchange(k_ab, state.purpose, state.peer_verified, true),
+        PairKey::from_exchange(
+            k_ab,
+            state.purpose,
+            state.peer_verified,
+            true,
+            state.peer_id.fingerprint(),
+        ),
         pair_id(&transcript),
         ConfirmMsg::build(&[&tag[..]]),
     ))
@@ -244,6 +253,7 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
             state.purpose,
             state.peer_verified,
             false,
+            state.peer,
         ),
         state.pair_id,
     ))
