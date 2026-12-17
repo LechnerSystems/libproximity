@@ -19,7 +19,8 @@
 #                             in the environment
 set -eu
 
-version=$(sed -n 's/^Version \([0-9][0-9.]*\)$/\1/p' CLA.md | head -n 1)
+# The version may be followed by the date: "Version 1.1 - 15.12.2026".
+version=$(sed -n 's/^Version \([0-9][0-9.]*\)\( - .*\)\{0,1\}$/\1/p' CLA.md | head -n 1)
 if [ -z "$version" ]; then
   echo "check-cla.sh: CLA.md has no line 'Version x.y'" >&2
   exit 1
