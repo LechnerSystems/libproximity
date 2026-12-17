@@ -45,6 +45,9 @@ jobs:
         run: cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
       - name: Tests without layer 3
         run: cargo test -p libproximity --locked
+      - name: No secret left in freed memory (release build)
+        # The optimizer changes which copies stay in memory, so the check runs in both profiles.
+        run: cargo test --release -p libproximity-ffi --test residue --locked
       - name: API documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
       - name: Generated C# file is up to date

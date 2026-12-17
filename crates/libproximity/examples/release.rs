@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["keygen", public_out, secret_out] => {
             let (key, secret) = identity::generate()?;
             create(public_out)?.write_all(key.as_bytes())?;
-            create(secret_out)?.write_all(to_hex(&secret.export()).as_bytes())?;
+            create_secret(secret_out)?.write_all(to_hex(&secret.export()).as_bytes())?;
         }
         ["sign", checksums, signature_out] => {
             let hex = Zeroizing::new(std::env::var("LP_RELEASE_KEY").map_err(|_| "LP_RELEASE_KEY is not set")?);
@@ -50,17 +50,37 @@ fn create(path: &str) -> std::io::Result<fs::File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+/// Creates the secret key file. On Unix only its owner may read it; the mode is applied at creation, which
+/// `create_new` guarantees here. Elsewhere the file gets the permissions of its directory.
+fn create_secret(path: &str) -> std::io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 fn to_hex(bytes: &[u8]) -> Zeroizing<String> {
-    Zeroizing::new(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    // Sized in advance: a String that grows would leave an unzeroed copy of the key behind.
+    let mut hex = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for &b in bytes {
+        hex.push(char::from(DIGITS[usize::from(b >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    hex
 }
 
 fn from_hex(hex: &str) -> Option<Zeroizing<Vec<u8>>> {
     if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
         return None;
     }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-        .collect::<Option<Vec<u8>>>()
-        .map(Zeroizing::new)
+    let mut bytes = Zeroizing::new(Vec::with_capacity(hex.len() / 2));
+    for i in (0..hex.len()).step_by(2) {
+        bytes.push(u8::from_str_radix(&hex[i..i + 2], 16).ok()?);
+    }
+    Some(bytes)
 }

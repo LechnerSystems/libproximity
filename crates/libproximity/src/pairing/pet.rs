@@ -1009,8 +1009,17 @@ struct Pending {
 }
 
 /// The `r_i` of one batch of B. Erased when dropped and never printed.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Blinding(Zeroizing<Vec<u64>>);
+
+impl PartialEq for Blinding {
+    fn eq(&self, other: &Self) -> bool {
+        // The length is not secret; the values are compared in constant time.
+        self.0.len() == other.0.len() && bool::from(self.0.as_slice().ct_eq(other.0.as_slice()))
+    }
+}
+
+impl Eq for Blinding {}
 
 impl core::fmt::Debug for Blinding {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1043,7 +1052,20 @@ impl PetServerState {
     /// `n` × `r` 5 B. The `r_i` are secret: store the state like a key.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let (pair_id, direction) = self.run.unwrap_or_default();
-        let mut out = Zeroizing::new(vec![
+        // Exact length up front: a Vec that grows leaves unerased copies of the r_i on the heap.
+        let len = 3
+            + 16
+            + 1
+            + 8
+            + 8
+            + 1
+            + self
+                .pending
+                .iter()
+                .map(|m| 8 + 8 + 1 + 10 * m.m_b.len())
+                .sum::<usize>();
+        let mut out = Zeroizing::new(Vec::with_capacity(len));
+        out.extend([
             SERVER_STATE_VERSION,
             TYPE_SERVER_STATE,
             u8::from(self.run.is_some()),
@@ -1061,6 +1083,7 @@ impl PetServerState {
                 out.extend(&v.to_be_bytes()[3..]);
             }
         }
+        debug_assert_eq!(out.len(), len, "the length above must match the format");
         out
     }
 
@@ -1083,9 +1106,13 @@ impl PetServerState {
                     .fold(0, |acc, &b| acc << 8 | u64::from(b)))
             };
             let m_b = (0..n).map(|_| value()).collect::<Result<Vec<_>, _>>()?;
-            let r = Blinding(Zeroizing::new(
-                (0..n).map(|_| value()).collect::<Result<Vec<_>, _>>()?,
-            ));
+            // Exact capacity, wrapped before the first push: collecting into a Result grows the Vec step by
+            // step and an early error would drop it without erasing it.
+            let mut r_i = Zeroizing::new(Vec::with_capacity(usize::from(n)));
+            for _ in 0..n {
+                r_i.push(value()?);
+            }
+            let r = Blinding(r_i);
             pending.push(Pending {
                 counter,
                 received_unix_s,

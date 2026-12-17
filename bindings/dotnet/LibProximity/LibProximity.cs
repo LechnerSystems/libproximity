@@ -87,7 +87,8 @@ public sealed class Grid
         {
             Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, previousPointer, (nuint)previous.Length, lat, lng, marginM, atUnixS, intervalS, &sticky, &cell));
         }
-        return new StickyCell(Native.Take(sticky), new Cell(Native.TakeText(cell)));
+        var (stickyBytes, cellBytes) = Native.Take(sticky, cell);
+        return new StickyCell(stickyBytes, new Cell(Native.DecodeText(cellBytes)));
     }
 }
 
@@ -273,7 +274,7 @@ public sealed unsafe class Secret : IDisposable
     private readonly NativeHandle _handle;
 
     internal Secret(lp_secret* secret) =>
-        _handle = new NativeHandle((nint)secret, static pointer => NativeMethods.lp_secret_free((lp_secret*)pointer));
+        _handle = Native.Own((nint)secret, static pointer => NativeMethods.lp_secret_free((lp_secret*)pointer));
 
     /// <summary>Loads an exported secret and overwrites <paramref name="bytes"/> with zeros.</summary>
     public static Secret FromBytes(SecretKind kind, Span<byte> bytes)
@@ -347,7 +348,7 @@ public static class Identity
         lp_buffer publicKey;
         lp_secret* secretKey;
         Native.Check(NativeMethods.lp_identity_generate(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
+        return Native.TakeKeyPair(publicKey, secretKey);
     }
 
     /// <summary>Signs a public KEM bundle with a validity period.</summary>
@@ -434,7 +435,7 @@ public static class Kem
         lp_buffer publicKey;
         lp_secret* secretKey;
         Native.Check(NativeMethods.lp_kem_keypair(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
+        return Native.TakeKeyPair(publicKey, secretKey);
     }
 }
 
@@ -454,10 +455,27 @@ public sealed unsafe class AkeState : IDisposable
 {
     private readonly NativeHandle _handle;
 
-    private AkeState(lp_ake_state* state, byte[] message)
+    // The handle owns the state before the message is copied, so a failing copy does not leak the state.
+    private AkeState(lp_ake_state* state, lp_buffer message)
     {
-        _handle = new NativeHandle((nint)state, static pointer => NativeMethods.lp_ake_state_free((lp_ake_state*)pointer));
-        Message = message;
+        try
+        {
+            _handle = Native.Own((nint)state, static pointer => NativeMethods.lp_ake_state_free((lp_ake_state*)pointer));
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(message);
+            throw;
+        }
+        try
+        {
+            Message = Native.Take(message);
+        }
+        catch
+        {
+            _handle.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The message this side sends.</summary>
@@ -479,7 +497,7 @@ public sealed unsafe class AkeState : IDisposable
                 check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
                 peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
         }
-        return new AkeState(state, Native.Take(message));
+        return new AkeState(state, message);
     }
 
     /// <summary>B, step 3. Send <see cref="Message"/> to A.</summary>
@@ -498,7 +516,7 @@ public sealed unsafe class AkeState : IDisposable
                 check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
                 peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
         }
-        return new AkeState(state, Native.Take(message));
+        return new AkeState(state, message);
     }
 
     /// <summary>A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.</summary>
@@ -512,7 +530,8 @@ public sealed unsafe class AkeState : IDisposable
         {
             Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, &key, pairPointer, &confirm));
         }
-        return new AkeResult(new Secret(key), pairId, Native.Take(confirm));
+        var (confirmMessage, pairKey) = Native.TakeWithSecret(confirm, key);
+        return new AkeResult(pairKey, pairId, confirmMessage);
     }
 
     /// <summary>B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as
@@ -654,7 +673,25 @@ public static unsafe class Pet
                 Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, (lp_chain*)old.Pointer, &respond, &ask));
             }
         }
-        return (new Chain(respond), new Chain(ask));
+        Chain responderChain;
+        try
+        {
+            responderChain = new Chain(respond);
+        }
+        catch
+        {
+            NativeMethods.lp_pet_chain_free(ask);
+            throw;
+        }
+        try
+        {
+            return (responderChain, new Chain(ask));
+        }
+        catch
+        {
+            responderChain.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Server: keeps a batch from B and returns the new state. <paramref name="bKey"/> is the server key of
@@ -686,7 +723,8 @@ public static unsafe class Pet
         {
             Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, batch, (nuint)initiatorBatch.Length, atUnixS, maxAgeS, &answer, &next));
         }
-        return new ServerAnswer(Native.Take(answer), Native.Take(next));
+        var (batchBytes, stateBytes) = Native.Take(answer, next);
+        return new ServerAnswer(batchBytes, stateBytes);
     }
 
     /// <summary>Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored one still has the revision the call started from.</summary>
@@ -823,7 +861,7 @@ public sealed unsafe class Chain : IDisposable
     private readonly NativeHandle _handle;
 
     internal Chain(lp_chain* chain) =>
-        _handle = new NativeHandle((nint)chain, static pointer => NativeMethods.lp_pet_chain_free((lp_chain*)pointer));
+        _handle = Native.Own((nint)chain, static pointer => NativeMethods.lp_pet_chain_free((lp_chain*)pointer));
 
     internal HandleLease Lease() => _handle.Lease();
 
@@ -982,19 +1020,84 @@ internal static unsafe class Native
         }
     }
 
-    /// <summary>Copies a buffer of the library and returns it to the library, which erases it.</summary>
+    /// <summary>Copies a buffer of the library and returns it to the library, which erases it. The buffer is freed
+    /// also when the copy fails, for example for lack of memory.</summary>
     public static byte[] Take(lp_buffer buffer)
     {
-        var copy = new ReadOnlySpan<byte>(buffer.ptr, checked((int)buffer.len)).ToArray();
-        NativeMethods.lp_buffer_free(buffer);
-        return copy;
+        try
+        {
+            return new ReadOnlySpan<byte>(buffer.ptr, checked((int)buffer.len)).ToArray();
+        }
+        finally
+        {
+            NativeMethods.lp_buffer_free(buffer);
+        }
+    }
+
+    /// <summary>Takes two buffers of one call. The second is freed even if the copy of the first fails.</summary>
+    public static (byte[] First, byte[] Second) Take(lp_buffer first, lp_buffer second)
+    {
+        byte[] firstCopy;
+        try
+        {
+            firstCopy = Take(first);
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(second);
+            throw;
+        }
+        return (firstCopy, Take(second));
     }
 
     /// <summary>A cell reference in a buffer ends with a NUL byte that the length counts.</summary>
-    public static string TakeText(lp_buffer buffer)
+    public static string TakeText(lp_buffer buffer) => DecodeText(Take(buffer));
+
+    /// <summary>The reference of a cell from the bytes of a buffer, without the NUL byte.</summary>
+    public static string DecodeText(byte[] bytes) => Encoding.UTF8.GetString(bytes, 0, bytes.Length - 1);
+
+    /// <summary>Wraps the pointer into a handle that frees it, also when the handle cannot be created.</summary>
+    public static NativeHandle Own(nint pointer, Action<nint> free)
     {
-        var bytes = Take(buffer);
-        return Encoding.UTF8.GetString(bytes, 0, bytes.Length - 1);
+        try
+        {
+            return new NativeHandle(pointer, free);
+        }
+        catch
+        {
+            free(pointer);
+            throw;
+        }
+    }
+
+    public static KeyPair TakeKeyPair(lp_buffer publicKey, lp_secret* secretKey)
+    {
+        var (bytes, secret) = TakeWithSecret(publicKey, secretKey);
+        return new KeyPair(bytes, secret);
+    }
+
+    /// <summary>Takes a buffer and a secret of one call. Both are freed if either step fails.</summary>
+    public static (byte[] Bytes, Secret Secret) TakeWithSecret(lp_buffer buffer, lp_secret* secretKey)
+    {
+        Secret secret;
+        try
+        {
+            secret = new Secret(secretKey);
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(buffer);
+            throw;
+        }
+        try
+        {
+            return (Take(buffer), secret);
+        }
+        catch
+        {
+            secret.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The reference of a cell as a C string. A NUL byte inside the reference would end the C string

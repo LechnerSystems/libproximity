@@ -5,6 +5,7 @@
 
 //! Layer 3 and the release signature. These functions exist only with the Cargo feature `pairing`.
 
+use core::mem::MaybeUninit;
 use core::ptr;
 
 use libproximity::pairing::PairKey;
@@ -28,6 +29,16 @@ pub struct lp_ake_state(Option<Side>);
 enum Side {
     Init(Box<InitState>),
     Resp(RespState),
+}
+
+impl Drop for lp_ake_state {
+    // An exchange that never finished still holds A's state in its own block, whose padding `Box::new` filled
+    // from the stack. A plain drop would free that block unerased.
+    fn drop(&mut self) {
+        if let Some(Side::Init(init)) = take_erased(&mut self.0) {
+            drop(unbox_erased(init));
+        }
+    }
 }
 
 /// Chain key of one direction. Opaque.
@@ -127,8 +138,57 @@ unsafe fn take_key<T>(
         None => return Err(Error::Malformed),
     };
     let out = f(slot.as_ref().ok_or(Error::Malformed)?.clone())?;
-    drop(slot.take());
+    // Drops the key in place, which erases it. `Option::take` would move it out and leave the bytes behind.
+    *slot = None;
     Ok(out)
+}
+
+/// Moves the value out of `slot` and erases the bytes it leaves behind. `Option::take` copies the value and
+/// only writes the tag, so the secret would stay in the handle's memory.
+fn take_erased<T>(slot: &mut Option<T>) -> Option<T> {
+    let p: *mut Option<T> = slot;
+    // SAFETY: `p` comes from a unique reference. The value is read once, the old bytes are overwritten as
+    // `MaybeUninit`, for which zeroes are valid, and `None` is written before `slot` is used again, so the
+    // value is never dropped twice.
+    unsafe {
+        let value = ptr::read(p);
+        zeroize::zeroize_flat_type(p.cast::<MaybeUninit<Option<T>>>());
+        ptr::write(p, None);
+        value
+    }
+}
+
+/// Drops the value of a handle and erases the whole heap block before it is freed. Dropping erases the secret
+/// fields, but the block also holds the padding of the enum, into which `Box::new` copied whatever stood on the
+/// stack next to the value, older copies of the secret among them.
+///
+/// # Safety
+///
+/// `p` comes from `Box::into_raw` and is not used afterwards.
+unsafe fn free_erased<T>(p: *mut T) {
+    // SAFETY: the caller hands over the box. The value is dropped once, then the block is treated as
+    // `MaybeUninit<T>`, which has the layout of `T` and allows zeroes, erased and freed without a second drop.
+    unsafe {
+        ptr::drop_in_place(p);
+        let p = p.cast::<MaybeUninit<T>>();
+        zeroize::zeroize_flat_type(p);
+        drop(Box::from_raw(p));
+    }
+}
+
+/// Moves the value out of `boxed` and erases the heap block before it is freed. `*boxed` would free it with
+/// the secret still in it.
+fn unbox_erased<T>(boxed: Box<T>) -> T {
+    let p = Box::into_raw(boxed);
+    // SAFETY: `p` owns an initialized `T`. After the read the block is treated as `MaybeUninit<T>`, which has
+    // the layout of `T`, is erased and freed without dropping the value a second time.
+    unsafe {
+        let value = ptr::read(p);
+        let p = p.cast::<MaybeUninit<T>>();
+        zeroize::zeroize_flat_type(p);
+        drop(Box::from_raw(p));
+        value
+    }
 }
 
 unsafe fn pair_key<'a>(handle: *const lp_secret) -> Result<&'a PairKey, Error> {
@@ -270,7 +330,7 @@ pub unsafe extern "C" fn lp_secret_export(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_secret_free(secret: *mut lp_secret) {
     if !secret.is_null() {
-        drop(unsafe { Box::from_raw(secret) });
+        unsafe { free_erased(secret) };
     }
 }
 
@@ -614,10 +674,10 @@ pub unsafe extern "C" fn lp_ake_finish(
         if !matches!(state.0, Some(Side::Init(_))) {
             return Err(Error::Malformed);
         }
-        let Some(Side::Init(init)) = state.0.take() else {
+        let Some(Side::Init(init)) = take_erased(&mut state.0) else {
             return Err(Error::Malformed);
         };
-        let (key, pair_id, confirm) = ake::finish(*init, &resp)?;
+        let (key, pair_id, confirm) = ake::finish(unbox_erased(init), &resp)?;
         key_out.write(key_handle(key));
         ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         confirm_msg_out.write(buffer(confirm.as_bytes()));
@@ -641,7 +701,7 @@ pub unsafe extern "C" fn lp_ake_confirm(
         if !matches!(state.0, Some(Side::Resp(_))) {
             return Err(Error::Malformed);
         }
-        let Some(Side::Resp(resp)) = state.0.take() else {
+        let Some(Side::Resp(resp)) = take_erased(&mut state.0) else {
             return Err(Error::Malformed);
         };
         let (key, pair_id) = ake::confirm(resp, &confirm)?;
@@ -654,7 +714,7 @@ pub unsafe extern "C" fn lp_ake_confirm(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_state_free(state: *mut lp_ake_state) {
     if !state.is_null() {
-        drop(unsafe { Box::from_raw(state) });
+        unsafe { free_erased(state) };
     }
 }
 
@@ -855,7 +915,7 @@ pub unsafe extern "C" fn lp_pet_chain_import(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
     if !chain.is_null() {
-        drop(unsafe { Box::from_raw(chain) });
+        unsafe { free_erased(chain) };
     }
 }
 
@@ -1278,4 +1338,20 @@ pub unsafe extern "C" fn lp_release_verify(
             &identity_key(release_key, key_len)?,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helpers move a value that owns heap memory out exactly once, so Miri sees no double drop or leak.
+    #[test]
+    fn erased_moves_keep_the_value() {
+        let mut slot = Some(vec![7u8; 3]);
+        assert_eq!(take_erased(&mut slot), Some(vec![7; 3]));
+        assert_eq!(slot, None);
+        assert_eq!(take_erased(&mut slot), None);
+        assert_eq!(unbox_erased(Box::new(vec![1u8, 2])), vec![1, 2]);
+        unsafe { free_erased(Box::into_raw(Box::new(Some(vec![3u8; 4])))) };
+    }
 }

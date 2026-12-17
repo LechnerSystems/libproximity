@@ -233,6 +233,17 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 mod pair_key_tests {
     use super::*;
 
+    /// The hash states that hold key material erase themselves when dropped. Without the `zeroize` feature
+    /// of `sha2` and `sha3` this does not compile. `Hmac` has no such bound: its inner states are these.
+    #[test]
+    fn hash_states_erase_themselves() {
+        fn erased<T: zeroize::ZeroizeOnDrop>() {}
+        erased::<sha2::Sha256>();
+        erased::<sha2::Sha384>();
+        erased::<sha2::Sha512>();
+        erased::<sha3::Sha3_256>();
+    }
+
     /// The export carries purpose, verification and role, and an import keeps all three.
     #[test]
     fn export_keeps_purpose_verification_and_role() {

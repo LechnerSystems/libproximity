@@ -326,7 +326,8 @@ impl IdentitySecret {
     }
 
     fn mldsa_key(&self) -> ml_dsa::SigningKey<MlDsa87> {
-        ml_dsa::SigningKey::from_seed(&ml_dsa::Seed::from(*self.seed))
+        let seed = Zeroizing::new(ml_dsa::Seed::from(*self.seed));
+        ml_dsa::SigningKey::from_seed(&seed)
     }
 }
 

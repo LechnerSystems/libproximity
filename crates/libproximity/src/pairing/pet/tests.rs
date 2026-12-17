@@ -369,6 +369,26 @@ fn a_peer_cannot_detect_a_missing_position() {
     assert_eq!(finish(&mut a_chain, &answer), Ok(false));
 }
 
+/// The state buffer is allocated at its exact size (no regrowth that leaves unerased `r_i`), and blindings compare by value.
+#[test]
+fn server_state_serializes_without_regrowth_and_blindings_compare() {
+    let (_, kb) = keys();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let bytes = state.to_bytes();
+    assert_eq!(bytes.capacity(), bytes.len());
+    let back = PetServerState::from_bytes(&bytes).unwrap();
+    assert_eq!(back, state);
+    assert_eq!(*back.to_bytes(), *bytes);
+    let r = &state.pending[0].r;
+    assert!(r == &r.clone());
+    let mut other = r.clone();
+    other.0[0] ^= 1;
+    assert!(r != &other);
+    other.0.pop();
+    assert!(r != &other);
+}
+
 /// An answer at a counter at which A sent no batch fails with `StaleCounter` and leaves the chain usable.
 #[test]
 fn an_answer_without_an_own_batch_is_refused() {
