@@ -59,7 +59,7 @@ pub(crate) const ECDSA_SIG_LEN: usize = 96;
 pub(crate) const HEADER_LEN: usize = 3;
 
 /// Format version of an exported [`PairKey`].
-const PAIR_KEY_VERSION: u8 = 0x02;
+const PAIR_KEY_VERSION: u8 = 0x03;
 const TYPE_PAIR_KEY: u8 = 0x19;
 
 /// A 256-bit symmetric key: the pair key `k_AB` or the key `k_C` a client shares with the server. The key
@@ -72,41 +72,49 @@ pub struct PairKey {
     purpose: ake::Purpose,
     /// The key exchange ran with a peer whose identity key was checked by QR code or typed digits.
     peer_verified: bool,
+    /// This side started the key exchange, or drew `k_AB` for another channel. It fixes the directions in
+    /// which the side responds and asks, so two sides can never ask with the same chain.
+    initiator: bool,
 }
 
 impl PairKey {
-    /// Length of [`PairKey::export`]: version, type, purpose, verification and the 32 bytes of the key.
-    pub const LEN: usize = 36;
+    /// Length of [`PairKey::export`]: version, type, purpose, verification, role and the 32 bytes of the key.
+    pub const LEN: usize = 37;
 
-    /// The pair key `k_AB` from an existing end-to-end encrypted channel: 32 random bytes both sides agreed
-    /// on there. It has the purpose `Peer` and counts as unverified. A key for the server never comes from
-    /// another channel, so there is no such constructor for `Server`.
-    pub fn from_channel(mut k: [u8; 32]) -> PairKey {
+    /// The pair key `k_AB` from an existing end-to-end encrypted channel: 32 random bytes that one side drew
+    /// and sent to the other there. `drew_key` is `true` on that side, which then takes the role of the
+    /// initiator, and `false` on the receiving side. It has the purpose `Peer` and counts as unverified. A key
+    /// for the server never comes from another channel, so there is no such constructor for `Server`.
+    pub fn from_channel(mut k: [u8; 32], drew_key: bool) -> PairKey {
         let key = PairKey {
             key: Zeroizing::new(k),
             purpose: ake::Purpose::Peer,
             peer_verified: false,
+            initiator: drew_key,
         };
         k.zeroize();
         key
     }
 
-    /// Reads a key that [`PairKey::export`] wrote, with its purpose and verification. Only format version
-    /// `0x02` is accepted.
+    /// Reads a key that [`PairKey::export`] wrote, with its purpose, verification and role. Only format
+    /// version `0x03` is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<PairKey, Error> {
         let mut r = Reader::header_of_version(bytes, PAIR_KEY_VERSION, None, TYPE_PAIR_KEY)?;
         let purpose = ake::Purpose::try_from(r.u8()?).map_err(|_| Error::Malformed)?;
-        let peer_verified = match r.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::Malformed),
+        let flag = |b: u8| match b {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Malformed),
         };
+        let peer_verified = flag(r.u8()?)?;
+        let initiator = flag(r.u8()?)?;
         let key = Zeroizing::new(r.array()?);
         r.end()?;
         Ok(PairKey {
             key,
             purpose,
             peer_verified,
+            initiator,
         })
     }
 
@@ -115,9 +123,10 @@ impl PairKey {
         self.purpose
     }
 
-    /// Explicit export, for example into the platform's key store: version `0x02`, type `0x19`, the purpose
-    /// (1 `Peer`, 2 `Server`), 1 if the peer was verified, else 0, and the key. [`PairKey::LEN`] bytes. The
-    /// purpose travels with the key, so an import cannot turn `k_C` into a pair key.
+    /// Explicit export, for example into the platform's key store: version `0x03`, type `0x19`, the purpose
+    /// (1 `Peer`, 2 `Server`), 1 if the peer was verified, else 0, 1 if this side is the initiator, else 0,
+    /// and the key. [`PairKey::LEN`] bytes. The purpose travels with the key, so an import cannot turn `k_C`
+    /// into a pair key, and so does the role.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
         out.extend([
@@ -125,6 +134,7 @@ impl PairKey {
             TYPE_PAIR_KEY,
             self.purpose as u8,
             u8::from(self.peer_verified),
+            u8::from(self.initiator),
         ]);
         out.extend(&self.key[..]);
         out
@@ -135,17 +145,24 @@ impl PairKey {
         self.peer_verified
     }
 
-    /// The key from a key exchange of `purpose`, with the verification state of its peer.
-    /// Takes the key in its erasing wrapper, so no plain copy is left behind.
+    /// `true` on the side that started the key exchange or drew the key for another channel.
+    pub fn initiator(&self) -> bool {
+        self.initiator
+    }
+
+    /// The key from a key exchange of `purpose`, with the verification state of its peer and the role of
+    /// this side. Takes the key in its erasing wrapper, so no plain copy is left behind.
     pub(crate) fn from_exchange(
         key: Zeroizing<[u8; 32]>,
         purpose: ake::Purpose,
         peer_verified: bool,
+        initiator: bool,
     ) -> PairKey {
         PairKey {
             key,
             purpose,
             peer_verified,
+            initiator,
         }
     }
 
@@ -188,33 +205,41 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 mod pair_key_tests {
     use super::*;
 
-    /// The export carries purpose and verification, and an import keeps both.
+    /// The export carries purpose, verification and role, and an import keeps all three.
     #[test]
-    fn export_keeps_purpose_and_verification() {
-        let key = PairKey::from_exchange(Zeroizing::new([7; 32]), ake::Purpose::Server, true);
+    fn export_keeps_purpose_verification_and_role() {
+        let key = PairKey::from_exchange(Zeroizing::new([7; 32]), ake::Purpose::Server, true, true);
         let bytes = key.export();
         assert_eq!(bytes.len(), PairKey::LEN);
-        assert_eq!(bytes[..4], [0x02, 0x19, 0x02, 0x01]);
-        assert_eq!(bytes[4..], [7; 32]);
+        assert_eq!(bytes[..5], [0x03, 0x19, 0x02, 0x01, 0x01]);
+        assert_eq!(bytes[5..], [7; 32]);
         let back = PairKey::from_bytes(&bytes).unwrap();
         assert_eq!(
-            (back.purpose(), back.peer_verified()),
-            (ake::Purpose::Server, true)
+            (back.purpose(), back.peer_verified(), back.initiator()),
+            (ake::Purpose::Server, true, true)
         );
-        let channel = PairKey::from_channel([5; 32]);
-        assert_eq!(channel.export()[..4], [0x02, 0x19, 0x01, 0x00]);
+        assert_eq!(
+            PairKey::from_channel([5; 32], true).export()[..5],
+            [0x03, 0x19, 0x01, 0x00, 0x01]
+        );
+        assert_eq!(
+            PairKey::from_channel([5; 32], false).export()[..5],
+            [0x03, 0x19, 0x01, 0x00, 0x00]
+        );
 
         let changed = |at: usize, value: u8| {
             let mut b = bytes.to_vec();
             b[at] = value;
             PairKey::from_bytes(&b).map(drop)
         };
-        assert_eq!(changed(0, 0x01), Err(Error::UnsupportedVersion));
+        // The format without the role is no longer read.
+        assert_eq!(changed(0, 0x02), Err(Error::UnsupportedVersion));
         assert_eq!(changed(1, 0x18), Err(Error::Malformed));
         assert_eq!(changed(2, 0x03), Err(Error::Malformed));
         assert_eq!(changed(3, 0x02), Err(Error::Malformed));
+        assert_eq!(changed(4, 0x02), Err(Error::Malformed));
         assert_eq!(
-            PairKey::from_bytes(&bytes[..35]).map(drop),
+            PairKey::from_bytes(&bytes[..36]).map(drop),
             Err(Error::Malformed)
         );
         assert_eq!(

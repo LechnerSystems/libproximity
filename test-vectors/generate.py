@@ -61,7 +61,7 @@ AT, DAY = 1_700_000_000, 1_700_000_000 // 86_400
 MIDNIGHT = (DAY + 1) * 86_400
 k_ab, pair = b"\x11" * 32, b"\x03" * 16
 kc_a, kc_b = b"\x44" * 32, b"\x22" * 32
-config = dict(side_m=4000, radius_m=1000, margin_m=500, slot_s=600, canaries=2, not_after_unix_s=AT + 86_400,
+config = dict(side_m=4000, radius_m=1000, margin_m=500, slot_s=600, canaries=4, not_after_unix_s=AT + 86_400,
               min_interval_s=600)
 side, radius, margin, slot_s, C = (config[k] for k in ["side_m", "radius_m", "margin_m", "slot_s", "canaries"])
 not_after, interval = config["not_after_unix_s"], config["min_interval_s"]
@@ -142,9 +142,10 @@ def server(d, ctr, m):
 
 
 def state(d, last, rev, pending):
-    out = bytes([2, 0x0D, 1]) + pair + bytes([d]) + u(last, 8) + u(rev, 8) + bytes([len(pending)])
+    """PetServerState v3: each pending batch keeps the r_i the server computed when it arrived."""
+    out = bytes([3, 0x0D, 1]) + pair + bytes([d]) + u(last, 8) + u(rev, 8) + bytes([len(pending)])
     for ctr, at, salt, mb in pending:
-        out += u(ctr, 8) + u(DAY, 4) + u(at, 8) + salt + bytes([n]) + values(mb)
+        out += u(ctr, 8) + u(at, 8) + bytes([n]) + values(mb) + values(blinding(r_key(kb_day), d, ctr, salt))
     return out
 
 
@@ -183,7 +184,7 @@ files["chain.json"] = {
     "export_dir0_counter1": hx(export(0, 1, chain_at(0, 1), 0)),
     "export_dir0_counter2": hx(export(0, 2, chain_at(0, 2), 0)),
     "client": {
-        "started_exchange": True, "k_c": hx(kc_a), "day0": DAY,
+        "k_c": hx(kc_a), "day0": DAY,
         "export": hx(bytes([CLIENT_VERSION, 0x18]) + exp0 + exp1 + server_key_export(DAY, ka_day)),
     },
 }

@@ -211,6 +211,14 @@ impl Secret {
         Ok(js(env, secret)?.into())
     }
 
+    /// The pair key from an existing end-to-end encrypted channel: 32 bytes in `bytes`, a `Buffer`, that one
+    /// side drew and sent there. `drewKey` is `true` on that side, which takes the role of the initiator.
+    /// Overwrites `bytes` with zeros.
+    #[napi(factory)]
+    pub fn from_channel(env: &Env, mut bytes: BufferSlice, drew_key: bool) -> Result<Secret> {
+        Ok(js(env, bridge::Secret::from_channel(&mut bytes, drew_key))?.into())
+    }
+
     /// The bytes of the secret, to keep it across restarts. Store them like a key.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
@@ -706,9 +714,11 @@ pub fn pet_max_candidates(env: &Env, config: PetConfig) -> Result<u8> {
 #[napi]
 pub struct Chain(bridge::Chain);
 
-/// Starts the chains of direction 0 and 1 and takes the pair key out of `pairKey`, which is used up.
-/// `pairId` has 16 bytes and comes from the key exchange. Direction 0 is for runs in which the side that
-/// started the key exchange responds. On an error the pair key stays in its object.
+/// Starts the chain in which this side responds and the one in which it asks, in this order, and takes the
+/// pair key out of `pairKey`, which is used up. The role comes from the key. `pairId` has 16 bytes and comes
+/// from the key exchange. `previous` is the old responding chain after a new key exchange of the pair: the
+/// new one keeps its sticky cell and the time of its last batch. On an error the pair key stays in its
+/// object.
 #[napi]
 pub fn pet_chains(
     env: &Env,
@@ -716,13 +726,20 @@ pub fn pet_chains(
     pair_id: &[u8],
     config: PetConfig,
     now_unix_s: BigInt,
+    previous: Option<&Chain>,
 ) -> Result<Vec<Chain>> {
     let (config, now) = (config.raw(env)?, unsigned(env, &now_unix_s)?);
-    let (dir0, dir1) = js(
+    let (respond, ask) = js(
         env,
-        bridge::pet_chains(&mut pair_key.get(), pair_id, &config, now),
+        bridge::pet_chains(
+            &mut pair_key.get(),
+            pair_id,
+            &config,
+            now,
+            previous.map(|c| &c.0),
+        ),
     )?;
-    Ok(vec![Chain(dir0), Chain(dir1)])
+    Ok(vec![Chain(respond), Chain(ask)])
 }
 
 fn position(position: Option<Position>) -> Option<(f64, f64)> {
@@ -827,14 +844,13 @@ pub fn pet_server_store(
     .into())
 }
 
-/// Server: answers a batch from A. `aKey` and `bKey` are the server keys of the two accounts. A batch from B
-/// that arrived more than `maxAgeS` seconds before `atUnixS` throws `Expired`. Save the new state before the
+/// Server: answers a batch from A. `aKey` is the server key of A's account. A batch from B that arrived more
+/// than `maxAgeS` seconds before `atUnixS` throws `Expired`. Save the new state before the
 /// answer goes out, and only if the stored state still has the revision of `state` (`petServerRevision`).
 #[napi]
 pub fn pet_server_eval(
     env: &Env,
     a_key: &Secret,
-    b_key: &Secret,
     state: &[u8],
     initiator_batch: &[u8],
     at_unix_s: BigInt,
@@ -843,9 +859,7 @@ pub fn pet_server_eval(
     let (at, max_age) = (unsigned(env, &at_unix_s)?, whole(env, max_age_s)?);
     let (batch, state) = js(
         env,
-        both(a_key, b_key, |a, b| {
-            bridge::pet_server_eval(a, b, state, initiator_batch, at, max_age)
-        }),
+        bridge::pet_server_eval(&a_key.get(), state, initiator_batch, at, max_age),
     )?;
     Ok(ServerAnswer {
         batch: batch.into(),
@@ -890,17 +904,20 @@ pub fn pet_registration(
     Ok(js(env, registration)?.into())
 }
 
-/// Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
-/// and responder.
+/// Client: the claim of a pair whose key came over an existing channel. `ownId` is this client's identity
+/// key, `peerId` the other side's; the role of `pairKey`, which stays in its object, puts them in order.
 #[napi]
 pub fn pet_claim(
     env: &Env,
     server_key: &Secret,
-    initiator_id: &[u8],
-    responder_id: &[u8],
+    own_id: &[u8],
+    peer_id: &[u8],
+    pair_key: &Secret,
     pair_id: &[u8],
 ) -> Result<Buffer> {
-    let claim = bridge::pet_claim(&server_key.get(), initiator_id, responder_id, pair_id);
+    let claim = both(server_key, pair_key, |k, p| {
+        bridge::pet_claim(k, own_id, peer_id, p, pair_id)
+    });
     Ok(js(env, claim)?.into())
 }
 

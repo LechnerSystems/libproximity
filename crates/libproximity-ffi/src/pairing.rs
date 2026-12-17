@@ -53,7 +53,7 @@ pub const LP_SECRET_KEM: u8 = 2;
 pub const LP_SECRET_KEY: u8 = 3;
 /// Kind of a secret: the daily server key of the equality test.
 pub const LP_SECRET_SERVER_KEY: u8 = 4;
-/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, its export, 36 bytes.
+/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, its export, 37 bytes.
 pub const LP_SECRET_SERVER_EXCHANGE_KEY: u8 = 5;
 
 /// Purpose of a key exchange: two parties agree on a pair key.
@@ -128,6 +128,14 @@ unsafe fn take_key<T>(
     Ok(out)
 }
 
+unsafe fn pair_key<'a>(handle: *const lp_secret) -> Result<&'a PairKey, Error> {
+    match unsafe { secret(handle) }? {
+        Secret::Key(Some(key)) => Ok(key),
+        Secret::Key(None) => Err(Error::Malformed),
+        _ => Err(Error::InvalidKey),
+    }
+}
+
 fn key_handle(key: PairKey) -> *mut lp_secret {
     handle(lp_secret(Secret::Key(Some(key))))
 }
@@ -177,10 +185,10 @@ unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
 // secrets
 
 /// Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
-/// value gives `InvalidConfig` (2). A pair key from another channel is loaded as 32 bytes with
-/// `LP_SECRET_KEY`. An exported key (36 bytes) carries its purpose and whether its peer was verified;
-/// `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and `LP_SECRET_SERVER_EXCHANGE_KEY` for
-/// `k_C`, otherwise `InvalidKey` (5).
+/// value gives `InvalidConfig` (2). An exported key (37 bytes) carries its purpose, whether its peer was
+/// verified and its role; `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and
+/// `LP_SECRET_SERVER_EXCHANGE_KEY` for `k_C`, otherwise `InvalidKey` (5). A pair key from another channel
+/// comes in through [`lp_secret_from_channel`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_secret_import(
     kind: u8,
@@ -194,12 +202,7 @@ pub unsafe extern "C" fn lp_secret_import(
         let secret = match kind {
             LP_SECRET_IDENTITY => Secret::Identity(IdentitySecret::from_bytes(data)?),
             LP_SECRET_KEM => Secret::Kem(SecretBundle::from_bytes(data)?),
-            // 32 raw bytes are a pair key from another channel. Anything else is an export, which carries
-            // its purpose; the kind must name the same one.
-            LP_SECRET_KEY if data.len() == 32 => {
-                let key = <[u8; 32]>::try_from(data).map_err(|_| Error::Malformed)?;
-                Secret::Key(Some(PairKey::from_channel(key)))
-            }
+            // An export carries its purpose; the kind must name the same one.
             LP_SECRET_KEY | LP_SECRET_SERVER_EXCHANGE_KEY => {
                 let key = PairKey::from_bytes(data)?;
                 let expected = if kind == LP_SECRET_KEY {
@@ -216,6 +219,28 @@ pub unsafe extern "C" fn lp_secret_import(
             _ => return Err(Error::InvalidConfig),
         };
         secret_out.write(handle(lp_secret(secret)));
+        Ok(())
+    })
+}
+
+/// The pair key `k_AB` from an existing end-to-end encrypted channel: 32 random bytes that one side drew and
+/// sent to the other there. `drew_key` is 1 on that side, which takes the role of the initiator, and 0 on
+/// the receiving side; another value gives `InvalidConfig` (2). The key has the kind `LP_SECRET_KEY` and
+/// counts as unverified.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_secret_from_channel(
+    key: *const u8,
+    drew_key: u8,
+    secret_out: *mut *mut lp_secret,
+) -> i32 {
+    run(|| unsafe {
+        required(&[secret_out.cast()])?;
+        let drew_key = match drew_key {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::InvalidConfig),
+        };
+        secret_out.write(key_handle(PairKey::from_channel(*array(key)?, drew_key)));
         Ok(())
     })
 }
@@ -697,26 +722,37 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
     })
 }
 
-/// Starts one chain per direction. Takes the pair key out of `k_ab`: the handle is used up and must still
-/// be freed. `pair_id` has 16 bytes and comes from the key exchange. The chains are verified if the key
-/// exchange ran with a verified peer. A key of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an
-/// error, for example `InvalidConfig` (2), `k_ab` keeps the key.
+/// Starts the chain in which this side responds and the one in which it asks; the role comes from the key.
+/// Takes the pair key out of `k_ab`: the handle is used up and must still be freed. `pair_id` has 16 bytes
+/// and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
+/// `previous` is the chain in which this side responded under the pair's key before, after a new key
+/// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch. A key
+/// of purpose `LP_PURPOSE_SERVER` gives `InvalidConfig` (2). On an error, for example `InvalidConfig` (2),
+/// `k_ab` keeps the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut lp_secret,
     pair_id: *const u8,
     config: *const lp_pet_config,
     now_unix_s: u64,
-    dir0_out: *mut *mut lp_chain,
-    dir1_out: *mut *mut lp_chain,
+    previous: *const lp_chain,
+    respond_out: *mut *mut lp_chain,
+    ask_out: *mut *mut lp_chain,
 ) -> i32 {
     run(|| unsafe {
-        required(&[dir0_out.cast(), dir1_out.cast()])?;
+        required(&[respond_out.cast(), ask_out.cast()])?;
         let pair_id = *array(pair_id)?;
         let config = pet_config(config)?;
-        let (dir0, dir1) = take_key(k_ab, |k| pet::chains(k, pair_id, &config, now_unix_s))?;
-        dir0_out.write(handle(lp_chain(Some(dir0))));
-        dir1_out.write(handle(lp_chain(Some(dir1))));
+        let previous = if previous.is_null() {
+            None
+        } else {
+            Some(chain_key(previous)?)
+        };
+        let (respond, ask) = take_key(k_ab, |k| {
+            pet::chains(k, pair_id, &config, now_unix_s, previous)
+        })?;
+        respond_out.write(handle(lp_chain(Some(respond))));
+        ask_out.write(handle(lp_chain(Some(ask))));
         Ok(())
     })
 }
@@ -879,14 +915,13 @@ pub unsafe extern "C" fn lp_pet_server_store(
     })
 }
 
-/// Server: answers a batch from A and uses up the batch from B. `a_key` and `b_key` are the server keys of
-/// the two accounts, advanced to `at_unix_s`. A batch from B that arrived more than `max_age_s` seconds
-/// before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
+/// Server: answers a batch from A and uses up the batch from B. `a_key` is the server key of A's account,
+/// advanced to `at_unix_s`; the state holds the `r_i` of B's batch from `lp_pet_server_store`. A batch from B
+/// that arrived more than `max_age_s` seconds before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
 /// still has the revision of `state` (`lp_pet_server_revision`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
     a_key: *const lp_secret,
-    b_key: *const lp_secret,
     state: *const u8,
     state_len: usize,
     a_batch: *const u8,
@@ -901,7 +936,6 @@ pub unsafe extern "C" fn lp_pet_server_eval(
         let state = PetServerState::from_bytes(bytes(state, state_len)?)?;
         let (answer, next) = pet::server_eval(
             server_key(a_key)?,
-            server_key(b_key)?,
             &state,
             &InitiatorBatch::from_bytes(bytes(a_batch, a_len)?)?,
             at_unix_s,
@@ -995,15 +1029,17 @@ pub unsafe extern "C" fn lp_pet_registration(
     })
 }
 
-/// Client: the claim of a pair whose key came over an existing channel. Both clients name the same initiator
-/// and responder.
+/// Client: the claim of a pair whose key came over an existing channel. `own_id` is this client's identity
+/// key, `peer_id` the other side's; the role of `k_ab`, which stays in its handle, puts them in order. If
+/// both sides took the same role, their claims differ and the server never binds the pair.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_claim(
     server_key: *const lp_secret,
-    initiator_id: *const u8,
-    initiator_len: usize,
-    responder_id: *const u8,
-    responder_len: usize,
+    own_id: *const u8,
+    own_len: usize,
+    peer_id: *const u8,
+    peer_len: usize,
+    k_ab: *const lp_secret,
     pair_id: *const u8,
     claim_out: *mut lp_buffer,
 ) -> i32 {
@@ -1011,8 +1047,9 @@ pub unsafe extern "C" fn lp_pet_claim(
         required(&[claim_out.cast()])?;
         let claim = pet::claim(
             self::server_key(server_key)?,
-            &identity_key(initiator_id, initiator_len)?,
-            &identity_key(responder_id, responder_len)?,
+            &identity_key(own_id, own_len)?,
+            &identity_key(peer_id, peer_len)?,
+            pair_key(k_ab)?,
             array(pair_id)?,
         );
         claim_out.write(buffer(claim.as_bytes()));

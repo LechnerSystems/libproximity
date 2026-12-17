@@ -227,7 +227,7 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     );
     // `state` is dropped here: the ephemeral key is erased after the exchange (SP 800-227, RS6).
     Ok((
-        PairKey::from_exchange(k_ab, state.purpose, state.peer_verified),
+        PairKey::from_exchange(k_ab, state.purpose, state.peer_verified, true),
         pair_id(&transcript),
         ConfirmMsg::build(&[&tag[..]]),
     ))
@@ -239,7 +239,12 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
         return Err(Error::ConfirmationFailed);
     }
     Ok((
-        PairKey::from_exchange(state.k_ab.clone(), state.purpose, state.peer_verified),
+        PairKey::from_exchange(
+            state.k_ab.clone(),
+            state.purpose,
+            state.peer_verified,
+            false,
+        ),
         state.pair_id,
     ))
 }
@@ -378,7 +383,10 @@ mod tests {
         assert_eq!(confirmation.as_bytes().len(), 35);
         assert_eq!(confirmation.as_bytes()[2], 0x09);
         let (key_b, pair_b) = confirm(resp_state, &confirmation).unwrap();
-        assert_eq!(*key_a.export(), *key_b.export());
+        // Same key and purpose; only the role differs.
+        assert_eq!(key_a.export()[..4], key_b.export()[..4]);
+        assert_eq!(key_a.export()[5..], key_b.export()[5..]);
+        assert!(key_a.initiator() && !key_b.initiator());
         assert_eq!(pair_a, pair_b);
 
         // A second exchange between the same parties gives another key and another pair.
@@ -457,9 +465,11 @@ mod tests {
         let (key_b, pair_b) = confirm(resp_state, &confirmation).unwrap();
         assert!(key_a.peer_verified());
         assert!(!key_b.peer_verified());
+        // The side that started is the initiator, the other the responder.
+        assert!(key_a.initiator() && !key_b.initiator());
         assert_eq!(
-            (&key_a.export()[4..], pair_a),
-            (&key_b.export()[4..], pair_b)
+            (&key_a.export()[5..], pair_a),
+            (&key_b.export()[5..], pair_b)
         );
 
         // B verifies A by typed digits, A does not verify B.

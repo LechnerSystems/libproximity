@@ -57,6 +57,8 @@ pub(crate) const FORMAT_VERSION: u8 = 0x02;
 /// Format version of `ChainKey`.
 const CHAIN_VERSION: u8 = 0x04;
 const TYPE_SERVER_STATE: u8 = 0x0D;
+/// Version of `PetServerState`: from 3 on it holds the `r_i` of each batch instead of its day and salt.
+const SERVER_STATE_VERSION: u8 = 0x03;
 const TYPE_CHAIN_KEY: u8 = 0x10;
 const TYPE_RESPONDER: u8 = 0x12;
 const TYPE_INITIATOR: u8 = 0x13;
@@ -94,8 +96,9 @@ pub struct PetConfig {
     /// Slot length of the sticky rule, at least 1 s and at most `min_interval_s`. B's cell changes at most
     /// once per slot.
     pub slot_s: u32,
-    /// Number `C` of canary entries, 1 to [`MAX_CANARIES`]. Without canaries A would never detect a server
-    /// that changes the answers. `C = K` is recommended; [`ChainKey::entries`] shows `K + C`.
+    /// Number `C` of canary entries, from `K` ([`PetConfig::max_candidates`]) to [`MAX_CANARIES`]. With fewer
+    /// canaries a server that changes every other entry stays unnoticed too often: with `C = 1` and `K = 7` in
+    /// one run of eight. [`ChainKey::entries`] shows `K + C`.
     pub canaries: u8,
     /// After this time the chains give no batch. It lies after the start and at most
     /// [`MAX_CHAIN_LIFETIME_S`] later.
@@ -130,6 +133,7 @@ fn settings_k(
     if slot_s == 0
         || min_interval_s < slot_s
         || canaries == 0
+        || canaries < k
         || canaries > MAX_CANARIES
         || usize::from(k) + usize::from(canaries) > MAX_ENTRIES
     {
@@ -185,11 +189,19 @@ impl core::fmt::Debug for ChainKey {
     }
 }
 
-/// Starts one chain per direction and consumes the pair key. The first chain (direction `0x00`) is for runs
-/// in which the side that started the key exchange responds, the second (`0x01`) for the other runs.
+/// Starts one chain per direction and consumes the pair key. Returns the chain in which this side responds
+/// and the one in which it asks. The role comes from the key ([`PairKey::initiator`]): the initiator responds
+/// in direction `0x00` and asks in `0x01`, the other side the other way round. Two sides can therefore never
+/// ask with the same chain, which would show the server the difference of their cells.
 ///
 /// The chains take over whether the key exchange ran with a verified peer ([`PairKey::peer_verified`]).
 /// `now_unix_s` is the clock of this device.
+///
+/// `previous` is the chain in which this side responded under the pair key before, after a new key
+/// exchange. The new responding chain takes over its time of the last batch and, with the same `side_m`
+/// and `slot_s`, its sticky cell. Without it, the first batch would show the cell without the margin and
+/// without the minimum interval, and a peer that forces new key exchanges could see the cell flip at a
+/// border each time. Pass `None` for the first key of a pair.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), or if
@@ -199,6 +211,7 @@ pub fn chains(
     pair_id: PairId,
     config: &PetConfig,
     now_unix_s: u64,
+    previous: Option<&ChainKey>,
 ) -> Result<(ChainKey, ChainKey), Error> {
     if k_ab.purpose() != Purpose::Peer || !(k_ab.peer_verified() || config.allow_unverified) {
         return Err(Error::InvalidConfig);
@@ -249,7 +262,19 @@ pub fn chains(
         tampered: false,
         verified: k_ab.peer_verified(),
     };
-    Ok((chain(0), chain(1)))
+    let (mut respond, ask) = if k_ab.initiator() {
+        (chain(0), chain(1))
+    } else {
+        (chain(1), chain(0))
+    };
+    if let Some(previous) = previous {
+        respond.last_sent = previous.last_sent;
+        // A cell of another side length or a slot of another length means nothing under the new settings.
+        if (previous.side_m, previous.slot_s) == (config.side_m, config.slot_s) {
+            respond.last_cell = previous.last_cell;
+        }
+    }
+    Ok((respond, ask))
 }
 
 impl ChainKey {
@@ -942,12 +967,22 @@ pub struct PetServerState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pending {
     counter: u64,
-    /// UTC day of B's key: it gives the r of the batch.
-    day: u32,
     /// Server time at which the batch arrived.
     received_unix_s: u64,
-    salt: [u8; 16],
     m_b: Vec<u64>,
+    /// The `r_i` of the batch, computed when it arrived. The answer then needs no day key of B, so the
+    /// maximum age does not depend on how long the server keeps day keys.
+    r: Blinding,
+}
+
+/// The `r_i` of one batch of B. Erased when dropped and never printed.
+#[derive(Clone, PartialEq, Eq)]
+struct Blinding(Zeroizing<Vec<u64>>);
+
+impl core::fmt::Debug for Blinding {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Blinding(..)")
+    }
 }
 
 impl PetServerState {
@@ -970,16 +1005,16 @@ impl PetServerState {
         self.pending.iter().map(|m| m.counter).collect()
     }
 
-    /// Format v2: version `0x02`, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, revision
-    /// u64, count u8, each pending batch as counter u64, day u32, time of arrival u64, salt 16 B, `n` u8 and
-    /// `n` × `m_B` 5 B.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// Format v3: version `0x03`, type `0x0D`, bound flag, pair 16 B, direction, highest counter u64, revision
+    /// u64, count u8, each pending batch as counter u64, time of arrival u64, `n` u8, `n` × `m_B` 5 B and
+    /// `n` × `r` 5 B. The `r_i` are secret: store the state like a key.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let (pair_id, direction) = self.run.unwrap_or_default();
-        let mut out = vec![
-            FORMAT_VERSION,
+        let mut out = Zeroizing::new(vec![
+            SERVER_STATE_VERSION,
             TYPE_SERVER_STATE,
             u8::from(self.run.is_some()),
-        ];
+        ]);
         out.extend(pair_id);
         out.push(direction);
         out.extend(self.last_counter.to_be_bytes());
@@ -987,43 +1022,42 @@ impl PetServerState {
         out.push(self.pending.len() as u8);
         for m in &self.pending {
             out.extend(m.counter.to_be_bytes());
-            out.extend(m.day.to_be_bytes());
             out.extend(m.received_unix_s.to_be_bytes());
-            out.extend(m.salt);
             out.push(m.m_b.len() as u8);
-            for v in &m.m_b {
+            for v in m.m_b.iter().chain(m.r.0.iter()) {
                 out.extend(&v.to_be_bytes()[3..]);
             }
         }
         out
     }
 
-    /// Empty input is the state before the first batch. Only format version 2 is accepted.
+    /// Empty input is the state before the first batch. Only format version 3 is accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<PetServerState, Error> {
         if bytes.is_empty() {
             return Ok(PetServerState::default());
         }
-        let mut r = Reader::header_of_version(bytes, FORMAT_VERSION, None, TYPE_SERVER_STATE)?;
+        let mut r =
+            Reader::header_of_version(bytes, SERVER_STATE_VERSION, None, TYPE_SERVER_STATE)?;
         let bound = r.u8()?;
         let run = (r.array()?, r.u8()?);
         let (last_counter, revision) = (r.u64()?, r.u64()?);
         let mut pending = Vec::new();
         for _ in 0..r.u8()? {
-            let (counter, day, received_unix_s, salt) = (r.u64()?, r.u32()?, r.u64()?, r.array()?);
-            let mut m_b = Vec::new();
-            for _ in 0..r.u8()? {
-                m_b.push(
-                    r.array::<5>()?
-                        .iter()
-                        .fold(0, |acc, &b| acc << 8 | u64::from(b)),
-                );
-            }
+            let (counter, received_unix_s, n) = (r.u64()?, r.u64()?, r.u8()?);
+            let mut value = || -> Result<u64, Error> {
+                Ok(r.array::<5>()?
+                    .iter()
+                    .fold(0, |acc, &b| acc << 8 | u64::from(b)))
+            };
+            let m_b = (0..n).map(|_| value()).collect::<Result<Vec<_>, _>>()?;
+            let r = Blinding(Zeroizing::new(
+                (0..n).map(|_| value()).collect::<Result<Vec<_>, _>>()?,
+            ));
             pending.push(Pending {
                 counter,
-                day,
                 received_unix_s,
-                salt,
                 m_b,
+                r,
             });
         }
         r.end()?;
@@ -1037,6 +1071,7 @@ impl PetServerState {
                 m.counter <= last_counter
                     && (1..=MAX_ENTRIES).contains(&m.m_b.len())
                     && m.m_b.iter().all(|&v| v < P)
+                    && m.r.0.iter().all(|&v| (1..P).contains(&v))
             });
         if !valid {
             return Err(Error::Malformed);
@@ -1078,13 +1113,17 @@ pub fn server_store(
     s.run = Some(run);
     s.last_counter = b.header.counter;
     s.revision = s.revision.wrapping_add(1);
+    // A ResponderBatch always has a salt: its layout reads one.
+    let salt = b.salt.ok_or(Error::Malformed)?;
+    let k_r = r_key(b_key.day_key(b.day, at_unix_s)?);
+    let r = (0..b.values.len())
+        .map(|i| blinding(&k_r, &b.header, i, &salt))
+        .collect();
     s.pending.push(Pending {
         counter: b.header.counter,
-        day: b.day,
         received_unix_s: at_unix_s,
-        // A ResponderBatch always has a salt: its layout reads one.
-        salt: b.salt.ok_or(Error::Malformed)?,
         m_b: b.values.clone(),
+        r: Blinding(Zeroizing::new(r)),
     });
     let excess = s.pending.len().saturating_sub(MAX_PENDING);
     s.pending.drain(..excess);
@@ -1093,12 +1132,11 @@ pub fn server_store(
 
 /// Server: answers A's batch with `m_i = r_i · m_A,i - m_B,i` and removes B's batch from the state.
 ///
-/// `a_key` is the server key of the account that asks, `b_key` that of the account whose batch is answered;
-/// advance both to `at_unix_s`, the server's clock, first. `r_i` comes from B's key of the day B's batch was
-/// made.
+/// `a_key` is the server key of the account that asks; advance it to `at_unix_s`, the server's clock, first.
+/// The `r_i` were computed from B's key of the day when B's batch arrived ([`server_store`]).
 ///
 /// Fails with `AuthFailed` if A's tag does not match, with `Expired` if A's day is not valid or if B's batch
-/// arrived more than `max_age_s` seconds ago or its day key is gone, with `StaleCounter` if no batch of B has
+/// arrived more than `max_age_s` seconds ago, with `StaleCounter` if no batch of B has
 /// this counter, and with `Malformed` for another pair, direction or number of entries.
 ///
 /// The application must store the returned state before it sends the answer, and only if the stored state
@@ -1106,7 +1144,6 @@ pub fn server_store(
 /// the same batch of B can be forced.
 pub fn server_eval(
     a_key: &ServerKey,
-    b_key: &ServerKey,
     s: &PetServerState,
     a: &InitiatorBatch,
     at_unix_s: u64,
@@ -1131,13 +1168,12 @@ pub fn server_eval(
     if at_unix_s.saturating_sub(from_b.received_unix_s) > u64::from(max_age_s) {
         return Err(Error::Expired);
     }
-    let k_r = r_key(b_key.day_key(from_b.day, at_unix_s)?);
     let values = a
         .values
         .iter()
         .zip(&from_b.m_b)
-        .enumerate()
-        .map(|(i, (&m_a, &m_b))| sub(mul(blinding(&k_r, &a.header, i, &from_b.salt), m_a), m_b))
+        .zip(from_b.r.0.iter())
+        .map(|((&m_a, &m_b), &r)| sub(mul(r, m_a), m_b))
         .collect();
     let mut s = s.clone();
     s.revision = s.revision.wrapping_add(1);

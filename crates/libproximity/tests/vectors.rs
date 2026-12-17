@@ -263,20 +263,22 @@ fn load(name: &str) -> Json {
 
 fn server_key(k_c: &Json, day: &Json) -> ServerKey {
     ServerKey::new(
-        PairKey::from_bytes(&[&[2, 0x19, 2, 0][..], &k_c.array::<32>()[..]].concat()).unwrap(),
+        PairKey::from_bytes(&[&[3, 0x19, 2, 0, 1][..], &k_c.array::<32>()[..]].concat()).unwrap(),
         day.u32(),
     )
     .unwrap()
 }
 
-/// Both chains of a vector file, before the first run.
+/// Both chains of a vector file, before the first run: direction 0, then direction 1. The key is the
+/// initiator's, who responds in direction 0; the chain keys do not depend on the role.
 fn chains(v: &Json, start: &str) -> (ChainKey, ChainKey) {
-    let k_ab = PairKey::from_channel(v["k_ab"].array());
+    let k_ab = PairKey::from_channel(v["k_ab"].array(), true);
     pet::chains(
         k_ab,
         v["pair_id"].array(),
         &v["config"].config(),
         v[start].u64(),
+        None,
     )
     .unwrap()
 }
@@ -328,13 +330,8 @@ fn chain() {
     assert_eq!(*dir0.export(), v["export_dir0_counter2"].hex());
     assert_eq!(key(&dir0), v["c2_dir0"].hex());
 
-    let c = v["client"].fields(&["started_exchange", "k_c", "day0", "export"]);
-    let client = Client::new(
-        chains(&v, "now_unix_s"),
-        c["started_exchange"].bool(),
-        server_key(&c["k_c"], &c["day0"]),
-    )
-    .unwrap();
+    let c = v["client"].fields(&["k_c", "day0", "export"]);
+    let client = Client::new(chains(&v, "now_unix_s"), server_key(&c["k_c"], &c["day0"])).unwrap();
     assert_eq!(*client.export(), c["export"].hex());
 }
 
@@ -440,11 +437,11 @@ fn server_and_finish(v: &Json, from_b: &ResponderBatch, question: &InitiatorBatc
     );
     let at = v["at_unix_s"].u64();
     let state = pet::server_store(&kb, &PetServerState::default(), from_b, at).unwrap();
-    assert_eq!(state.to_bytes(), v["state_after_store"].hex());
+    assert_eq!(*state.to_bytes(), v["state_after_store"].hex());
     let (answer, state) =
-        pet::server_eval(&ka, &kb, &state, question, at, v["max_age_s"].u32()).unwrap();
+        pet::server_eval(&ka, &state, question, at, v["max_age_s"].u32()).unwrap();
     assert_eq!(answer.as_bytes(), v["server_batch"].hex());
-    assert_eq!(state.to_bytes(), v["state_after_eval"].hex());
+    assert_eq!(*state.to_bytes(), v["state_after_eval"].hex());
     let mut a_chain = chains(v, "chain_start_unix_s").0;
     assert_eq!(u64::from(a_chain.direction()), v["direction"].u64());
     a_chain.advance(v["counter"].u64()).unwrap();
@@ -668,7 +665,13 @@ fn ake_and_registration() {
     // The server derives the pair_id from the transcript like the clients.
     let parsed = PairRegistration::from_bytes(reg.as_bytes()).unwrap();
     assert_eq!(parsed.pair_id(), v["pair_id"].array());
-    let claim = pet::claim(&key, &a, &b, &v["pair_id"].array());
+    let claim = pet::claim(
+        &key,
+        &a,
+        &b,
+        &PairKey::from_channel([0; 32], true),
+        &v["pair_id"].array(),
+    );
     assert_eq!(claim.as_bytes(), v["claim"].hex());
 }
 

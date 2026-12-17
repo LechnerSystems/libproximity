@@ -29,7 +29,7 @@ const PET: PetConfig = PetConfig {
     margin_m: 500,
     // One sticky slot per schedule slot, so a move shows in the next answer.
     slot_s: SCHEDULE,
-    canaries: 2,
+    canaries: 4,
     not_after_unix_s: AT + 86_400,
     min_interval_s: SCHEDULE,
     allow_unverified: true,
@@ -99,13 +99,18 @@ impl Drop for Db {
 /// The server key device `seed` shares with the server. Both sides start the ratchet on the same day.
 fn key(seed: u8) -> ServerKey {
     ServerKey::new(
-        PairKey::from_bytes(&[&[2, 0x19, 2, 0][..], &[seed; 32][..]].concat()).unwrap(),
+        PairKey::from_bytes(&[&[3, 0x19, 2, 0, 1][..], &[seed; 32][..]].concat()).unwrap(),
         DAY,
     )
     .unwrap()
 }
 
 /// The key seed of each account.
+/// A pair key of the initiator: a claim with it names the identities in the order given.
+fn as_initiator() -> PairKey {
+    PairKey::from_channel([0x11; 32], true)
+}
+
 fn seed(account: i64) -> u8 {
     [0x44, 0x22, 0x33][usize::try_from(account - 1).unwrap()]
 }
@@ -164,12 +169,17 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
         (pair_id, x_pair, y_pair, messages)
     } else {
         let messages = [X, Y].map(|a| {
-            pet::claim(&key(seed(a)), x_id, y_id, &CLAIMED)
+            pet::claim(&key(seed(a)), x_id, y_id, &as_initiator(), &CLAIMED)
                 .as_bytes()
                 .to_vec()
         });
-        let k = || PairKey::from_channel([0x11; 32]);
-        (CLAIMED, k(), k(), messages)
+        // X drew the key and sent it to Y.
+        (
+            CLAIMED,
+            PairKey::from_channel([0x11; 32], true),
+            PairKey::from_channel([0x11; 32], false),
+            messages,
+        )
     };
     let handle = |server: &mut Server, account, message: &[u8]| {
         if registration {
@@ -182,13 +192,13 @@ fn pair(server: &mut Server, registration: bool) -> Pair {
     // The same identity again binds nothing.
     assert_eq!(handle(server, X, &messages[0]).unwrap(), None);
     assert_eq!(handle(server, Y, &messages[1]).unwrap(), Some(pair_id));
-    let client = |k: PairKey, started, account| {
-        let chains = pet::chains(k, pair_id, &PET, AT).unwrap();
-        Client::new(chains, started, key(seed(account))).unwrap()
+    let client = |k: PairKey, account| {
+        let chains = pet::chains(k, pair_id, &PET, AT, None).unwrap();
+        Client::new(chains, key(seed(account))).unwrap()
     };
     Pair {
-        x: client(x_pair, true, X),
-        y: client(y_pair, false, Y),
+        x: client(x_pair, X),
+        y: client(y_pair, Y),
         ids,
         first: messages[0].clone(),
     }
@@ -385,7 +395,15 @@ fn a_restore_retires_the_pairs_bound_before() {
         Err(ServerError::Retired)
     ));
     // The pair_id is never bound again, neither by the old messages nor by new ones.
-    let claim = |a: i64| pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], &CLAIMED);
+    let claim = |a: i64| {
+        pet::claim(
+            &key(seed(a)),
+            &pair.ids[0],
+            &pair.ids[1],
+            &as_initiator(),
+            &CLAIMED,
+        )
+    };
     assert!(matches!(
         server.claim(X, &pair.first, now),
         Err(ServerError::Proximity(Error::AuthFailed))
@@ -396,7 +414,15 @@ fn a_restore_retires_the_pairs_bound_before() {
     ));
     assert_eq!(db.bytes(), before);
     // A new pair of the same accounts binds under the new epoch.
-    let fresh = |a: i64| pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], &[8; 16]);
+    let fresh = |a: i64| {
+        pet::claim(
+            &key(seed(a)),
+            &pair.ids[0],
+            &pair.ids[1],
+            &as_initiator(),
+            &[8; 16],
+        )
+    };
     assert_eq!(server.claim(X, fresh(X).as_bytes(), now).unwrap(), None);
     assert_eq!(
         server.claim(Y, fresh(Y).as_bytes(), now).unwrap(),
@@ -463,11 +489,6 @@ fn settings_out_of_range_are_refused() {
             pending_ttl_s: 0,
             ..CONFIG
         },
-        // A batch of B from just before midnight would outlive the key that gives its r.
-        Config {
-            grace_s: CONFIG.max_age_s - 1,
-            ..CONFIG
-        },
     ] {
         assert!(matches!(
             Server::open(&db.0, config),
@@ -483,9 +504,15 @@ fn a_waiting_claim_expires() {
     let pair = pair(&mut server, false);
     let ttl = u64::from(CONFIG.pending_ttl_s);
     let claim = |a: i64, pair_id: &PairId| {
-        pet::claim(&key(seed(a)), &pair.ids[0], &pair.ids[1], pair_id)
-            .as_bytes()
-            .to_vec()
+        pet::claim(
+            &key(seed(a)),
+            &pair.ids[0],
+            &pair.ids[1],
+            &as_initiator(),
+            pair_id,
+        )
+        .as_bytes()
+        .to_vec()
     };
     let count = |table: &str| -> i64 {
         Connection::open(&db.0)
@@ -549,7 +576,13 @@ fn only_the_bound_roles_are_accepted() {
         Err(ServerError::UnknownAccount)
     ));
     // z is not named in the claim of another pair of x and y.
-    let other = pet::claim(&key(seed(Z)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    let other = pet::claim(
+        &key(seed(Z)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &[7; 16],
+    );
     assert!(matches!(
         server.claim(Z, other.as_bytes(), now),
         Err(ServerError::Proximity(Error::AuthFailed))
@@ -558,6 +591,38 @@ fn only_the_bound_roles_are_accepted() {
     server
         .store_responder(X, out[0].responder.as_bytes(), now)
         .unwrap();
+}
+
+/// A waiting claim from someone outside the pair does not block the claims of the pair.
+#[test]
+fn a_stranger_cannot_block_a_claim() {
+    let db = Db::new("block");
+    let mut server = db.open();
+    let pair = pair(&mut server, false);
+    let pair_id = [9; 16];
+    // z names itself and y, which the library accepts from z, and waits for y.
+    let from_z = pet::claim(
+        &key(seed(Z)),
+        &pair.ids[2],
+        &pair.ids[1],
+        &as_initiator(),
+        &pair_id,
+    );
+    assert_eq!(server.claim(Z, from_z.as_bytes(), AT).unwrap(), None);
+    let honest = |a: i64| {
+        pet::claim(
+            &key(seed(a)),
+            &pair.ids[0],
+            &pair.ids[1],
+            &as_initiator(),
+            &pair_id,
+        )
+    };
+    assert_eq!(server.claim(X, honest(X).as_bytes(), AT).unwrap(), None);
+    assert_eq!(
+        server.claim(Y, honest(Y).as_bytes(), AT).unwrap(),
+        Some(pair_id)
+    );
 }
 
 #[test]
@@ -586,10 +651,22 @@ fn a_wrong_tag_changes_nothing() {
             .answer_initiator(X, &flip(out[0].initiator.as_bytes()), now)
             .map(drop),
     );
-    let other = pet::claim(&key(seed(X)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    let other = pet::claim(
+        &key(seed(X)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &[7; 16],
+    );
     refused(server.claim(X, &flip(other.as_bytes()), now).map(drop));
     // A message tagged with another account's key.
-    let foreign = pet::claim(&key(seed(Y)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    let foreign = pet::claim(
+        &key(seed(Y)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &[7; 16],
+    );
     refused(server.claim(X, foreign.as_bytes(), now).map(drop));
     assert_eq!(db.bytes(), before);
 }
@@ -609,7 +686,13 @@ fn every_handler_survives_bad_input() {
     let mut pair = pair(&mut server, true);
     slot(&mut server, &mut pair, 0, Some(VIENNA), Some(VIENNA));
     let out = next(&mut pair, 1);
-    let claim = pet::claim(&key(seed(X)), &pair.ids[0], &pair.ids[1], &[7; 16]);
+    let claim = pet::claim(
+        &key(seed(X)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &[7; 16],
+    );
     let valid: Vec<Vec<u8>> = vec![
         out[0].responder.as_bytes().to_vec(),
         out[0].initiator.as_bytes().to_vec(),

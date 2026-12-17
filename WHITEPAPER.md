@@ -179,7 +179,7 @@ Because d is at least 1000 m, the smallest side length a pair can use is about 1
 
 ### One run: a batch
 
-A run is one batch of n = K + C entries at one counter. Each entry i, counted from 0, is an independent instance of protocol 2 of the paper with masks of its own. C is the number of canary entries, from 1 to 16, and n is at most 32. Without canaries A could never detect a server that changes its answers, so C = 0 gives `InvalidConfig`. The recommended value is C = K. Three kinds of values fill the entries that hold no cell:
+A run is one batch of n = K + C entries at one counter. Each entry i, counted from 0, is an independent instance of protocol 2 of the paper with masks of its own. C is the number of canary entries, from K to 16, and n is at most 32. A server that changes every entry that is not a canary stays unnoticed with probability 1 / binom(K + C, K): with C = 1 that is one run in five for K = 4 and one in eight for K = 7, enough to hide a match. With C = K it is 1/70 and 1/3432. Fewer canaries than K therefore give `InvalidConfig`. Three kinds of values fill the entries that hold no cell:
 
 | Name | Value | Use |
 | --- | --- | --- |
@@ -244,7 +244,7 @@ The protocol needs no public-key cryptography. It needs only the PRF and arithme
 
 ### Sticky cells in layer 3
 
-B's chain stores the last cell B sent and the slot of the last decision about it. A slot has the length `slot_s`, a setting of the pair, and its number is B's Unix time divided by `slot_s`, rounded down. `responder_batch` keeps the stored cell for the rest of its slot, whatever the position. In a later slot it keeps the cell as long as a point within the margin of the position lies in it, and otherwise switches to the cell of the position. This is the rule of `Grid::snap_sticky` in layer 1. The margin test checks 128 points on the circle of radius margin around the position. A sample can only miss the old cell, and then B switches to the cell of its position, so detection still holds. A batch without a position leaves the stored cell as it is.
+B's chain stores the last cell B sent and the slot of the last decision about it. A slot has the length `slot_s`, a setting of the pair, and its number is B's Unix time divided by `slot_s`, rounded down. `responder_batch` keeps the stored cell for the rest of its slot, whatever the position. In a later slot it keeps the cell as long as a point within the margin of the position lies in it, and otherwise switches to the cell of the position. This is the rule of `Grid::snap_sticky` in layer 1. The margin test checks 128 points on the circle of radius margin around the position. A sample can only miss the old cell, and then B switches to the cell of its position, so detection still holds. A batch without a position leaves the stored cell as it is. After a new key exchange, `pet::chains` takes the previous responding chain (`previous`) and keeps its cell, its slot and the time of its last batch. Otherwise the first batch of the new chain would show the cell without the margin and without the minimum interval, and a peer that forces new key exchanges, for example with a wrong canary value, would see B's cell flip at a boundary each time and get an extra batch. With another `side_m` or `slot_s` only the time is kept. The application should not start a new key exchange automatically after `RunTampered`, and should space such exchanges out.
 
 B's cell therefore changes at most once per `slot_s`, and someone who sees it learns only that B crossed a boundary at some point during a slot. A's candidate set includes the margin, so A finds a peer within d while B keeps its previous cell in a later slot. Because `min_interval_s` is at least `slot_s`, every batch of B starts a new slot, so B never sends a cell it has left by more than the margin. With the client, A's result refers to B's batch of the previous slot of the schedule (section The client), so it describes where B was up to two `min_interval_s` earlier, about one when both devices tick at the same offset into their slots.
 
@@ -278,9 +278,9 @@ These rules are the project's own definitions. The proof in the paper does not c
 The server must know which account holds which role for a `pair_id`. Otherwise someone who knows a `pair_id` could use up a stored batch of B with a worthless batch, or block a direction for good with the largest counter value. The library derives the binding from messages that each client tags with its day key:
 
 - **Registration:** After a key exchange of purpose `Peer`, each client sends a `PairRegistration` (`pet::registration`): the identity keys of initiator and responder in role order, the `InitMsg`, the `RespMsg` without its HMAC field, the UTC day of its server key and a tag of that key. `server_register` checks the tag with the server key of the account the message arrived over. It checks that the identity key of this account is one of the two the registration names and that the two differ. It computes the transcript and the `pair_id` from the registration, exactly as the clients do. The first registration of a `pair_id` binds nothing, and the application stores it with its sender. When the other named identity sends a registration with the same content, the call returns a `PairBinding`: the `pair_id` and the fingerprints of initiator and responder. A registration from a third identity fails with `AuthFailed`, and one with other content fails with `Malformed`.
-- **Roles:** The initiator is the side that sent the `InitMsg`. In direction `0x00` the initiator responds. `PairBinding::responder_of(direction)` names the identity that sends the `ResponderBatch` of a direction, `initiator_of(direction)` the one that sends the `InitiatorBatch` and receives the answer. No client states the `pair_id` or a role, so registrations cannot contradict each other. A peer with an accomplice cannot bind a pair that names someone else, because a transcript with other identity keys gives another `pair_id`.
+- **Roles:** The initiator is the side that sent the `InitMsg`. In direction `0x00` the initiator responds. The `PairKey` carries the role (`PairKey::initiator`), and `pet::chains` returns the chain in which the side responds and the one in which it asks. No application states a role: if both sides asked in the same direction, they would ask with the same k1, and the server would read the difference of their cells from `m_A,i - m_A',i`. `PairBinding::responder_of(direction)` names the identity that sends the `ResponderBatch` of a direction, `initiator_of(direction)` the one that sends the `InitiatorBatch` and receives the answer. No client states the `pair_id` or a role, so registrations cannot contradict each other. A peer with an accomplice cannot bind a pair that names someone else, because a transcript with other identity keys gives another `pair_id`.
 - **Once:** A `pair_id` that is already bound is never bound again. The library stores no bindings: the application passes whether the `pair_id` is bound, and a bound one fails with `AuthFailed`.
-- **Claim:** A pair key from an existing channel has no transcript the server could check (section Existing channel as an alternative). Each client then sends a `PairClaim` (`pet::claim`): the identity keys of initiator and responder in role order, the `pair_id`, the day and a tag. `server_claim` runs the same checks and binds once both named identities sent the same claim. A claimed `pair_id` is not derived from the identities. A peer that knows it can bind it together with an accomplice before the honest partner claims it, and the partner's claim then fails. The peer already holds the pair key and gains nothing else, so this is a denial of service only.
+- **Claim:** A pair key from an existing channel has no transcript the server could check (section Existing channel as an alternative). Each client then sends a `PairClaim` (`pet::claim`): the identity keys of initiator and responder in role order, the `pair_id`, the day and a tag. The role of the pair key puts the two identities in order, so two sides that took the same role send different claims and the pair is never bound. `server_claim` runs the same checks and binds once both named identities sent the same claim. A claimed `pair_id` is not derived from the identities. Anyone who knows it can send a claim that names the sender's own identity and another one. A server that keeps one waiting claim per `pair_id` and sender, as the reference server does, does not let such a claim block the honest ones. A peer that knows the `pair_id` can still bind it together with an accomplice before the honest partner claims it, and the partner's claim then fails. The peer already holds the pair key and gains nothing else, so this is a denial of service only.
 
 The application on the server still has three duties:
 
@@ -317,7 +317,7 @@ The server keeps one `PetServerState` per `pair_id` and direction. Each batch of
 - **Stale replica:** A replica that lags behind returns a state from before the last answer. The conditional write then fails, as long as it goes to the primary.
 - **Rollback or restore:** A database that is rolled back or restored from a backup brings answered batches back, and the revision cannot show that. After a restore the application retires every pair whose state could have changed since the backup: it discards the state, refuses further batches for that `pair_id`, and both parties run a new key exchange.
 
-The server also stores when each batch of B arrived and answers it only up to a maximum age `max_age_s` that the application sets. There is no default value. A peer therefore cannot test against an old position or save up batches: the state holds up to 32 open batches, and without the limit A could work through them later in one burst. With the client, `max_age_s` must be at least `2 · min_interval_s` (section The client). The server's `grace_s` must be at least `max_age_s`: the server computes r with B's key of the day of the batch, so a batch from just before midnight needs the key of the previous day for as long as it can be answered. Otherwise runs fail every night with `Expired`. With `grace_s` at most 3600 s, the client's `min_interval_s` is then at most 1800 s. The reference server refuses a configuration that breaks this. A restored state also yields nothing once its batches are older than this age. The revision, the arrival time and the maximum age are the project's own definitions.
+The server also stores when each batch of B arrived and answers it only up to a maximum age `max_age_s` that the application sets. There is no default value. A peer therefore cannot test against an old position or save up batches: the state holds up to 32 open batches, and without the limit A could work through them later in one burst. With the client, `max_age_s` must be at least `2 · min_interval_s` (section The client). `server_store` computes the `r_i` of a batch with B's key of its day when the batch arrives and keeps them in the state until the answer. The answer therefore needs no day key, and `max_age_s` does not depend on `grace_s`. A restored state also yields nothing once its batches are older than this age. The revision, the arrival time and the maximum age are the project's own definitions.
 
 ### Query budget
 
@@ -469,7 +469,7 @@ Two ways let people detect a swapped key, and both lead to a verified peer. `ake
 
 `own_digits` is meant for the own key. The library cannot stop an application from computing the block of a peer's key with `own_digits`, and it cannot see where typed digits came from. A verified status therefore depends on the application asking the person to type the digits read from the peer's screen. `identity::safety_number` gives 60 digits that are the same on both sides, from a hash over both fingerprints, so it holds neither block and copying it gives nothing to type. It is for display only and never leads to a verified status.
 
-The exchange carries the status into the `PairKey` (`PairKey::peer_verified`), and the chains take it over (`ChainKey::peer_verified`). An unverified peer is accepted by the key exchange, but `pet::chains` starts chains for it only with `allow_unverified` in the `PetConfig`, so an application allows such a pair explicitly. A `PairKey` from `PairKey::from_channel`, from an existing channel, is unverified and has the purpose `Peer`. `PairKey::export` writes the purpose and the verification with the key, and `PairKey::from_bytes` reads both back, so an import cannot turn `k_C` into a pair key.
+The exchange carries the status into the `PairKey` (`PairKey::peer_verified`), and the chains take it over (`ChainKey::peer_verified`). An unverified peer is accepted by the key exchange, but `pet::chains` starts chains for it only with `allow_unverified` in the `PetConfig`, so an application allows such a pair explicitly. A `PairKey` from `PairKey::from_channel`, from an existing channel, is unverified and has the purpose `Peer`. `PairKey::from_channel` takes the role too: the side that drew `k_AB` and sent it is the initiator. `PairKey::export` writes the purpose, the verification and the role with the key, and `PairKey::from_bytes` reads them back, so an import cannot turn `k_C` into a pair key or change the role.
 
 The block of one identity key: `h_1 = SHA-512("libproximity/v1/safety-number" ‖ fp)` and `h_i = SHA-512(h_{i-1} ‖ fp)` up to `h_5200`, where fp is the fingerprint. The first 30 bytes of `h_5200` form six numbers of 5 bytes each, big-endian. Each is reduced modulo 100,000 and written with five digits. The safety number: the two fingerprints sorted as byte strings, `fp_1 ≤ fp_2`, `h_1 = SHA-512("libproximity/v2/safety-number" ‖ fp_1 ‖ fp_2)` and `h_i = SHA-512(h_{i-1} ‖ fp_1 ‖ fp_2)` up to `h_5200`, then twelve numbers from the first 60 bytes in the same way.
 
@@ -479,7 +479,7 @@ The application pins the identity key of each contact. `identity::check_pin(pinn
 
 ### Existing channel as an alternative
 
-If the application already has an end-to-end encrypted channel, a device can send `k_AB` over it as 32 random bytes. The key is then as well protected as that channel. No exchange derives the `pair_id` in this case. The sending device draws 16 random bytes for it and sends them along. A `pair_id` that the sender picks on purpose does not weaken the equality test, because r also depends on the salt that the responding device draws for every batch (see Same r in two pairs). Such a pair key counts as unverified (section Checking identity keys), and the server binds the pair through a `PairClaim`, which a peer with an accomplice can block (section Binding to accounts). For the Signal protocol with PQXDH, the specification (revision 3) says this means: protection against "harvest now, decrypt later", but no quantum-safe authentication and no protection against active attackers with a quantum computer.
+If the application already has an end-to-end encrypted channel, a device can send `k_AB` over it as 32 random bytes. The key is then as well protected as that channel. No exchange derives the `pair_id` in this case. The sending device draws 16 random bytes for it and sends them along, and it takes the role of the initiator (`PairKey::from_channel` with `drew_key`). A `pair_id` that the sender picks on purpose does not weaken the equality test, because r also depends on the salt that the responding device draws for every batch (see Same r in two pairs). Such a pair key counts as unverified (section Checking identity keys), and the server binds the pair through a `PairClaim`, which a peer with an accomplice can block (section Binding to accounts). For the Signal protocol with PQXDH, the specification (revision 3) says this means: protection against "harvest now, decrypt later", but no quantum-safe authentication and no protection against active attackers with a quantum computer.
 
 ### Release signature
 
@@ -581,7 +581,9 @@ ake::respond(purpose: Purpose, own: &SecretBundle, own_signed: &SignedBundle, ow
              peer_signed: &SignedBundle, msg: &InitMsg, now_unix_s: u64) -> Result<(RespState, RespMsg), Error>   // B
 ake::finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, ConfirmMsg), Error>   // A, the pair_id comes from the exchange
 ake::confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error>           // B
-PairKey::from_channel(k: [u8; 32]) -> PairKey   // k_AB from an existing channel: purpose Peer, unverified
+PairKey::from_channel(k: [u8; 32], drew_key: bool) -> PairKey   // k_AB from an existing channel: purpose Peer, unverified,
+                                                                // initiator on the side that drew it
+PairKey::initiator(&self) -> bool
 PairKey::export(&self) -> Zeroizing<Vec<u8>>, PairKey::from_bytes(bytes: &[u8]) -> Result<PairKey, Error>   // with purpose and verification
 PairKey::purpose(&self) -> Purpose             // Peer for k_AB, Server for k_C
 PairKey::peer_verified(&self) -> bool          // the exchange ran with a verified Peer
@@ -590,8 +592,9 @@ PairKey::peer_verified(&self) -> bool          // the exchange ran with a verifi
 PetConfig { side_m: u32, radius_m: u32, margin_m: u32, slot_s: u32, canaries: u8, not_after_unix_s: u64, min_interval_s: u32,
             allow_unverified: bool }
 PetConfig::max_candidates(&self) -> Result<u8, Error>                 // K, InvalidConfig for settings out of range
-pet::chains(k_ab: PairKey, pair_id: PairId, config: &PetConfig, now_unix_s: u64)
-    -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB of purpose Peer, one chain per direction, at most 30 days
+pet::chains(k_ab: PairKey, pair_id: PairId, config: &PetConfig, now_unix_s: u64, previous: Option<&ChainKey>)
+    -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB of purpose Peer: (respond, ask) by its role,
+                                                                      // previous: old responding chain, at most 30 days
 ChainKey::counter(&self) -> u64, ChainKey::direction(&self) -> u8, ChainKey::not_after_unix_s(&self) -> u64
 ChainKey::entries(&self) -> usize                                     // n = K + C
 ChainKey::peer_verified(&self) -> bool, ChainKey::tampered(&self) -> bool
@@ -607,7 +610,7 @@ pet::initiator_batch(chain: &mut ChainKey, key: &ServerKey, p: Option<LatLng>, n
     -> Result<InitiatorBatch, Error>                                  // A, one batch per counter
 pet::server_store(b_key: &ServerKey, s: &PetServerState, b: &ResponderBatch, at_unix_s: u64)
     -> Result<PetServerState, Error>                                  // server, checks the tag, rejects old counters, keeps the time of arrival
-pet::server_eval(a_key: &ServerKey, b_key: &ServerKey, s: &PetServerState, a: &InitiatorBatch, at_unix_s: u64, max_age_s: u32)
+pet::server_eval(a_key: &ServerKey, s: &PetServerState, a: &InitiatorBatch, at_unix_s: u64, max_age_s: u32)
     -> Result<(ServerBatch, PetServerState), Error>                   // server, consumes B's batch, Expired beyond max_age_s
 PetServerState::revision(&self) -> u64                                // raised by every change, for the conditional write
 PetServerState::last_counter(&self) -> u64, PetServerState::pending(&self) -> Vec<u64>   // counters of B's open batches
@@ -616,7 +619,8 @@ pet::finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error>   // A
 ResponderBatch::from_bytes(bytes: &[u8]) -> Result<ResponderBatch, Error>, ResponderBatch::as_bytes(&self) -> &[u8]   // InitiatorBatch, ServerBatch likewise
 pet::registration(key: &ServerKey, initiator: &IdentityKey, responder: &IdentityKey, init: &InitMsg, resp: &RespMsg)
     -> PairRegistration                                               // client, after an exchange of purpose Peer
-pet::claim(key: &ServerKey, initiator: &IdentityKey, responder: &IdentityKey, pair_id: &PairId) -> PairClaim   // client, key from an existing channel
+pet::claim(key: &ServerKey, own: &IdentityKey, peer: &IdentityKey, k_ab: &PairKey, pair_id: &PairId) -> PairClaim
+                                                                      // client, key from an existing channel, order by the key's role
 pet::server_register(key: &ServerKey, sender: &IdentityKey, reg: &PairRegistration, at_unix_s: u64,
                      earlier: Option<(&PairRegistration, &IdentityKey)>, already_bound: bool)
     -> Result<Option<PairBinding>, Error>                             // server, binds once both named identities sent the same registration
@@ -628,7 +632,8 @@ PairClaim::from_bytes(bytes: &[u8]) -> Result<PairClaim, Error>, PairClaim::pair
 PairBinding::responder_of(&self, direction: u8) -> Option<[u8; 48]>, PairBinding::initiator_of(&self, direction: u8) -> Option<[u8; 48]>
 
 // pairing::pet::client: both directions of one pair on a fixed schedule
-Client::new(chains: (ChainKey, ChainKey), started_exchange: bool, key: ServerKey) -> Result<Client, Error>
+Client::new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error>   // the chains as pet::chains returns them
+Client::responding_chain(&self) -> &ChainKey                          // pass to pet::chains as previous after a new key exchange
 Client::tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error>   // one ResponderBatch and one InitiatorBatch per slot,
                                                                                           // and candidates_dropped
 Client::process(&mut self, m: &ServerBatch, on_result: impl FnOnce(bool)) -> Result<(), Error>   // the result goes to the callback only
@@ -668,9 +673,9 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
-#define LP_SECRET_KEY        3   /* k_AB: its export (36 bytes) or 32 bytes from another channel */
+#define LP_SECRET_KEY        3   /* k_AB: its export, 37 bytes; a key from another channel comes through lp_secret_from_channel */
 #define LP_SECRET_SERVER_KEY 4   /* the daily server key of the equality test */
-#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 36 bytes */
+#define LP_SECRET_SERVER_EXCHANGE_KEY 5   /* k_C from a key exchange of purpose LP_PURPOSE_SERVER: its export, 37 bytes */
 
 #define LP_PURPOSE_PEER    1   /* two parties agree on a pair key */
 #define LP_PURPOSE_SERVER  2   /* a client and the server agree on the key behind the server key */
@@ -681,12 +686,15 @@ typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of th
 #define LP_PEER_DIGITS     3   /* the proof is the 30-digit block typed from the peer's screen, UTF-8, spaces ignored */
 
 /* secrets. lp_secret_import loads what lp_secret_export returned. kind is one of the LP_SECRET_ values, any
-   other value gives InvalidConfig (2). A pair key from another channel is loaded as 32 bytes with
-   LP_SECRET_KEY. An exported key (36 bytes) carries its purpose and whether its peer was verified; kind must
-   name the same purpose, LP_SECRET_KEY for k_AB and LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise
-   InvalidKey (5). */
+   other value gives InvalidConfig (2). An exported key (37 bytes) carries its purpose, whether its peer was
+   verified and its role; kind must name the same purpose, LP_SECRET_KEY for k_AB and
+   LP_SECRET_SERVER_EXCHANGE_KEY for k_C, otherwise InvalidKey (5). lp_secret_from_channel loads k_AB from an
+   existing end-to-end encrypted channel: 32 bytes one side drew and sent there. drew_key is 1 on that side,
+   which takes the role of the initiator, and 0 on the other; another value gives InvalidConfig (2). Such a key
+   counts as unverified. */
 
 int32_t lp_secret_import(uint8_t kind, const uint8_t *secret, size_t secret_len, lp_secret **secret_out);
+int32_t lp_secret_from_channel(const uint8_t key[32], uint8_t drew_key, lp_secret **secret_out);
 int32_t lp_secret_export(const lp_secret *secret, lp_buffer *secret_out);   /* store the bytes like a key */
 void    lp_secret_free(lp_secret *secret);
 
@@ -756,8 +764,8 @@ int32_t lp_pet_server_key_day(const lp_secret *server_key, uint32_t *day_out);
 /* private equality test */
 
 /* Settings of the chains of a pair, no default values. Every field but allow_unverified enters the chain keys and
-   must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries 1 to 16, K
-   (lp_pet_max_candidates) recommended; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
+   must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
+   (lp_pet_max_candidates) to 16; not_after_unix_s after the start and at most 30 days later; slot_s not 0;
    min_interval_s at least slot_s. allow_unverified 1 starts chains from a key whose peer was not verified, 0
    refuses them with InvalidConfig (2); other values give InvalidConfig. */
 typedef struct {
@@ -774,11 +782,13 @@ typedef struct {
 /* K, the largest number of candidate cells of the settings. A batch has K + canaries entries.
    InvalidConfig (2) for settings out of range. */
 int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
-/* Takes the pair key out of k_ab: the handle is used up and must still be freed. The chain of direction 0 is for
-   runs in which the side that started the key exchange responds. A key of purpose LP_PURPOSE_SERVER gives
-   InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key. */
+/* Takes the pair key out of k_ab: the handle is used up and must still be freed. respond_out is the chain in which
+   this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
+   direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
+   batch the new one keeps, else NULL. A key of purpose LP_PURPOSE_SERVER gives InvalidConfig (2). On an error, for
+   example InvalidConfig (2), k_ab keeps the key. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
-                      lp_chain **dir0_out, lp_chain **dir1_out);
+                      const lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. RunTampered (16)
    on a tampered chain. On an error the chain stays as it was. */
 int32_t lp_pet_chain_advance(lp_chain *chain, uint64_t to_ctr);
@@ -809,10 +819,11 @@ int32_t lp_pet_initiator_batch(lp_chain *chain, const lp_secret *server_key, boo
    is not larger. */
 int32_t lp_pet_server_store(const lp_secret *b_key, const uint8_t *state, size_t state_len,
                             const uint8_t *b_batch, size_t b_len, uint64_t at_unix_s, lp_buffer *state_out);
-/* Server. a_key, b_key: server keys of the two accounts, advanced to at_unix_s. A batch from B that arrived more
-   than max_age_s seconds before at_unix_s gives Expired (11). Save state_out before the answer goes out, and only
-   if the stored state still has the revision of state. */
-int32_t lp_pet_server_eval(const lp_secret *a_key, const lp_secret *b_key, const uint8_t *state, size_t state_len,
+/* Server. a_key: server key of A's account, advanced to at_unix_s. The state holds the r of B's batch from
+   lp_pet_server_store. A batch from B that arrived more than max_age_s seconds before at_unix_s gives Expired (11).
+   Save state_out before the answer goes out, and only if the stored state still has the revision of state. Store
+   the state like a key. */
+int32_t lp_pet_server_eval(const lp_secret *a_key, const uint8_t *state, size_t state_len,
                            const uint8_t *a_batch, size_t a_len, uint64_t at_unix_s, uint32_t max_age_s,
                            lp_buffer *batch_out, lp_buffer *state_out);
 /* Server. Number of changes of a state so far, 0 for an empty one. */
@@ -831,9 +842,11 @@ int32_t lp_pet_finish(lp_chain *chain, const uint8_t *server_batch, size_t len, 
 int32_t lp_pet_registration(const lp_secret *server_key, const uint8_t *initiator_id, size_t initiator_len,
                             const uint8_t *responder_id, size_t responder_len, const uint8_t *init_msg, size_t init_len,
                             const uint8_t *resp_msg, size_t resp_len, lp_buffer *registration_out);
-/* Client, for a pair key from an existing channel. Both clients name the same initiator and responder. */
-int32_t lp_pet_claim(const lp_secret *server_key, const uint8_t *initiator_id, size_t initiator_len,
-                     const uint8_t *responder_id, size_t responder_len, const uint8_t pair_id[16], lp_buffer *claim_out);
+/* Client, for a pair key from an existing channel. own_id is this client's identity key, peer_id the other side's;
+   the role of k_ab, which stays in its handle, puts them in order. If both sides took the same role, the server
+   never binds the pair. */
+int32_t lp_pet_claim(const lp_secret *server_key, const uint8_t *own_id, size_t own_len, const uint8_t *peer_id,
+                     size_t peer_len, const lp_secret *k_ab, const uint8_t pair_id[16], lp_buffer *claim_out);
 /* Server. The pair_id under which to store a registration or claim and to look up an earlier one. */
 int32_t lp_pet_registration_pair_id(const uint8_t *registration, size_t len, uint8_t pair_id_out[16]);
 int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_out[16]);
@@ -886,7 +899,7 @@ All numbers are big-endian. Every format starts with a version byte and a type b
 | `ReleaseSignature` | Version `0x02` · suite · type `0x0A` · ECDSA signature 96 B · ML-DSA-87 signature 4627 B | 4726 B |
 | `LimitState` | Version `0x02` · type `0x0B` · end of lockout i64 · first accepted position: flag 1 B, then time i64 if the flag is 1 · last position: flag 1 B, then cell and time i64 if the flag is 1 · count u16, then per own cell: cell, time i64 · count u16, then per query: target 16 B, cell, time i64 | variable |
 | `SybilState` | Version `0x01` · type `0x0C` · count u16, then per account: account 16 B, time i64 | 4 B + 24 B per account |
-| `PetServerState` | Version `0x02` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · revision u64 · count 1 B, then per open batch of B: counter u64, day u32, time of arrival u64, salt 16 B, n 1 B, n × value `m_B` 5 B | 37 B + (37 + 5n) B per open batch |
+| `PetServerState` | Version `0x03` · type `0x0D` · flag 1 B, 1 once the state is bound to a pair · `pair_id` 16 B · direction 1 B · highest counter u64 · revision u64 · count 1 B, then per open batch of B: counter u64, time of arrival u64, n 1 B, n × value `m_B` 5 B, n × `r_i` 5 B | 37 B + (17 + 10n) B per open batch |
 | `SecretBundle` | Version `0x01` · suite · type `0x0E` · P-384 secret key 48 B · ML-KEM-1024 seed 64 B | 115 B |
 | `IdentitySecret` | Version `0x01` · suite · type `0x0F` · P-384 secret key 48 B · ML-DSA-87 seed 32 B | 83 B |
 | `ChainKey` | Version `0x04` · type `0x10` · `pair_id` 16 B · direction 1 B · `side_m` u32 · `radius_m` u32 · `margin_m` u32 · `slot_s` u32 · K 1 B · C 1 B · `not_after` u64 · minimum interval u32 · time of the last batch u64 · last cell u32 · its slot u64 · counter u64 · flags 1 B (1 the counter has given its batch, 2 tampered, 4 peer verified, 8 has a last cell) · chain key 32 B | 110 B |
@@ -898,9 +911,9 @@ All numbers are big-endian. Every format starts with a version byte and a type b
 | `ServerKey` | Version `0x02` · type `0x16` · day u32 · day key 32 B · flag 1 B, then the key of the previous day 32 B and the end of its grace period u64 if the flag is 1 | 39 B or 79 B |
 | `PairClaim` | Version `0x02` · suite · type `0x17` · `IdentityKey` of the initiator 2692 B · `IdentityKey` of the responder 2692 B · `pair_id` 16 B · day u32 · tag 32 B | 5,439 B |
 | `Client` | Version `0x03` · type `0x18` · `ChainKey` in which the device responds 110 B · `ChainKey` in which it asks 110 B · `ServerKey` 39 B or 79 B | 261 B or 301 B |
-| `PairKey` | Version `0x02` · type `0x19` · purpose (1 `Peer`, 2 `Server`) · 1 if the peer was verified, else 0 · key 32 B | 36 B |
+| `PairKey` | Version `0x03` · type `0x19` · purpose (1 `Peer`, 2 `Server`) · 1 if the peer was verified, else 0 · 1 if this side is the initiator, else 0 · key 32 B | 37 B |
 
-Formats in version 1: `IdentityKey`, `PublicBundle`, `InitMsg`, `RespMsg`, `ConfirmMsg`, `SybilState`, `SecretBundle`, `IdentitySecret` and `StickyCell`. Version 2: `SignedBundle`, `ReleaseSignature`, `LimitState`, `PetServerState`, the formats of types `0x12` to `0x17` and `PairKey`. Version 3: `Client`. Version 4: `ChainKey`. The formats of layer 3 and the two signature formats accept only their current version, so no attacker can force a receiver back to an older one. The types `0x06` to `0x08` of version 1 of the equality test are no longer used.
+Formats in version 1: `IdentityKey`, `PublicBundle`, `InitMsg`, `RespMsg`, `ConfirmMsg`, `SybilState`, `SecretBundle`, `IdentitySecret` and `StickyCell`. Version 2: `SignedBundle`, `ReleaseSignature`, `LimitState` and the formats of types `0x12` to `0x17`. Version 3: `Client`, `PetServerState` and `PairKey`. Version 4: `ChainKey`. The formats of layer 3 and the two signature formats accept only their current version, so no attacker can force a receiver back to an older one. The types `0x06` to `0x08` of version 1 of the equality test are no longer used.
 
 The batches, `PairRegistration` and `PairClaim` go over the network. The application stores the other formats from type `0x0B` on: `LimitState`, `SybilState`, `StickyCell` and `PetServerState` on the server, `SecretBundle`, `IdentitySecret`, `ChainKey`, `ServerKey` and `Client` as secrets on the device, and `ServerKey` also on the server. In `LimitState`, `SybilState` and `StickyCell` a cell is one length byte followed by its MGRS reference, and times are seconds since 1970 as i64. The time of arrival in `PetServerState` and the times in `ChainKey` and `ServerKey` are u64. The day is the UTC day of the sender's server key, `floor(unix_s / 86400)`.
 
@@ -913,7 +926,7 @@ A new format version gets a new version byte and a new `domain_sep`.
 | Error | Code | Example |
 | --- | --- | --- |
 | `InvalidCoordinate` | 1 | Latitude outside ±90°, `NaN`, position outside the UTM range |
-| `InvalidConfig` | 2 | Bands not ascending, a threshold of the limits is missing, a side length outside 1000 m to 20 km, a detection radius below 1000 m, `(d + margin) · σ_max` above `0.9 · s`, more than 16 canaries or K + C above 32, a chain with `slot_s` 0, a minimum interval below `slot_s`, or an end not after the start or more than 30 days ahead, `grace_s` above 3600, a client whose two chains differ or whose `min_interval_s` is below 3 s |
+| `InvalidConfig` | 2 | Bands not ascending, a threshold of the limits is missing, a side length outside 1000 m to 20 km, a detection radius below 1000 m, `(d + margin) · σ_max` above `0.9 · s`, fewer canaries than K or more than 16, K + C above 32, a chain with `slot_s` 0, a minimum interval below `slot_s`, or an end not after the start or more than 30 days ahead, `grace_s` above 3600, a client whose two chains differ or whose `min_interval_s` is below 3 s |
 | `Malformed` | 3 | Message too short, wrong type, value not smaller than p, batches from A and B with different numbers of entries, another pair or direction than the state's |
 | `UnsupportedVersion` | 4 | Unknown version byte |
 | `InvalidKey` | 5 | ML-KEM key fails the check per FIPS 203 section 7.2, curve point fails the check per SP 800-56A |
@@ -982,13 +995,13 @@ All packages are built in CI from the same commit. The NuGet, Maven and npm pack
 - A short comparison code for identity keys is not offered. Without an extra commitment round like ZRTP, an attacker in the middle can make two short codes match.
 - A verified status depends on people. The library cannot see whether a scanned fingerprint or typed digits really came from the peer's screen, and an application that sets `allow_unverified` lets unverified pairs run. Most people do not compare keys. For them the statement that the server learns no location does not hold: a server that delivers the identity keys can swap them and learns both pair keys. Key transparency would help and is not part of the library. The safety number is for display only and never verifies a key. After `KeyChanged` the library cannot stop an application that accepts the new key without a new check.
 - Version 1 did not authenticate the messages of the equality test. Mitigated: every batch carries a tag of its sender's day key, and the server derives the `pair_id` and the roles from the registrations. The application must still check each batch with the key of the account that holds the role, store the registrations and claims, and refuse a bound `pair_id`. Without that, someone who knows a `pair_id` can use up batches or block a direction.
-- A claimed `pair_id` from an existing channel is not derived from the identities. A peer with an accomplice can bind it first and so block its honest partner. This is a denial of service only.
+- A claimed `pair_id` from an existing channel is not derived from the identities. A peer with an accomplice can bind it first and so block its honest partner. Without an accomplice, one account can block the pair until its claim expires, but only on a server that keeps one waiting claim per `pair_id`; the reference server keeps one per sender. This is a denial of service only.
 - The server sees the metadata of the equality test: the `pair_id`, direction, counter, day, number of entries and salt of every batch, and when and how often a pair tests. With the binding to accounts it knows which accounts are paired. With the client the timing and size of the batches are fixed. The locations and the result stay hidden from it.
 - No standard is known for the private proximity test. Layer 3 relies on a peer-reviewed paper from 2011. The protocol does not protect when the server colludes with one side.
 - A server that colludes with one side includes the operator itself. An operator that controls an account paired with a user holds both roles and learns that user's cell in every run. The library cannot tell such an account from any other.
 - The equality test of the paper assumes a server that follows the protocol. A server that adds a value δ to `m_A,i` before it answers makes A test the cell `a_i + δ` in that entry: A reads a match when `b = a_i + δ`. A server that also learns the result can test where B is relative to A. Mitigated by the canaries, which detect but do not prevent this: A detects each shifted entry with probability C/n and a shift of every entry always. Every pair has at least one canary. A detected change names no culprit, because a malicious B can make a canary fail too, and it ends the pair until a new key exchange. A server or a peer can use this to force new key exchanges.
 - That the server does not learn the result holds for the messages of the test only. If the application acts differently after a match, for example sends a request only after a match, the server reads the result from that. The application must send the batches of every slot and behave the same toward the server whatever the result (section Reacting to a match).
-- Version 1 did not ratchet the server key, so someone who captured it later could compute r for old runs. Mitigated by the daily ratchet: a captured day key gives no key of an earlier day, apart from the previous day during the grace period. It still gives every later day until the key is renewed. The locations then remain masked by k1 and k2. The ratchet only protects old days if the old keys are really gone: a server that stores its keys in a database keeps them in backups, the journal or the write-ahead log and old row versions. The effect is small, because r alone reveals no location.
+- Version 1 did not ratchet the server key, so someone who captured it later could compute r for old runs. Mitigated by the daily ratchet: a captured day key gives no key of an earlier day, apart from the previous day during the grace period. It still gives every later day until the key is renewed. The locations then remain masked by k1 and k2. The ratchet only protects old days if the old keys are really gone: a server that stores its keys in a database keeps them in backups, the journal or the write-ahead log and old row versions. The effect is small, because r alone reveals no location. The state keeps the `r_i` of each open batch until its answer; they belong to that one batch, and the state is stored like a key.
 - A malicious B can write a different cell into each entry and make A read a match. If B sees how A reacts, for example a message or a visible change in the app, B learns whether one of A's candidates was among the cells it sent and so tests A's cells. A false "nearby" can also serve social engineering. The application should not show B how A reacts to a match.
 - SP 800-227 lists the authenticated exchange as an example, not as an approved protocol of its own. The format of the confirmation data is described there for one KEM step. Applying it to three steps is the project's own adaptation.
 - The signatures bind the KEM keys to an identity key. The application must establish who an identity key belongs to. If it does not, an active server can swap identity keys and read along. The application also handles revocation before expiry.

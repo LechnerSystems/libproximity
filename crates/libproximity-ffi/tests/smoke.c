@@ -29,11 +29,11 @@ static int make_side(side *s) {
 
 /* A server key from fixed bytes. A real one comes from a key exchange of purpose LP_PURPOSE_SERVER. */
 static lp_secret *server_key(uint8_t fill) {
-    /* The export of k_C: version 2, type 0x19, purpose LP_PURPOSE_SERVER, unverified, the key. */
-    uint8_t bytes[36];
+    /* The export of k_C: version 3, type 0x19, purpose LP_PURPOSE_SERVER, unverified, the role, the key. */
+    uint8_t bytes[37];
     lp_secret *k_c = NULL, *key = NULL;
     memset(bytes, fill, sizeof bytes);
-    bytes[0] = 2; bytes[1] = 0x19; bytes[2] = LP_PURPOSE_SERVER; bytes[3] = 0;
+    bytes[0] = 3; bytes[1] = 0x19; bytes[2] = LP_PURPOSE_SERVER; bytes[3] = 0; bytes[4] = 1;
     if (lp_secret_import(LP_SECRET_SERVER_EXCHANGE_KEY, bytes, sizeof bytes, &k_c) != 0) return NULL;
     if (lp_pet_server_key_new(k_c, (uint32_t)(NOW / 86400), &key) != 0) key = NULL;
     lp_secret_free(k_c);
@@ -126,12 +126,24 @@ int main(void) {
                                alice.id.ptr, alice.id.len, false, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
     if (memcmp(bound_pair, pair_id, 16) != 0 || memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 36;
 
-    /* Alice started the exchange, so Bob responds in direction 1 and Alice asks. */
+    /* A pair key from an existing channel: Alice drew it, so the claim names her as the initiator. */
+    uint8_t channel[32];
+    memset(channel, 9, sizeof channel);
+    lp_secret *channel_key = NULL;
+    lp_buffer claim = {0};
+    if (lp_secret_from_channel(channel, 2, &channel_key) != 2) return 37;
+    if (lp_secret_from_channel(channel, 1, &channel_key) != 0) return 37;
+    if (lp_pet_claim(alice_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, channel_key, pair_id, &claim) != 0) return 38;
+    lp_buffer_free(claim);
+    lp_secret_free(channel_key);
+
+    /* Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
+       which it responds first. */
     lp_pet_config pet = {4000, 1000, 500, 60, 0, NOW + 86400, 60, 0};
     if (lp_pet_max_candidates(&pet, &pet.canaries) != 0 || pet.canaries == 0) return 40;
-    lp_chain *alice_dir0 = NULL, *alice_chain = NULL, *bob_dir0 = NULL, *bob_chain = NULL;
-    if (lp_pet_chains(alice_key, pair_id, &pet, NOW, &alice_dir0, &alice_chain) != 0) return 41;
-    if (lp_pet_chains(bob_key, pair_id, &pet, NOW, &bob_dir0, &bob_chain) != 0) return 41;
+    lp_chain *alice_respond = NULL, *alice_chain = NULL, *bob_ask = NULL, *bob_chain = NULL;
+    if (lp_pet_chains(alice_key, pair_id, &pet, NOW, NULL, &alice_respond, &alice_chain) != 0) return 41;
+    if (lp_pet_chains(bob_key, pair_id, &pet, NOW, NULL, &bob_chain, &bob_ask) != 0) return 41;
     uint64_t counter = 0, not_after = 0;
     uint8_t direction = 0, entries = 0;
     bool verified = false, tampered = true;
@@ -151,7 +163,7 @@ int main(void) {
     if (lp_pet_server_pending(server.ptr, server.len, &pending) != 0 || pending.len != 8 || pending.ptr[7] != 1) return 48;
     if (lp_pet_chain_advance(alice_chain, 1) != 0) return 49;
     if (lp_pet_initiator_batch(alice_chain, alice_srv, true, 48.2100, 16.3770, NOW + 60, &from_a) != 0) return 50;
-    if (lp_pet_server_eval(alice_srv, bob_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 60, 600, &answer, &next) != 0) return 51;
+    if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 60, 600, &answer, &next) != 0) return 51;
     if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 0 || !close) return 52;
     lp_buffer_free(from_b);
     lp_buffer_free(from_a);
@@ -163,7 +175,7 @@ int main(void) {
     if (lp_pet_server_store(bob_srv, next.ptr, next.len, from_b.ptr, from_b.len, NOW + 120, &server) != 0) return 54;
     if (lp_pet_initiator_batch(alice_chain, alice_srv, false, 0, 0, NOW + 120, &from_a) != 0) return 55;
     lp_buffer_free(next);
-    if (lp_pet_server_eval(alice_srv, bob_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 120, 600, &answer, &next) != 0) return 56;
+    if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 120, 600, &answer, &next) != 0) return 56;
     /* The values start after 28 bytes and have 5 bytes each. */
     for (size_t i = 28 + 4; i < answer.len; i += 5) answer.ptr[i] ^= 1;
     if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 16) return 57;
@@ -185,9 +197,9 @@ int main(void) {
     lp_buffer_free(alice.signed_bundle);
     lp_buffer_free(bob.id);
     lp_buffer_free(bob.signed_bundle);
-    lp_pet_chain_free(alice_dir0);
+    lp_pet_chain_free(alice_respond);
     lp_pet_chain_free(alice_chain);
-    lp_pet_chain_free(bob_dir0);
+    lp_pet_chain_free(bob_ask);
     lp_pet_chain_free(bob_chain);
     lp_ake_state_free(alice_state);
     lp_ake_state_free(bob_state);

@@ -13,7 +13,7 @@
 
 use super::super::ake::{self, InitMsg, Purpose, RespMsg};
 use super::super::identity::IdentityKey;
-use super::super::{HEADER_LEN, PairId};
+use super::super::{HEADER_LEN, PairId, PairKey};
 use super::server_key::tag;
 use super::{FORMAT_VERSION, ServerKey, TAG_LEN};
 use crate::Error;
@@ -187,15 +187,24 @@ pub fn registration(
     )
 }
 
-/// Client: the claim of a pair whose key came over an existing channel. Both clients must name the same
-/// initiator and responder; the initiator is the side for which `chains` gave direction `0x00` to the runs
-/// in which it responds. `key` is this client's server key of today.
+/// Client: the claim of a pair whose key came over an existing channel. `own` is this client's identity
+/// key, `peer` the other side's and `k_ab` the pair key, whose role ([`PairKey::initiator`]) puts the two in
+/// order. `key` is this client's server key of today.
+///
+/// The server binds only two equal claims. If both sides took the same role, their claims name different
+/// initiators and the pair is never bound.
 pub fn claim(
     key: &ServerKey,
-    initiator: &IdentityKey,
-    responder: &IdentityKey,
+    own: &IdentityKey,
+    peer: &IdentityKey,
+    k_ab: &PairKey,
     pair_id: &PairId,
 ) -> PairClaim {
+    let (initiator, responder) = if k_ab.initiator() {
+        (own, peer)
+    } else {
+        (peer, own)
+    };
     PairClaim::build(key, &[initiator.as_bytes(), responder.as_bytes(), pair_id])
 }
 
