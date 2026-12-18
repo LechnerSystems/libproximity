@@ -245,7 +245,7 @@ The protocol needs no public-key cryptography. It needs only the PRF and arithme
 
 ### Sticky cells in layer 3
 
-B's chain stores the last cell B sent and the slot of the last decision about it. A slot has the length `slot_s`, a setting of the pair, and its number is B's Unix time divided by `slot_s`, rounded down. `responder_batch` keeps the stored cell for the rest of its slot, whatever the position. In a later slot it keeps the cell as long as a point within the margin of the position lies in it, and otherwise switches to the cell of the position. This is the rule of `Grid::snap_sticky` in layer 1. The margin test checks 128 points on the circle of radius margin around the position. A sample can only miss the old cell, and then B switches to the cell of its position, so detection still holds. A batch without a position leaves the stored cell as it is. After a new key exchange, `pet::chains` takes the previous responding chain (`previous`) and keeps its cell, its slot and the time of its last batch. Otherwise the first batch of the new chain would show the cell without the margin and without the minimum interval, and a peer that forces new key exchanges, for example with a wrong canary value, would see B's cell flip at a boundary each time and get an extra batch. `pet::chains` refuses a previous chain with another `side_m` or `slot_s` with `InvalidConfig`, because its cell would be dropped: a renewal keeps those two settings, and a peer that could change them cannot reset the hysteresis with every renewal. The application passes `previous` at every renewal; without it, the first batch shows the cell without the margin and without the minimum interval. A time or slot after `now_unix_s`, from a clock that jumped ahead, is cut back to it, so a new key exchange heals such a jump. A previous chain that is not a responding chain, or that never sent a batch, gives `InvalidConfig`. The application should not start a new key exchange automatically after `RunTampered`, and should space such exchanges out.
+B's chain stores the last cell B sent and the slot of the last decision about it. A slot has the length `slot_s`, a setting of the pair, and its number is B's Unix time divided by `slot_s`, rounded down. `responder_batch` keeps the stored cell for the rest of its slot, whatever the position. In a later slot it keeps the cell as long as a point within the margin of the position lies in it, and otherwise switches to the cell of the position. This is the rule of `Grid::snap_sticky` in layer 1. The margin test checks 128 points on the circle of radius margin around the position. A sample can only miss the old cell, and then B switches to the cell of its position, so detection still holds. A batch without a position leaves the stored cell as it is. After a new key exchange, `pet::chains` takes the previous responding chain (`previous`) and keeps its cell, its slot and the time of its last batch. Otherwise the first batch of the new chain would show the cell without the margin and without the minimum interval, and a peer that forces new key exchanges, for example with a wrong canary value, would see B's cell flip at a boundary each time and get an extra batch. `pet::chains` refuses a previous chain with another `side_m` or `slot_s` with `InvalidConfig`, because its cell would be dropped: a renewal keeps those two settings, and a peer that could change them cannot reset the hysteresis with every renewal. The application passes `previous` at every renewal; without it, the first batch shows the cell without the margin and without the minimum interval. A time or slot after `now_unix_s`, from a clock that jumped ahead, is cut back to it, so a new key exchange heals such a jump. A previous chain that is not a responding chain, or that never sent a batch, gives `InvalidConfig`. A previous chain after its end, used up by an earlier renewal or ended on its own, gives `Expired`: a second schedule from it would go on with its old cell and time next to the new one. The devices therefore run the new key exchange before the chains end. The application should not start a new key exchange automatically after `RunTampered`, and should space such exchanges out.
 
 B's cell therefore changes at most once per `slot_s`, and someone who sees it learns only that B crossed a boundary at some point during a slot. A's candidate set includes the margin, so A finds a peer within d while B keeps its previous cell in a later slot. Because `min_interval_s` is a whole multiple of `slot_s`, every batch of B starts a new slot, so B never sends a cell it has left by more than the margin. With the client, A's result refers to B's batch of the previous slot of the schedule (section The client), so it describes where B was up to two `min_interval_s` earlier, about one when both devices tick at the same offset into their slots.
 
@@ -604,7 +604,7 @@ PetConfig { side_m: u32, radius_m: u32, margin_m: u32, slot_s: u32, canaries: u8
 PetConfig::max_candidates(&self) -> Result<u8, Error>                 // K, InvalidConfig for settings out of range
 pet::chains(k_ab: PairKey, pair_id: PairId, config: &PetConfig, now_unix_s: u64, previous: Option<&mut ChainKey>)
     -> Result<(ChainKey, ChainKey), Error>                            // consumes k_AB of purpose Peer: (respond, ask) by its role,
-                                                                      // previous: old responding chain (InvalidConfig for any other), used up; at most 30 days
+                                                                      // previous: old responding chain (InvalidConfig for any other, Expired after its end), used up; at most 30 days
 ChainKey::counter(&self) -> u64, ChainKey::direction(&self) -> u8, ChainKey::not_after_unix_s(&self) -> u64
 ChainKey::entries(&self) -> usize                                     // n = K + C
 ChainKey::peer_verified(&self) -> bool, ChainKey::tampered(&self) -> bool
@@ -644,7 +644,8 @@ PairBinding::responder_of(&self, direction: u8) -> Option<[u8; 48]>, PairBinding
 
 // pairing::pet::client: both directions of one pair on a fixed schedule
 Client::new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error>   // the chains as pet::chains returns them
-Client::responding_chain(&mut self) -> &mut ChainKey                  // pass to pet::chains as previous after a new key exchange
+Client::renew(&mut self, k_ab: PairKey, pair_id: PairId, config: &PetConfig, now_unix_s: u64) -> Result<Client, Error>
+                                                                      // after a new key exchange: pet::chains with the responding chain as previous, uses up self
 Client::tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error>   // one ResponderBatch and one InitiatorBatch per slot,
                                                                                           // and candidates_dropped
 Client::process(&mut self, m: &ServerBatch, on_result: impl FnOnce(bool)) -> Result<(), Error>   // the result goes to the callback only
@@ -665,14 +666,21 @@ Secret types (`PairKey`, `SecretBundle`, `ChainKey`, `ServerKey`, `Client`) eras
 
 ### C ABI
 
-All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself. A secret key crosses the C ABI as the opaque handle `lp_secret`: the secret of an identity key, the secret of a KEM key pair, the pair key, and the daily server key of the equality test. Its bytes leave the library only through `lp_secret_export`. `lp_ake_finish` and `lp_ake_confirm` return the agreed key as such a handle; `lp_pet_chains` and `lp_pet_server_key_new` take the key out of it. A panic inside the library does not end the calling process: the function returns `Internal`. On a target that cannot unwind, such as WebAssembly, a panic becomes a trap: the call throws a `WebAssembly.RuntimeError` and does not return `Internal`. The instance stays loaded and still accepts calls, but the library gives no guarantee for its state after a trap. The application must discard the instance and load a new one.
+All bindings call the same C functions. Every function returns a status code, data flows through byte buffers, and the library frees its own memory itself. A secret key crosses the C ABI as the opaque handle `lp_secret`: the secret of an identity key, the secret of a KEM key pair, the pair key `k_AB`, the key `k_C` of an exchange with the server, and the daily server key of the equality test. Its bytes leave the library only through `lp_secret_export`. The client of section The client crosses it as the opaque handle `lp_client`, which holds both chains of a pair and a copy of the server key; `lp_pet_client_renew` replaces it after a new key exchange. `lp_ake_finish` and `lp_ake_confirm` return the agreed key as such a handle; `lp_pet_chains` and `lp_pet_server_key_new` take the key out of it. A panic inside the library does not end the calling process: the function returns `Internal`. On a target that cannot unwind, such as WebAssembly, a panic becomes a trap: the call throws a `WebAssembly.RuntimeError` and does not return `Internal`. The instance stays loaded and still accepts calls, but the library gives no guarantee for its state after a trap. The application must discard the instance and load a new one.
+
+No handle is thread-safe: a handle must not be used by two threads at the same time, and must not be freed while another call uses it. An input of length 0 is empty whatever its pointer; a length above `PTRDIFF_MAX` gives `Malformed`. An empty output buffer has length 0 and a pointer that is not null but must not be read. A flag parameter of type `uint8_t` is 0 or 1, any other value gives `InvalidConfig`. `lp_abi_version` reports `LP_ABI_VERSION`, which is raised by one with every change of a function, a type or a constant of the header. A binding that loads the library at run time compares it with the version it was built for and refuses another.
 
 ```c
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 
+#define LP_ABI_VERSION 1
+
+int32_t lp_abi_version(uint32_t *version_out);
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
 int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t prev_len, double lat, double lng,   /* prev: a StickyCell, empty for the first position */
                             uint32_t margin_m, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *sticky_out, lp_buffer *cell_ref_out);
+/* band_out equal to n means: beyond the largest limit. limits_m is aligned for uint32_t, else Malformed (3);
+   n is 1 to 255, else InvalidConfig (2). */
 int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
                          const char *cell_ref_a, const char *cell_ref_b, uint8_t *band_out);
 
@@ -680,7 +688,8 @@ int32_t lp_bands_between(const uint32_t *limits_m, size_t n,
 
 typedef struct lp_ake_state lp_ake_state;   /* opaque, contains secret values */
 typedef struct lp_chain lp_chain;           /* opaque, chain key of one direction */
-typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of the kinds below, erased when freed */
+typedef struct lp_secret lp_secret;         /* opaque, a secret key of one of the five kinds below, erased when freed */
+typedef struct lp_client lp_client;         /* opaque, both chains of a pair and the server key on a fixed schedule, erased when freed */
 
 #define LP_SECRET_IDENTITY   1   /* the secret of an identity key */
 #define LP_SECRET_KEM        2   /* the secret of a KEM key pair */
@@ -719,6 +728,9 @@ int32_t lp_identity_sign_bundle(const lp_secret *id_secret, const uint8_t *bundl
                                 uint64_t not_before_unix_s, uint64_t not_after_unix_s, lp_buffer *signed_out);
 int32_t lp_identity_verify_bundle(const uint8_t *id_public, size_t id_len,
                                   const uint8_t *signed_bundle, size_t signed_len, uint64_t now_unix_s);
+/* The id of a signed bundle: SHA-384 of the signed key without its two signatures. It names the key, for
+   example in a revocation list. Reads only the format and checks no signature. */
+int32_t lp_identity_bundle_id(const uint8_t *signed_bundle, size_t signed_len, uint8_t id_out[48]);
 /* SHA-384 of the identity key: the content of the QR code that the peer scans. */
 int32_t lp_identity_fingerprint(const uint8_t *id_public, size_t id_len, uint8_t fingerprint_out[48]);
 /* 60 digits, the same whichever key is own_id. For display only: it never makes a peer verified. */
@@ -727,8 +739,8 @@ int32_t lp_identity_safety_number(const uint8_t *own_id, size_t own_len, const u
 /* The 30-digit block of the own key, for display on the own screen. The peer types it in (LP_PEER_DIGITS). */
 int32_t lp_identity_own_digits(const uint8_t *own_id, size_t own_len, lp_buffer *digits_out);
 /* Checks a peer's key against the fingerprint pinned at an earlier exchange and writes the fingerprint to store.
-   Without a pin (has_pinned false, pinned may be NULL) the key is pinned now. KeyChanged (14) if it differs. */
-int32_t lp_identity_check_pin(bool has_pinned, const uint8_t pinned[48], const uint8_t *peer_id, size_t peer_len,
+   Without a pin (has_pinned 0, pinned may be NULL) the key is pinned now. KeyChanged (14) if it differs. */
+int32_t lp_identity_check_pin(uint8_t has_pinned, const uint8_t pinned[48], const uint8_t *peer_id, size_t peer_len,
                               uint8_t fingerprint_out[48]);
 
 int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
@@ -808,7 +820,8 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
    of purpose LP_PURPOSE_SERVER. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
    lp_pet_initiator_batch and lp_pet_finish the responding one, with InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key and
-   previous stays as it was. */
+   previous stays as it was. A previous chain after its end, from an earlier renewal or its own end, gives
+   Expired (11): run the new key exchange before the end of the chains. */
 int32_t lp_pet_chains(lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config, uint64_t now_unix_s,
                       lp_chain *previous, lp_chain **respond_out, lp_chain **ask_out);
 /* A step to the current counter does nothing as long as that counter has not given its batch. A step cannot be undone
@@ -825,19 +838,19 @@ int32_t lp_pet_chain_status(const lp_chain *chain, uint64_t *counter_out, uint8_
 int32_t lp_pet_chain_export(const lp_chain *chain, lp_buffer *chain_out);
 int32_t lp_pet_chain_import(const uint8_t *chain_bytes, size_t chain_len, lp_chain **chain_out);
 void    lp_pet_chain_free(lp_chain *chain);
-/* B. server_key: B's server key of today. With has_position the batch holds the own sticky cell of lat and lng,
-   without it a value that matches nothing. Upload on a fixed schedule, never because the position changed.
+/* B. server_key: B's server key of today. With has_position 1 the batch holds the own sticky cell of lat and lng,
+   with 0 a value that matches nothing. Upload on a fixed schedule, never because the position changed.
    The call moves the chain to the next counter and erases the chain key of this run, so the batch cannot be
    created again: keep it until it is sent. RunTampered (16) on a tampered chain, InvalidConfig (2) for an asking
    chain, Expired (11) after the end of
    the chain or with a key of another day, TooSoon (13) within the minimum interval. On an error the chain
    stays as it was. */
-int32_t lp_pet_responder_batch(lp_chain *chain, const lp_secret *server_key, bool has_position, double lat, double lng,
+int32_t lp_pet_responder_batch(lp_chain *chain, const lp_secret *server_key, uint8_t has_position, double lat, double lng,
                                uint64_t now_unix_s, lp_buffer *batch_out);
-/* A. Advance the chain to B's counter first. server_key: A's server key of today. Without has_position the batch
+/* A. Advance the chain to B's counter first. server_key: A's server key of today. With has_position 0 the batch
    holds padding only and has the same size. A counter gives one batch: a second call gives StaleCounter (8).
    The chain stays at this counter until lp_pet_finish has read the answer. InvalidConfig (2) for a responding chain. */
-int32_t lp_pet_initiator_batch(lp_chain *chain, const lp_secret *server_key, bool has_position, double lat, double lng,
+int32_t lp_pet_initiator_batch(lp_chain *chain, const lp_secret *server_key, uint8_t has_position, double lat, double lng,
                                uint64_t now_unix_s, lp_buffer *batch_out);
 /* Server. b_key: server key of the account that holds B's role, advanced to at_unix_s, the server's clock.
    AuthFailed (15) for a wrong tag, Expired (11) for a key day that is neither today, nor yesterday within the
@@ -862,6 +875,48 @@ int32_t lp_pet_server_pending(const uint8_t *state, size_t state_len, lp_buffer 
    responding chain, Malformed (3) and StaleCounter (8) leave the chain as it was. */
 int32_t lp_pet_finish(lp_chain *chain, const uint8_t *server_batch, size_t len, bool *close_out);
 
+/* client: both directions of one pair on a fixed schedule. Slots are min_interval_s long and aligned to Unix
+   time; every slot gives one batch in which the device responds and one in which it asks, of fixed sizes,
+   with or without a position and whatever the last result was. An app that uploads uses the client; the chain
+   functions above stay exported for tests and other channels. */
+
+/* Takes the two chains of lp_pet_chains, in its order, and a copy of the server key, which stays in server_key.
+   On success both chain handles are used up and must still be freed. The same handle twice gives Malformed (3);
+   chains of different pairs or settings, or swapped chains, give InvalidConfig (2), and a server_key handle that
+   holds no server key gives InvalidKey (5). On an error both chains stay in their handles. */
+int32_t lp_pet_client_new(lp_chain *respond, lp_chain *ask, const lp_secret *server_key, lp_client **client_out);
+/* The batches of the slot of now_unix_s. Send both, every slot. has_position: 1 with lat and lng, 0 without.
+   candidates_dropped_out: the position had more candidate cells than K, so initiator_out holds padding only and
+   cannot match; send it all the same. All or nothing: on an error the client stays as it was. Store
+   lp_pet_client_export before the batches are sent. RunTampered (16) once a canary failed, Expired (11) after the
+   end of the chains or after lp_pet_client_renew, also within the slot of the last batch, TooSoon (13) before
+   lp_pet_client_next_tick (also a second call in the same slot). */
+int32_t lp_pet_client_tick(lp_client *client, uint8_t has_position, double lat, double lng, uint64_t now_unix_s,
+                           lp_buffer *responder_out, lp_buffer *initiator_out, bool *candidates_dropped_out);
+/* Reads the server's answer to the own asking batch. close_out: one of the own candidate cells equals the peer's
+   cell. Keep the result on the device: nothing the server or the network can see may depend on it. RunTampered
+   (16) if a canary failed: the client refuses every later slot, also after export and import. StaleCounter (8)
+   for an answer of an earlier slot and Malformed (3) for one of another pair leave the client as it was. */
+int32_t lp_pet_client_process(lp_client *client, const uint8_t *server_batch, size_t len, bool *close_out);
+/* Earliest Unix time at which lp_pet_client_tick gives the batches of the next slot. */
+int32_t lp_pet_client_next_tick(const lp_client *client, uint64_t *next_unix_s_out);
+/* tampered_out: a canary failed; the pair needs a new key exchange. */
+int32_t lp_pet_client_tampered(const lp_client *client, bool *tampered_out);
+/* After a new key exchange: takes the pair key out of k_ab as lp_pet_chains does, with the responding chain of
+   client as previous, and copies the client's server key. The new client keeps the sticky cell and the time of the
+   last batch. On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
+   stored export. A client after its end, renewed already or with ended chains, gives Expired (11): renew before
+   the end. A client that never sent a batch, another side_m or slot_s, and the other errors of
+   lp_pet_chains leave client and k_ab as they were; start a client that never sent a batch with lp_pet_chains
+   and lp_pet_client_new instead. */
+int32_t lp_pet_client_renew(lp_client *client, lp_secret *k_ab, const uint8_t pair_id[16], const lp_pet_config *config,
+                            uint64_t now_unix_s, lp_client **client_out);
+/* 309 or 349 bytes: both chains and the server key. Holds keys and the last cell: store it like a key, on the
+   device only and excluded from backups. */
+int32_t lp_pet_client_export(const lp_client *client, lp_buffer *client_bytes_out);
+int32_t lp_pet_client_import(const uint8_t *client_bytes, size_t client_len, lp_client **client_out);
+void    lp_pet_client_free(lp_client *client);
+
 /* binding a pair to its two identities on the server */
 
 /* Client, after a key exchange of purpose LP_PURPOSE_PEER: initiator_id sent init_msg, responder_id sent
@@ -879,7 +934,7 @@ int32_t lp_pet_registration_pair_id(const uint8_t *registration, size_t len, uin
 int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_out[16]);
 /* Server. A registration from the account whose server key is server_key, advanced to at_unix_s. The sender is the
    identity that account's exchange with the server authenticated (lp_pet_server_key_peer). Without an earlier
-   registration (has_earlier false, its pointers may be NULL) bound_out is false: store the registration and the
+   registration (has_earlier 0, its pointers may be NULL) bound_out is false: store the registration and the
    sender's fingerprint. With the stored registration of the same pair_id and that fingerprint (earlier_sender, 48
    bytes), bound_out is true once the two senders
    differ and sent the same content; the other outputs then hold the pair_id and the fingerprints of initiator
@@ -889,14 +944,14 @@ int32_t lp_pet_claim_pair_id(const uint8_t *claim, size_t len, uint8_t pair_id_o
    other content. lp_pet_server_claim does the same for claims. */
 int32_t lp_pet_server_register(const lp_secret *server_key,
                                const uint8_t *registration, size_t registration_len, uint64_t at_unix_s,
-                               bool has_earlier, const uint8_t *earlier_registration, size_t earlier_len,
-                               const uint8_t *earlier_sender, bool already_bound,
+                               uint8_t has_earlier, const uint8_t *earlier_registration, size_t earlier_len,
+                               const uint8_t *earlier_sender, uint8_t already_bound,
                                bool *bound_out, uint8_t pair_id_out[16], uint8_t initiator_out[48],
                                uint8_t responder_out[48]);
 int32_t lp_pet_server_claim(const lp_secret *server_key,
                             const uint8_t *claim, size_t claim_len, uint64_t at_unix_s,
-                            bool has_earlier, const uint8_t *earlier_claim, size_t earlier_len,
-                            const uint8_t *earlier_sender, bool already_bound,
+                            uint8_t has_earlier, const uint8_t *earlier_claim, size_t earlier_len,
+                            const uint8_t *earlier_sender, uint8_t already_bound,
                             bool *bound_out, uint8_t pair_id_out[16], uint8_t initiator_out[48],
                             uint8_t responder_out[48]);
 

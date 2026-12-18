@@ -276,3 +276,105 @@ fn no_secret_left_in_freed_memory() {
         lp_secret_free(bob.kem);
     }
 }
+
+/// The chain key inside a client: moved in by `lp_pet_client_new`, copied by a tick, an export and an import,
+/// erased by `lp_pet_client_free`.
+#[test]
+fn no_chain_key_left_by_a_client() {
+    unsafe {
+        let mut key = ptr::null_mut();
+        assert_eq!(lp_secret_from_channel([0x3c; 32].as_ptr(), 1, &mut key), 0);
+        let config = lp_pet_config {
+            side_m: 4000,
+            radius_m: 1000,
+            margin_m: 500,
+            slot_s: 60,
+            canaries: 7,
+            not_after_unix_s: NOW + 86400,
+            min_interval_s: 300,
+            allow_unverified: 1,
+        };
+        let (mut respond, mut ask) = (ptr::null_mut(), ptr::null_mut());
+        let pair_id = [1; 16];
+        assert_eq!(
+            lp_pet_chains(
+                key,
+                pair_id.as_ptr(),
+                &config,
+                NOW,
+                ptr::null_mut(),
+                &mut respond,
+                &mut ask
+            ),
+            0
+        );
+        lp_secret_free(key);
+        // The chain key is the last field of the export.
+        let mut export = empty();
+        assert_eq!(lp_pet_chain_export(respond, &mut export), 0);
+        let export = copy_and_free(export);
+        let chain_key = export[export.len() - NEEDLE_LEN..].to_vec();
+
+        // A server key from fixed bytes, as in smoke.c.
+        let mut k_c_bytes = [0x11_u8; 85];
+        k_c_bytes[..5].copy_from_slice(&[4, 0x19, LP_PURPOSE_SERVER, 0, 1]);
+        let (mut k_c, mut server_key) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(
+            lp_secret_import(
+                LP_SECRET_SERVER_EXCHANGE_KEY,
+                k_c_bytes.as_ptr(),
+                k_c_bytes.len(),
+                &mut k_c
+            ),
+            0
+        );
+        assert_eq!(
+            lp_pet_server_key_new(k_c, (NOW / 86400) as u32, &mut server_key),
+            0
+        );
+        lp_secret_free(k_c);
+
+        arm(&chain_key);
+        let (mut client, mut restored) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(lp_pet_client_new(respond, ask, server_key, &mut client), 0);
+        lp_pet_chain_free(respond);
+        lp_pet_chain_free(ask);
+        let (mut responder, mut initiator, mut dropped) = (empty(), empty(), false);
+        let t = (NOW / 300 + 1) * 300 + 7;
+        assert_eq!(
+            lp_pet_client_tick(
+                client,
+                1,
+                48.2082,
+                16.3738,
+                t,
+                &mut responder,
+                &mut initiator,
+                &mut dropped
+            ),
+            0
+        );
+        lp_buffer_free(responder);
+        lp_buffer_free(initiator);
+        assert_eq!(disarm(), 0, "the first chain key left behind by a client");
+
+        // The tick moved the chain on. The current key of the responding chain ends its export, at bytes 80..112
+        // of the client export.
+        let mut stored = empty();
+        assert_eq!(lp_pet_client_export(client, &mut stored), 0);
+        let current = copy_and_free(stored)[80..112].to_vec();
+        assert_ne!(current, chain_key);
+        arm(&current);
+        let mut stored = empty();
+        assert_eq!(lp_pet_client_export(client, &mut stored), 0);
+        assert_eq!(
+            lp_pet_client_import(stored.ptr, stored.len, &mut restored),
+            0
+        );
+        lp_buffer_free(stored);
+        lp_pet_client_free(client);
+        lp_pet_client_free(restored);
+        lp_secret_free(server_key);
+        assert_eq!(disarm(), 0, "a chain key left behind by a client");
+    }
+}

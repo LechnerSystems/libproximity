@@ -133,6 +133,12 @@ pub struct SybilResult {
     pub state: Vec<u8>,
 }
 
+/// The version of the C ABI the package was built with.
+#[wasm_bindgen(js_name = abiVersion)]
+pub fn abi_version() -> Result<u32> {
+    js(bridge::abi_version())
+}
+
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
 #[wasm_bindgen(js_name = gridSnap)]
 pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {

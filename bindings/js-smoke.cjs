@@ -19,6 +19,9 @@ const code = (fn) => {
     return 0;
 };
 
+// The version of the C ABI, in both packages.
+assert.equal(lp.abiVersion(), 1);
+
 // Layer 1
 const vienna = lp.gridSnap(48.2082, 16.3738);
 const graz = lp.gridSnap(47.0707, 15.4395, 10000);
@@ -186,6 +189,50 @@ assert.ok(aChain.status().tampered);
 assert.equal(code(() => aChain.advance(4n)), 16);
 assert.equal(code(() => restored.finish(changed)), 16);
 assert.equal(code(() => lp.releaseVerify(new Uint8Array(4), Uint8Array.of(2, 1, 0x0a), a.id)), 3);
+
+// The id of a signed bundle leaves out the signatures.
+assert.equal(lp.identityBundleId(a.signed).length, 48);
+assert.notEqual(code(() => lp.identityBundleId(a.signed.subarray(1))), 0);
+
+// The client runs both directions on a fixed schedule. Two clients from a key of another channel: x drew it, so x
+// responds in direction 0 and asks in direction 1.
+const open = { ...pet, allowUnverified: true };
+const newClient = (drew, srv) => {
+    const [respond, ask] = lp.petChains(lp.Secret.fromChannel(Buffer.alloc(32, 5), drew), Buffer.alloc(16), open, now);
+    assert.equal(code(() => lp.Client.create(respond, respond, srv)), 3);
+    assert.equal(code(() => lp.Client.create(ask, respond, srv)), 2);
+    return lp.Client.create(respond, ask, srv);
+};
+const [x, y] = [newClient(true, aSrv), newClient(false, bSrv)];
+const slot = (i) => (now / 300n + 1n + i) * 300n + 7n;
+const states = [new Uint8Array(), new Uint8Array()];
+const results = [];
+for (const i of [0n, 1n]) {
+    const [fromX, fromY] = [x.tick(here, slot(i)), y.tick(near, slot(i))];
+    assert.equal(fromX.responder.length, fromY.responder.length);
+    assert.equal(fromX.candidatesDropped, false);
+    states[0] = lp.petServerStore(aSrv, states[0], fromX.responder, slot(i));
+    states[1] = lp.petServerStore(bSrv, states[1], fromY.responder, slot(i));
+    // The first slot has no batch of the peer to ask about.
+    if (i > 0n) {
+        const answer = lp.petServerEval(aSrv, states[1], fromX.initiator, slot(i) + 1n, 600);
+        states[1] = answer.state;
+        results.push(x.process(answer.batch));
+    }
+}
+assert.deepEqual(results, [true]);
+assert.equal(code(() => x.tick(null, slot(1n) + 1n)), 13);
+assert.equal(x.nextTickUnixS(), slot(2n) - 7n);
+assert.equal(x.tampered(), false);
+const storedClient = x.export();
+assert.equal(storedClient.length, 309);
+const restoredClient = lp.Client.fromBytes(storedClient);
+assert.deepEqual(Buffer.from(restoredClient.export()), Buffer.from(storedClient));
+// A renewal keeps the schedule and uses up the old client.
+const renewed = restoredClient.renew(lp.Secret.fromChannel(Buffer.alloc(32, 6), true), Buffer.alloc(16), open, slot(1n) + 9n);
+assert.equal(renewed.nextTickUnixS(), slot(2n) - 7n);
+renewed.tick(null, slot(2n));
+assert.equal(code(() => restoredClient.tick(null, slot(2n))), 11);
 
 console.log('ok');
 

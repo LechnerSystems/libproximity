@@ -62,11 +62,12 @@
 
 use super::server_key::ServerKey;
 use super::{
-    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, ResponderBatch, ServerBatch, finish,
+    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, PetConfig, ResponderBatch, ServerBatch, finish,
     initiator_batch_with_overflow, responder_batch,
 };
 use crate::Error;
 use crate::grid::LatLng;
+use crate::pairing::{PairId, PairKey};
 use crate::wire::Reader;
 use zeroize::Zeroizing;
 
@@ -150,11 +151,28 @@ impl Client {
         u64::from(self.respond.min_interval_s)
     }
 
-    /// The chain in which this device responds. After a new key exchange of the pair, pass it to
-    /// [`super::chains`] as `previous`, so the new chains keep the sticky cell and the time of the last batch.
-    /// That uses it up, and this client gives no batch after it.
-    pub fn responding_chain(&mut self) -> &mut ChainKey {
-        &mut self.respond
+    /// The client of the pair after a new key exchange: [`super::chains`] with the new pair key and the chain
+    /// in which this client responds as `previous`, and this client's server key. The new client keeps the
+    /// sticky cell and the time of the last batch, so its schedule goes on without a gap or an extra batch.
+    ///
+    /// On success this client is used up: its responding chain ends at `now_unix_s` and every later
+    /// [`Client::tick`] fails with `Expired`. Drop it and delete its stored export. On an error it stays as it
+    /// was. Fails with the errors of [`super::chains`], among them `InvalidConfig` for a client that never
+    /// sent a batch (start the new one with [`Client::new`] then) or for another `side_m` or `slot_s`, and
+    /// `Expired` for a client after its end: one that was renewed already or whose chains ended. Renew before
+    /// the end to keep the sticky cell.
+    pub fn renew(
+        &mut self,
+        k_ab: PairKey,
+        pair_id: PairId,
+        config: &PetConfig,
+        now_unix_s: u64,
+    ) -> Result<Client, Error> {
+        // Copied first: nothing may fail after `chains` has used up the old chain.
+        let key = ServerKey::from_bytes(&self.key.export())?;
+        let (respond, ask) =
+            super::chains(k_ab, pair_id, config, now_unix_s, Some(&mut self.respond))?;
+        Ok(Client { respond, ask, key })
     }
 
     /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
@@ -174,13 +192,18 @@ impl Client {
     /// The call is all or nothing: on an error the client stays as it was. Store [`Client::export`] before
     /// the batches are sent, so a restart cannot give the same counters twice.
     ///
-    /// Fails with `RunTampered` once a canary failed, with `TooSoon` before [`Client::next_tick_unix_s`]
-    /// (also for a second call in the same slot and for a clock that went back), with `Expired` after the end
-    /// of the chains (the devices then run a new key exchange), and with the errors of [`responder_batch`] and
+    /// Fails with `RunTampered` once a canary failed, with `Expired` after the end of the chains or a renewal,
+    /// also within the slot of the last batch, with `TooSoon` before [`Client::next_tick_unix_s`] (also for a second call in
+    /// the same slot and for a clock that went back), and with the errors of [`responder_batch`] and
     /// [`initiator_batch`](super::initiator_batch) for an invalid position.
     pub fn tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error> {
         if self.tampered() {
             return Err(Error::RunTampered);
+        }
+        // Before the counter: a renewal moves the end back, and the walk to the slot would take thousands of
+        // steps.
+        if now_unix_s > self.respond.not_after {
+            return Err(Error::Expired);
         }
         let s = self.schedule();
         let slot = now_unix_s / s;
@@ -493,7 +516,84 @@ mod tests {
         let next = slot_time(1) - 7;
         assert_eq!(x.next_tick_unix_s(), next);
         assert!(x.tick(Some(VIENNA), next).is_ok());
-        assert_eq!(x.responding_chain().last_sent, next);
+        assert_eq!(x.respond.last_sent, next);
+    }
+
+    /// A new key exchange renews the client. The new one keeps the time of the last batch and the sticky
+    /// cell and goes on with the schedule; the old one is used up and gives no batch any more.
+    #[test]
+    fn a_renewed_client_keeps_the_schedule_and_uses_up_the_old_one() {
+        let (mut x, _) = pair();
+        let fresh = || PairKey::from_channel([0x12; 32], true);
+        // A client that never sent a batch carries nothing over.
+        let before = x.export();
+        assert_eq!(
+            x.renew(fresh(), PAIR, &CONFIG, slot_time(0)).unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(x.export(), before);
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        let cell = x.respond.last_cell;
+        assert!(cell.is_some());
+        // Another side length would drop the cell: refused, and the old client stays as it was.
+        let before = x.export();
+        let other = PetConfig {
+            side_m: 2000,
+            ..CONFIG
+        };
+        assert_eq!(
+            x.renew(fresh(), PAIR, &other, slot_time(0) + 10)
+                .unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(x.export(), before);
+
+        let mut renewed = x.renew(fresh(), PAIR, &CONFIG, slot_time(0) + 10).unwrap();
+        assert_eq!(renewed.respond.last_sent, x.respond.last_sent);
+        assert_eq!(renewed.respond.last_cell, cell);
+        assert_eq!(renewed.next_tick_unix_s(), slot_time(1) - 7);
+        assert_eq!(
+            renewed.tick(None, slot_time(0) + 20).unwrap_err(),
+            Error::TooSoon
+        );
+        assert!(renewed.tick(Some(VIENNA), slot_time(1)).is_ok());
+        // The old client ends with the renewal, before it would walk its chain to the slot. The end comes
+        // first, as in `responder_batch`, also within the slot of its last batch.
+        assert_eq!(x.tick(None, slot_time(0) + 20).unwrap_err(), Error::Expired);
+        assert_eq!(x.tick(None, slot_time(1)).unwrap_err(), Error::Expired);
+        // It renews no more either: a second client from it would run a second schedule.
+        let before = x.export();
+        assert_eq!(
+            x.renew(fresh(), PAIR, &CONFIG, slot_time(1) + 10)
+                .unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(x.export(), before);
+    }
+
+    /// A chain that ended on its own starts no new one either. The new key exchange has to come before the end
+    /// to keep the sticky cell.
+    #[test]
+    fn a_client_after_its_end_does_not_renew() {
+        let (mut x, _) = pair();
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        let before = x.export();
+        let after_end = CONFIG.not_after_unix_s + 1;
+        let next = PetConfig {
+            not_after_unix_s: after_end + 86_400,
+            ..CONFIG
+        };
+        assert_eq!(
+            x.renew(
+                PairKey::from_channel([0x12; 32], true),
+                PAIR,
+                &next,
+                after_end
+            )
+            .unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(x.export(), before);
     }
 
     #[test]

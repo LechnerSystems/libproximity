@@ -101,6 +101,14 @@ fn fixed<const N: usize>(data: &[u8]) -> Result<*const u8> {
     }
 }
 
+/// The version of the C ABI. The binding crates link this crate in, so it always matches theirs; a
+/// binding that loads the library at run time compares it with [`LP_ABI_VERSION`].
+pub fn abi_version() -> Result<u32> {
+    let mut version = 0;
+    check(unsafe { lp_abi_version(&mut version) })?;
+    Ok(version)
+}
+
 pub fn grid_snap(precision_m: u32, lat: f64, lng: f64) -> Result<String> {
     let mut out = empty();
     check(unsafe { lp_grid_snap(precision_m, lat, lng, &mut out) })?;

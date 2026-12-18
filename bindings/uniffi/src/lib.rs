@@ -405,6 +405,12 @@ pub struct PairBinding {
     pub responder: Vec<u8>,
 }
 
+/// The version of the C ABI the package was built with.
+#[uniffi::export]
+pub fn abi_version() -> Result<u32> {
+    Ok(bridge::abi_version()?)
+}
+
 /// Snaps a position to its cell. `precision_m` is 1000 or 10000.
 #[uniffi::export(default(precision_m = 10000))]
 pub fn grid_snap(lat: f64, lng: f64, precision_m: u32) -> Result<String> {
@@ -568,6 +574,13 @@ pub fn identity_verify_bundle(
     )?)
 }
 
+/// The id of a signed bundle, 48 bytes: SHA-384 of the signed key without its two signatures. It names the
+/// key, for example in a revocation list. Checks no signature.
+#[uniffi::export]
+pub fn identity_bundle_id(signed_bundle: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(bridge::identity_bundle_id(&signed_bundle)?.to_vec())
+}
+
 /// SHA-384 of the identity key: the content of the QR code that the peer scans.
 #[uniffi::export]
 pub fn identity_fingerprint(id_public: Vec<u8>) -> Result<Vec<u8>> {
@@ -620,7 +633,7 @@ pub fn ake_respond(parties: AkeParties, init_message: Vec<u8>, now_unix_s: u64) 
 
 #[uniffi::export]
 impl AkeState {
-    /// A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.
+    /// A, steps 4 to 6. A message that fits the state uses the state up, also when its confirmation is wrong.
     pub fn finish(&self, resp_message: Vec<u8>) -> Result<AkeResult> {
         let (pair_key, pair_id, confirm_message) = lock(&self.0).finish(&resp_message)?;
         Ok(AkeResult {
@@ -630,7 +643,7 @@ impl AkeState {
         })
     }
 
-    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
+    /// B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Pair> {
         let (pair_key, pair_id) = lock(&self.0).confirm(&confirm_message)?;
         Ok(Pair {
@@ -748,6 +761,112 @@ impl Chain {
     /// `RunTampered` if a canary failed; the chain then refuses every call, store its export too.
     pub fn finish(&self, server_batch: Vec<u8>) -> Result<bool> {
         Ok(lock(&self.0).finish(&server_batch)?)
+    }
+}
+
+/// Both directions of one pair on a fixed schedule. Slots are `min_interval_s` long and aligned to Unix
+/// time; every slot gives one batch in which the device responds and one in which it asks, of fixed sizes,
+/// with or without a position and whatever the last result was. Use it instead of the batch methods of
+/// `Chain`. It is erased when the object is freed.
+#[derive(uniffi::Object)]
+pub struct Client(Mutex<bridge::Client>);
+
+/// The two batches of one slot. Send both, every slot. `candidates_dropped`: the position had more
+/// candidate cells than `K`, so `initiator` cannot match; send it all the same.
+#[derive(uniffi::Record)]
+pub struct Outgoing {
+    pub responder: Vec<u8>,
+    pub initiator: Vec<u8>,
+    pub candidates_dropped: bool,
+}
+
+#[uniffi::export]
+impl Client {
+    /// Takes the two chains of `pet_chains` and a copy of the server key, which stays usable. On success both
+    /// chains are used up. The same chain twice gives `Malformed`; chains of different pairs or settings, or
+    /// swapped chains, give `InvalidConfig` and stay as they were.
+    #[uniffi::constructor]
+    pub fn new(
+        respond: Arc<Chain>,
+        ask: Arc<Chain>,
+        server_key: Arc<Secret>,
+    ) -> Result<Arc<Client>> {
+        if Arc::ptr_eq(&respond, &ask) {
+            return Err(ProximityError::from(3));
+        }
+        // Locked in address order, so two calls with the chains in opposite order cannot block each other.
+        let respond_first = Arc::as_ptr(&respond) < Arc::as_ptr(&ask);
+        let (first, second) = if respond_first {
+            (&respond, &ask)
+        } else {
+            (&ask, &respond)
+        };
+        let (mut first, mut second) = (lock(&first.0), lock(&second.0));
+        let (respond, ask) = if respond_first {
+            (&mut *first, &mut *second)
+        } else {
+            (&mut *second, &mut *first)
+        };
+        let client = bridge::Client::new(respond, ask, &lock(&server_key.0))?;
+        Ok(Arc::new(Client(Mutex::new(client))))
+    }
+
+    /// Reads an exported client.
+    #[uniffi::constructor]
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Arc<Client>> {
+        Ok(Arc::new(Client(Mutex::new(bridge::Client::import(
+            &bytes,
+        )?))))
+    }
+
+    /// Both chains and the server key. It holds keys and the last cell: store it like a key, on the device
+    /// only and excluded from backups.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        Ok(lock(&self.0).export()?)
+    }
+
+    /// The batches of the slot of `now_unix_s`, with or without a position. All or nothing: on an error the
+    /// client stays as it was. Store `export` before the batches are sent. `TooSoon` before
+    /// `next_tick_unix_s`, `Expired` after the end of the chains or a renewal, `RunTampered` once a canary
+    /// failed.
+    pub fn tick(&self, position: Option<Position>, now_unix_s: u64) -> Result<Outgoing> {
+        let out = lock(&self.0).tick(self::position(position), now_unix_s)?;
+        Ok(Outgoing {
+            responder: out.responder,
+            initiator: out.initiator,
+            candidates_dropped: out.candidates_dropped,
+        })
+    }
+
+    /// Reads the server's answer to the own asking batch: true if the two are close. Keep the result on the
+    /// device; nothing the server or the network can see may depend on it. `RunTampered` if a canary failed.
+    pub fn process(&self, server_batch: Vec<u8>) -> Result<bool> {
+        Ok(lock(&self.0).process(&server_batch)?)
+    }
+
+    /// Earliest Unix time of the next `tick`.
+    pub fn next_tick_unix_s(&self) -> Result<u64> {
+        Ok(lock(&self.0).next_tick_unix_s()?)
+    }
+
+    /// True once a canary failed. The pair then needs a new key exchange.
+    pub fn tampered(&self) -> Result<bool> {
+        Ok(lock(&self.0).tampered()?)
+    }
+
+    /// The client after a new key exchange. Takes the pair key out of `pair_key`; the new client keeps the
+    /// sticky cell and the time of the last batch. On success this client is used up and fails with
+    /// `Expired`; delete its stored export. On an error it and the pair key stay as they were.
+    pub fn renew(
+        &self,
+        pair_key: Arc<Secret>,
+        pair_id: Vec<u8>,
+        config: PetConfig,
+        now_unix_s: u64,
+    ) -> Result<Arc<Client>> {
+        let renewed =
+            lock(&self.0).renew(&mut lock(&pair_key.0), &pair_id, &config.raw(), now_unix_s)?;
+        Ok(Arc::new(Client(Mutex::new(renewed))))
     }
 }
 
@@ -946,5 +1065,52 @@ mod tests {
         for (x, y) in [(&a, &a), (&a, &b), (&b, &a)] {
             assert!(pet_claim(x.clone(), vec![1], vec![1], y.clone(), vec![0; 16]).is_err());
         }
+    }
+
+    /// One chain as both chains of a client is refused instead of locking its mutex twice, and the order of
+    /// two chains does not matter for the locks.
+    #[test]
+    fn one_chain_for_both_chains_of_a_client_does_not_block() {
+        let k_c = Secret::from_bytes(
+            SecretKind::ServerExchangeKey,
+            [vec![4, 0x19, 2, 0, 1], vec![1; 32], vec![0x5a; 48]].concat(),
+        )
+        .unwrap();
+        let server_key = pet_server_key_new(k_c, 19_675).unwrap();
+        let mut config = PetConfig {
+            side_m: 4000,
+            radius_m: 1000,
+            margin_m: 500,
+            slot_s: 60,
+            canaries: 0,
+            not_after_unix_s: 1_700_086_400,
+            min_interval_s: 300,
+            allow_unverified: true,
+        };
+        config.canaries = pet_max_candidates(config.clone()).unwrap();
+        let chains = pet_chains(
+            Secret::from_channel(vec![5; 32], true).unwrap(),
+            vec![9; 16],
+            config,
+            1_700_000_000,
+            None,
+        )
+        .unwrap();
+        let same = Client::new(
+            chains.respond.clone(),
+            chains.respond.clone(),
+            server_key.clone(),
+        );
+        assert!(matches!(same, Err(ProximityError::Malformed)));
+        assert!(
+            Client::new(
+                chains.ask.clone(),
+                chains.respond.clone(),
+                server_key.clone()
+            )
+            .is_err()
+        );
+        let client = Client::new(chains.respond, chains.ask, server_key).unwrap();
+        assert_eq!(client.export().unwrap().len(), 309);
     }
 }

@@ -15,6 +15,7 @@
 // The parameter lists are the ones of the C ABI.
 #![allow(clippy::too_many_arguments)]
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use napi::bindgen_prelude::*;
@@ -457,6 +458,12 @@ pub struct PairBinding {
     pub responder: Buffer,
 }
 
+/// The version of the C ABI the package was built with.
+#[napi]
+pub fn abi_version(env: &Env) -> Result<u32> {
+    js(env, bridge::abi_version())
+}
+
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
 #[napi]
 pub fn grid_snap(env: &Env, lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {
@@ -602,6 +609,15 @@ pub fn identity_verify_bundle(
     )
 }
 
+/// The id of a signed bundle, 48 bytes: SHA-384 of the signed key without its two signatures. It names the
+/// key, for example in a revocation list. Checks no signature.
+#[napi]
+pub fn identity_bundle_id(env: &Env, signed_bundle: &[u8]) -> Result<Buffer> {
+    Ok(js(env, bridge::identity_bundle_id(signed_bundle))?
+        .to_vec()
+        .into())
+}
+
 /// SHA-384 of the identity key: the content of the QR code that the peer scans.
 #[napi]
 pub fn identity_fingerprint(env: &Env, id_public: &[u8]) -> Result<Buffer> {
@@ -695,7 +711,7 @@ impl AkeState {
         self.message.clone().into()
     }
 
-    /// A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.
+    /// A, steps 4 to 6. A message that fits the state uses the state up, also when its confirmation is wrong.
     #[napi]
     pub fn finish(&mut self, env: &Env, resp_message: &[u8]) -> Result<AkeResult> {
         let (pair_key, pair_id, confirm_message) = js(env, self.state.finish(resp_message))?;
@@ -706,7 +722,7 @@ impl AkeState {
         })
     }
 
-    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
+    /// B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     #[napi]
     pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<Pair> {
         let (pair_key, pair_id) = js(env, self.state.confirm(confirm_message))?;
@@ -725,7 +741,14 @@ pub fn pet_max_candidates(env: &Env, config: PetConfig) -> Result<u8> {
 
 /// Chain key of one direction.
 #[napi]
-pub struct Chain(bridge::Chain);
+// A cell, so `Client.create` can take two chains by shared reference and refuse one chain passed twice.
+pub struct Chain(RefCell<bridge::Chain>);
+
+impl From<bridge::Chain> for Chain {
+    fn from(chain: bridge::Chain) -> Self {
+        Chain(RefCell::new(chain))
+    }
+}
 
 /// Starts the chain in which this side responds and the one in which it asks, in this order, and takes the
 /// pair key out of `pairKey`, which is used up. The role comes from the key, and each chain keeps it: the
@@ -751,10 +774,10 @@ pub fn pet_chains(
             pair_id,
             &config,
             now,
-            previous.map(|c| &mut c.0),
+            previous.map(|c| c.0.get_mut()),
         ),
     )?;
-    Ok(vec![Chain(respond), Chain(ask)])
+    Ok(vec![respond.into(), ask.into()])
 }
 
 fn position(position: Option<Position>) -> Option<(f64, f64)> {
@@ -766,27 +789,27 @@ impl Chain {
     /// Reads an exported chain.
     #[napi(factory)]
     pub fn from_bytes(env: &Env, bytes: &[u8]) -> Result<Chain> {
-        Ok(Chain(js(env, bridge::Chain::import(bytes))?))
+        Ok(js(env, bridge::Chain::import(bytes))?.into())
     }
 
     /// Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes
     /// like a key, on the device only.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
-        Ok(js(env, self.0.export())?.into())
+        Ok(js(env, self.0.borrow().export())?.into())
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
     /// does nothing as long as that counter has not given its batch.
     #[napi]
     pub fn advance(&mut self, env: &Env, to_ctr: BigInt) -> Result<()> {
-        js(env, self.0.advance(unsigned(env, &to_ctr)?))
+        js(env, self.0.get_mut().advance(unsigned(env, &to_ctr)?))
     }
 
     /// What the chain reports about itself.
     #[napi]
     pub fn status(&self, env: &Env) -> Result<ChainStatus> {
-        let s = js(env, self.0.status())?;
+        let s = js(env, self.0.borrow().status())?;
         Ok(ChainStatus {
             counter: s.counter.into(),
             direction: s.direction,
@@ -810,9 +833,10 @@ impl Chain {
         now_unix_s: BigInt,
     ) -> Result<Buffer> {
         let now = unsigned(env, &now_unix_s)?;
-        let batch = self
-            .0
-            .responder_batch(&server_key.get(), self::position(position), now);
+        let batch =
+            self.0
+                .get_mut()
+                .responder_batch(&server_key.get(), self::position(position), now);
         Ok(js(env, batch)?.into())
     }
 
@@ -827,9 +851,10 @@ impl Chain {
         now_unix_s: BigInt,
     ) -> Result<Buffer> {
         let now = unsigned(env, &now_unix_s)?;
-        let batch = self
-            .0
-            .initiator_batch(&server_key.get(), self::position(position), now);
+        let batch =
+            self.0
+                .get_mut()
+                .initiator_batch(&server_key.get(), self::position(position), now);
         Ok(js(env, batch)?.into())
     }
 
@@ -837,7 +862,111 @@ impl Chain {
     /// Throws `RunTampered` if a canary failed; the chain then refuses every call, store its export too.
     #[napi]
     pub fn finish(&mut self, env: &Env, server_batch: &[u8]) -> Result<bool> {
-        js(env, self.0.finish(server_batch))
+        js(env, self.0.get_mut().finish(server_batch))
+    }
+}
+
+/// The two batches of one slot of a `Client`. Send both, every slot. `candidatesDropped`: the position had
+/// more candidate cells than `K`, so `initiator` cannot match; send it all the same.
+#[napi(object)]
+pub struct Outgoing {
+    pub responder: Buffer,
+    pub initiator: Buffer,
+    pub candidates_dropped: bool,
+}
+
+/// Both directions of one pair on a fixed schedule. Slots are `minIntervalS` long and aligned to Unix time;
+/// every slot gives one batch in which the device responds and one in which it asks, of fixed sizes, with or
+/// without a position and whatever the last result was. Use it instead of the batch methods of `Chain`.
+#[napi]
+pub struct Client(bridge::Client);
+
+#[napi]
+impl Client {
+    /// Takes the two chains of `petChains`, in its order, and a copy of the server key, which stays usable.
+    /// On success both chains are used up. The same chain twice throws `Malformed`; chains of different pairs
+    /// or settings, or swapped chains, throw `InvalidConfig` and stay as they were.
+    #[napi(factory)]
+    pub fn create(env: &Env, respond: &Chain, ask: &Chain, server_key: &Secret) -> Result<Client> {
+        if std::ptr::eq(respond, ask) {
+            return Err(fail(env, 3));
+        }
+        let client = bridge::Client::new(
+            &mut respond.0.borrow_mut(),
+            &mut ask.0.borrow_mut(),
+            &server_key.get(),
+        );
+        Ok(Client(js(env, client)?))
+    }
+
+    /// Reads an exported client.
+    #[napi(factory)]
+    pub fn from_bytes(env: &Env, bytes: &[u8]) -> Result<Client> {
+        Ok(Client(js(env, bridge::Client::import(bytes))?))
+    }
+
+    /// Both chains and the server key. It holds keys and the last cell: store it like a key, on the device
+    /// only and excluded from backups.
+    #[napi]
+    pub fn export(&self, env: &Env) -> Result<Buffer> {
+        Ok(js(env, self.0.export())?.into())
+    }
+
+    /// The batches of the slot of `nowUnixS`, with or without a position (`null`). All or nothing: on an
+    /// error the client stays as it was. Store `export` before the batches are sent. Throws `TooSoon` before
+    /// `nextTickUnixS`, `Expired` after the end of the chains or a renewal, `RunTampered` once a canary
+    /// failed.
+    #[napi]
+    pub fn tick(
+        &mut self,
+        env: &Env,
+        position: Option<Position>,
+        now_unix_s: BigInt,
+    ) -> Result<Outgoing> {
+        let now = unsigned(env, &now_unix_s)?;
+        let out = js(env, self.0.tick(self::position(position), now))?;
+        Ok(Outgoing {
+            responder: out.responder.into(),
+            initiator: out.initiator.into(),
+            candidates_dropped: out.candidates_dropped,
+        })
+    }
+
+    /// Reads the server's answer to the own asking batch: true if the two are close. Keep the result on the
+    /// device; nothing the server or the network can see may depend on it. Throws `RunTampered` if a canary
+    /// failed.
+    #[napi]
+    pub fn process(&mut self, env: &Env, server_batch: &[u8]) -> Result<bool> {
+        js(env, self.0.process(server_batch))
+    }
+
+    /// Earliest Unix time of the next `tick`.
+    #[napi]
+    pub fn next_tick_unix_s(&self, env: &Env) -> Result<BigInt> {
+        Ok(js(env, self.0.next_tick_unix_s())?.into())
+    }
+
+    /// True once a canary failed. The pair then needs a new key exchange.
+    #[napi]
+    pub fn tampered(&self, env: &Env) -> Result<bool> {
+        js(env, self.0.tampered())
+    }
+
+    /// The client after a new key exchange. Takes the pair key out of `pairKey`; the new client keeps the
+    /// sticky cell and the time of the last batch. On success this client is used up and throws `Expired`;
+    /// delete its stored export. On an error it and the pair key stay as they were.
+    #[napi]
+    pub fn renew(
+        &mut self,
+        env: &Env,
+        pair_key: &Secret,
+        pair_id: &[u8],
+        config: PetConfig,
+        now_unix_s: BigInt,
+    ) -> Result<Client> {
+        let (config, now) = (config.raw(env)?, unsigned(env, &now_unix_s)?);
+        let renewed = self.0.renew(&mut pair_key.get(), pair_id, &config, now);
+        Ok(Client(js(env, renewed)?))
     }
 }
 

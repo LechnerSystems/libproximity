@@ -225,7 +225,9 @@ impl core::fmt::Debug for ChainKey {
 ///
 /// On success `previous` is used up: it ends at `now_unix_s`, and every later call on it fails with
 /// `Expired`, so the peer gets one budget per pair and not one per chain. Delete its stored export too; an
-/// import of an older export would bring it back. On an error `previous` stays as it was.
+/// import of an older export would bring it back. On an error `previous` stays as it was. A `previous` after
+/// its end, from an earlier renewal or its own end, gives `Expired`: a second schedule from it would go on
+/// with its old cell and time. Run the new key exchange before the end of the chains to keep the sticky cell.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
@@ -250,6 +252,11 @@ pub fn chains(
         })
     {
         return Err(Error::InvalidConfig);
+    }
+    // A chain that is used up, by an earlier renewal or its own end, must not start a second schedule with its
+    // old cell and time of the last batch.
+    if previous.as_ref().is_some_and(|p| now_unix_s > p.not_after) {
+        return Err(Error::Expired);
     }
     let k = settings_k(
         config.side_m,

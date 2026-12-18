@@ -588,6 +588,14 @@ fn new_chains_keep_the_sticky_state() {
         responder_batch(&mut old, &kb, Some(VIENNA), AT + 600).unwrap_err(),
         Error::Expired
     );
+    // A used-up chain starts no further chains: they would go on with its old cell and time of the last batch
+    // next to the new ones.
+    let before = old.export();
+    assert_eq!(
+        start(Some(&mut old), &CONFIG).map(drop),
+        Err(Error::Expired)
+    );
+    assert_eq!(old.export(), before);
     // Without the old chain, the new one would send at once.
     let mut fresh = start(None, &CONFIG).unwrap();
     fresh.advance(1).unwrap();

@@ -26,9 +26,16 @@ static ErrorCode? Code(Action action)
     }
 }
 
+// The ABI version check runs before the first call into the library.
+static bool AbiChecked() =>
+    (bool)typeof(Abi).GetField("Checked", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+        .GetValue(null)!;
+Expect(!AbiChecked(), "no ABI check before the first call");
+
 // Layer 1: the example of the whitepaper.
 var grid = Grid.Default();
 var a = grid.Snap(48.2082, 16.3738);
+Expect(AbiChecked(), "ABI check before the first call");
 var b = grid.Snap(47.0707, 15.4395);
 var bands = new Bands(10000, 25000, 50000, 100000);
 Expect(a.Reference == "33UXP04", "cell reference");
@@ -194,5 +201,55 @@ using (aliceChain) using (aliceOther) using (bobChain) using (bobOther)
     Expect(Code(() => restored.Finish(changed)) == ErrorCode.RunTampered, "restored chain sees the same");
 }
 Expect(Code(() => Release.Verify(new byte[4], [2, 1, 0x0A], alice.Id)) == ErrorCode.Malformed, "release signature");
+
+// The client runs both directions on a fixed schedule. Two clients from a key of another channel.
+Expect(Abi.LibraryVersion() == Abi.Version, "ABI version");
+var bundleId = Identity.BundleId(alice.Signed);
+Expect(bundleId.Length == 48 && Code(() => Identity.BundleId(alice.Signed.AsSpan(1))) != null, "bundle id");
+var channelConfig = petConfig with { AllowUnverified = true };
+Client NewClient(bool drewKey, Secret serverKey)
+{
+    using var key = Secret.FromChannel(Enumerable.Repeat((byte)5, 32).ToArray(), drewKey);
+    var (respond, ask) = Pet.Chains(key, new byte[16], channelConfig, now);
+    using (respond) using (ask)
+    {
+        Expect(Code(() => Client.Create(ask, respond, serverKey)) == ErrorCode.InvalidConfig, "swapped chains");
+        Expect(Code(() => Client.Create(respond, respond, serverKey)) == ErrorCode.Malformed, "one chain twice");
+        return Client.Create(respond, ask, serverKey);
+    }
+}
+using (var x = NewClient(true, aliceServerKey))
+using (var y = NewClient(false, bobServerKey))
+{
+    // x drew the key: it responds in direction 0 and asks in direction 1.
+    ulong Slot(ulong i) => (now / 300 + 1 + i) * 300 + 7;
+    byte[][] states = [[], []];
+    var results = new List<bool>();
+    for (ulong i = 0; i < 2; i++)
+    {
+        var (fromX, fromY) = (x.Tick((48.2082, 16.3738), Slot(i)), y.Tick((48.2100, 16.3770), Slot(i)));
+        Expect(fromX.Responder.Length == fromY.Responder.Length && !fromX.CandidatesDropped, "fixed sizes");
+        states[0] = Pet.ServerStore(aliceServerKey, states[0], fromX.Responder, Slot(i));
+        states[1] = Pet.ServerStore(bobServerKey, states[1], fromY.Responder, Slot(i));
+        // The first slot has no batch of the peer to ask about.
+        if (i > 0)
+        {
+            var answer = Pet.ServerEval(aliceServerKey, states[1], fromX.Initiator, Slot(i) + 1, 600);
+            states[1] = answer.State;
+            results.Add(x.Process(answer.Batch));
+        }
+    }
+    Expect(results.SequenceEqual([true]), "client match");
+    Expect(Code(() => x.Tick(null, Slot(1) + 1)) == ErrorCode.TooSoon, "one tick per slot");
+    Expect(x.NextTickUnixS() == Slot(2) - 7 && !x.Tampered(), "client status");
+    var stored = x.Export();
+    using var restoredClient = Client.FromBytes(stored);
+    Expect(restoredClient.Export().AsSpan().SequenceEqual(stored), "client export");
+    using var newKey = Secret.FromChannel(Enumerable.Repeat((byte)6, 32).ToArray(), true);
+    using var renewed = restoredClient.Renew(newKey, new byte[16], channelConfig, Slot(1) + 9);
+    Expect(renewed.NextTickUnixS() == Slot(2) - 7, "renewal keeps the schedule");
+    renewed.Tick(null, Slot(2));
+    Expect(Code(() => restoredClient.Tick(null, Slot(2))) == ErrorCode.Expired, "renewal uses up the old client");
+}
 
 Console.WriteLine("ok");

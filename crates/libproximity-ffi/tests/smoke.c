@@ -93,8 +93,8 @@ int main(void) {
     if (lp_identity_fingerprint(alice.id.ptr, alice.id.len, alice_print) != 0) return 21;
     if (lp_identity_fingerprint(bob.id.ptr, bob.id.len, bob_print) != 0) return 21;
     if (lp_identity_own_digits(alice.id.ptr, alice.id.len, &digits) != 0 || strlen((const char *)digits.ptr) != 30) return 22;
-    if (lp_identity_check_pin(false, NULL, bob.id.ptr, bob.id.len, pinned) != 0 || memcmp(pinned, bob_print, 48) != 0) return 23;
-    if (lp_identity_check_pin(true, alice_print, bob.id.ptr, bob.id.len, pinned) != 14) return 24;
+    if (lp_identity_check_pin(0, NULL, bob.id.ptr, bob.id.len, pinned) != 0 || memcmp(pinned, bob_print, 48) != 0) return 23;
+    if (lp_identity_check_pin(1, alice_print, bob.id.ptr, bob.id.len, pinned) != 14) return 24;
 
     lp_ake_state *alice_state = NULL, *bob_state = NULL;
     lp_buffer init = {0}, resp = {0}, confirm = {0};
@@ -124,10 +124,10 @@ int main(void) {
     uint8_t named[16], bound_pair[16], initiator[48], responder[48];
     bool bound = true;
     if (lp_pet_registration_pair_id(from_alice.ptr, from_alice.len, named) != 0 || memcmp(named, pair_id, 16) != 0) return 33;
-    if (lp_pet_server_register(alice_srv, from_alice.ptr, from_alice.len, NOW, false, NULL, 0, NULL, false,
+    if (lp_pet_server_register(alice_srv, from_alice.ptr, from_alice.len, NOW, 0, NULL, 0, NULL, 0,
                                &bound, bound_pair, initiator, responder) != 0 || bound) return 34;
-    if (lp_pet_server_register(bob_srv, from_bob.ptr, from_bob.len, NOW, true, from_alice.ptr, from_alice.len,
-                               alice_print, false, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
+    if (lp_pet_server_register(bob_srv, from_bob.ptr, from_bob.len, NOW, 1, from_alice.ptr, from_alice.len,
+                               alice_print, 0, &bound, bound_pair, initiator, responder) != 0 || !bound) return 35;
     if (memcmp(bound_pair, pair_id, 16) != 0 || memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 36;
 
     /* A pair key from an existing channel: Alice drew it, so the claim names her as the initiator. */
@@ -159,8 +159,8 @@ int main(void) {
     bool close = false;
     if (lp_pet_chain_advance(bob_chain, 1) != 0) return 44;
     /* A chain keeps its role: Bob's responding chain does not ask. */
-    if (lp_pet_initiator_batch(bob_chain, bob_srv, false, 0, 0, NOW + 60, &from_a) != 2) return 59;
-    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 60, &from_b) != 0) return 45;
+    if (lp_pet_initiator_batch(bob_chain, bob_srv, 0, 0, 0, NOW + 60, &from_a) != 2) return 59;
+    if (lp_pet_responder_batch(bob_chain, bob_srv, 1, 48.2082, 16.3738, NOW + 60, &from_b) != 0) return 45;
     /* A batch whose tag does not match is refused. */
     from_b.ptr[from_b.len - 1] ^= 1;
     if (lp_pet_server_store(bob_srv, NULL, 0, from_b.ptr, from_b.len, NOW + 60, &server) != 15) return 46;
@@ -168,7 +168,7 @@ int main(void) {
     if (lp_pet_server_store(bob_srv, NULL, 0, from_b.ptr, from_b.len, NOW + 60, &server) != 0) return 47;
     if (lp_pet_server_pending(server.ptr, server.len, &pending) != 0 || pending.len != 8 || pending.ptr[7] != 1) return 48;
     if (lp_pet_chain_advance(alice_chain, 1) != 0) return 49;
-    if (lp_pet_initiator_batch(alice_chain, alice_srv, true, 48.2100, 16.3770, NOW + 60, &from_a) != 0) return 50;
+    if (lp_pet_initiator_batch(alice_chain, alice_srv, 1, 48.2100, 16.3770, NOW + 60, &from_a) != 0) return 50;
     if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 60, 600, &answer, &next) != 0) return 51;
     if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 0 || !close) return 52;
     lp_buffer_free(from_b);
@@ -177,15 +177,103 @@ int main(void) {
     lp_buffer_free(server);
 
     /* A server that changes every entry of its answer is caught by the canaries. */
-    if (lp_pet_responder_batch(bob_chain, bob_srv, true, 48.2082, 16.3738, NOW + 360, &from_b) != 0) return 53;
+    if (lp_pet_responder_batch(bob_chain, bob_srv, 1, 48.2082, 16.3738, NOW + 360, &from_b) != 0) return 53;
     if (lp_pet_server_store(bob_srv, next.ptr, next.len, from_b.ptr, from_b.len, NOW + 360, &server) != 0) return 54;
-    if (lp_pet_initiator_batch(alice_chain, alice_srv, false, 0, 0, NOW + 360, &from_a) != 0) return 55;
+    if (lp_pet_initiator_batch(alice_chain, alice_srv, 0, 0, 0, NOW + 360, &from_a) != 0) return 55;
     lp_buffer_free(next);
     if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 360, 600, &answer, &next) != 0) return 56;
     /* The values start after 28 bytes and have 5 bytes each. */
     for (size_t i = 28 + 4; i < answer.len; i += 5) answer.ptr[i] ^= 1;
     if (lp_pet_finish(alice_chain, answer.ptr, answer.len, &close) != 16) return 57;
     if (lp_pet_chain_status(alice_chain, &counter, &direction, &not_after, &entries, &verified, &tampered) != 0 || !tampered) return 58;
+    /* A flag is 0 or 1. */
+    if (lp_identity_check_pin(2, NULL, bob.id.ptr, bob.id.len, pinned) != 2) return 75;
+
+    /* The ABI version, and the id of a signed bundle. */
+    uint32_t abi = 0;
+    uint8_t bundle_id[48];
+    if (lp_abi_version(&abi) != 0 || abi != LP_ABI_VERSION) return 60;
+    if (lp_identity_bundle_id(alice.signed_bundle.ptr, alice.signed_bundle.len, bundle_id) != 0) return 61;
+    if (lp_identity_bundle_id(alice.signed_bundle.ptr, 10, bundle_id) != 3) return 61;
+
+    /* The client runs both directions on a fixed schedule. Two clients from a key of another channel: x drew it,
+       so x responds in direction 0 and asks in direction 1. */
+    lp_pet_config open = pet;
+    open.allow_unverified = 1;
+    const uint8_t no_pair[16] = {0};
+    lp_secret *x_key = NULL, *y_key = NULL, *new_key = NULL;
+    lp_chain *x_respond = NULL, *x_ask = NULL, *y_respond = NULL, *y_ask = NULL;
+    lp_client *x = NULL, *y = NULL, *restored = NULL, *renewed = NULL;
+    memset(channel, 5, sizeof channel);
+    if (lp_secret_from_channel(channel, 1, &x_key) != 0 || lp_secret_from_channel(channel, 0, &y_key) != 0) return 62;
+    if (lp_pet_chains(x_key, no_pair, &open, NOW, NULL, &x_respond, &x_ask) != 0) return 62;
+    if (lp_pet_chains(y_key, no_pair, &open, NOW, NULL, &y_respond, &y_ask) != 0) return 62;
+    if (lp_pet_client_new(x_respond, x_respond, alice_srv, &x) != 3) return 63;
+    if (lp_pet_client_new(x_ask, x_respond, alice_srv, &x) != 2) return 63;
+    if (lp_pet_client_new(x_respond, x_ask, alice_srv, &x) != 0) return 63;
+    if (lp_pet_client_new(y_respond, y_ask, bob_srv, &y) != 0) return 63;
+    lp_buffer states[2] = {{0}, {0}};
+    bool dropped = true;
+    close = false;
+    for (uint64_t i = 0; i < 2; i++) {
+        uint64_t t = (NOW / 300 + 1 + i) * 300 + 7;
+        lp_buffer xr = {0}, xi = {0}, yr = {0}, yi = {0}, s = {0}, reply = {0};
+        if (lp_pet_client_tick(x, 2, 0, 0, t, &xr, &xi, &dropped) != 2) return 64;
+        if (lp_pet_client_tick(x, 1, 48.2082, 16.3738, t, &xr, &xi, &dropped) != 0 || dropped) return 64;
+        if (lp_pet_client_tick(y, 1, 48.2100, 16.3770, t, &yr, &yi, &dropped) != 0) return 64;
+        if (xr.len != yr.len || xi.len != yi.len) return 65;
+        if (lp_pet_server_store(alice_srv, states[0].ptr, states[0].len, xr.ptr, xr.len, t, &s) != 0) return 66;
+        lp_buffer_free(states[0]);
+        states[0] = s;
+        if (lp_pet_server_store(bob_srv, states[1].ptr, states[1].len, yr.ptr, yr.len, t, &s) != 0) return 66;
+        lp_buffer_free(states[1]);
+        states[1] = s;
+        /* The first slot has no batch of the peer to ask about. */
+        if (i == 1) {
+            if (lp_pet_server_eval(alice_srv, states[1].ptr, states[1].len, xi.ptr, xi.len, t + 1, 600, &reply, &s) != 0) return 67;
+            lp_buffer_free(states[1]);
+            states[1] = s;
+            if (lp_pet_client_process(x, reply.ptr, reply.len, &close) != 0 || !close) return 68;
+            lp_buffer_free(reply);
+        }
+        lp_buffer_free(xr);
+        lp_buffer_free(xi);
+        lp_buffer_free(yr);
+        lp_buffer_free(yi);
+    }
+    uint64_t next_tick = 0, slot_2 = (NOW / 300 + 3) * 300;
+    bool client_tampered = true;
+    if (lp_pet_client_next_tick(x, &next_tick) != 0 || next_tick != slot_2) return 69;
+    if (lp_pet_client_tampered(x, &client_tampered) != 0 || client_tampered) return 69;
+    lp_buffer stored = {0}, stored_again = {0}, xr = {0}, xi = {0};
+    if (lp_pet_client_export(x, &stored) != 0 || stored.len != 309) return 70;
+    if (lp_pet_client_import(stored.ptr, stored.len, &restored) != 0) return 71;
+    if (lp_pet_client_export(restored, &stored_again) != 0 || stored_again.len != stored.len ||
+        memcmp(stored.ptr, stored_again.ptr, stored.len) != 0) return 71;
+    /* A renewal keeps the schedule and uses up the old client. */
+    memset(channel, 6, sizeof channel);
+    if (lp_secret_from_channel(channel, 1, &new_key) != 0) return 72;
+    if (lp_pet_client_renew(restored, new_key, no_pair, &open, slot_2 - 284, &renewed) != 0) return 72;
+    if (lp_pet_client_next_tick(renewed, &next_tick) != 0 || next_tick != slot_2) return 73;
+    if (lp_pet_client_tick(renewed, 0, 0, 0, slot_2, &xr, &xi, &dropped) != 0) return 73;
+    lp_buffer_free(xr);
+    lp_buffer_free(xi);
+    if (lp_pet_client_tick(restored, 0, 0, 0, slot_2, &xr, &xi, &dropped) != 11) return 74;
+    lp_buffer_free(stored);
+    lp_buffer_free(stored_again);
+    lp_buffer_free(states[0]);
+    lp_buffer_free(states[1]);
+    lp_pet_client_free(x);
+    lp_pet_client_free(y);
+    lp_pet_client_free(restored);
+    lp_pet_client_free(renewed);
+    lp_pet_chain_free(x_respond);
+    lp_pet_chain_free(x_ask);
+    lp_pet_chain_free(y_respond);
+    lp_pet_chain_free(y_ask);
+    lp_secret_free(x_key);
+    lp_secret_free(y_key);
+    lp_secret_free(new_key);
 
     lp_buffer_free(from_b);
     lp_buffer_free(from_a);

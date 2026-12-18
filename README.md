@@ -63,10 +63,12 @@ work. No cryptography removes either, so the app decides who may see whom:
   QR code of `IdentityKey::fingerprint`, at a distance with `Peer::verified_by_digits` and the 30 digits the
   other screen shows (`identity::own_digits`). `ChainKey::peer_verified` tells the app whether that happened.
   Keep the key with `identity::check_pin`; after `KeyChanged` only a new check continues the pairing.
-- Start the chains with an end at most 30 days ahead. When a chain ends, run a new key exchange and delete the
-  old chains only after it is confirmed.
-- Let `pet::client::Client` upload: it sends the same messages in every slot, with or without a position and
-  with or without a match. React to a match only on the device, never with a request the server can see.
+- Start the chains with an end at most 30 days ahead. Run a new key exchange before a chain ends: a chain or
+  client after its end gives `Expired` and cannot pass its sticky cell on. Delete the old chains only after the
+  new exchange is confirmed.
+- Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
+  the same messages in every slot, with or without a position and with or without a match. After a new key
+  exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
 - Show a match as "nearby", never as "less than the radius away": it can mean up to the radius plus the
   margin plus twice the side length.
 - `RunTampered` means the server or the peer changed a run. Stop the pairing and offer a new one with a check
@@ -242,8 +244,8 @@ var bands = new Bands(10000, 25000, 50000, 100000);
 var band = bands.Between(a, b); // band.Index == 1
 ```
 
-Errors throw `LibProximityException` with the property `Code`. Secrets, server keys, key exchange states and
-chains are `IDisposable`.
+Errors throw `LibProximityException` with the property `Code`. Secrets, server keys, key exchange states,
+chains and clients are `IDisposable`.
 
 ### Kotlin
 
