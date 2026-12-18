@@ -1,12 +1,22 @@
 # Checks the dependencies with cargo-deny: known vulnerabilities, licenses, and where crates come from.
-# CI runs `cargo deny --locked check`.
+# CI runs `cargo deny --locked check`, and for the fuzz targets
+# `cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories bans sources`.
 
 [graph]
 all-features = true
 
 [advisories]
-# Vulnerabilities always fail. An advisory may only be ignored with its ID, a reason and an approved issue.
-ignore = []
+# Vulnerabilities always fail. Unmaintained and unsound crates and yanked versions fail too, also deep in the
+# tree. An advisory may only be ignored with its ID, a reason and an approved issue.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = [
+    # basic-toml is unmaintained. Only askama_derive uses it, a macro of uniffi_bindgen, so it runs at build
+    # time and parses the templates of uniffi. No library or package of a release contains it. Approved in
+    # the audit of 2026-12-17 (finding P-08); drop this line when uniffi moves to another TOML parser.
+    { id = "RUSTSEC-2026-0374", reason = "audit 2026-12-17, finding P-08: basic-toml is a build-time dependency of uniffi_bindgen (askama_derive) and never shipped" },
+]
 
 [licenses]
 confidence-threshold = 0.93

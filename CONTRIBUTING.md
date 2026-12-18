@@ -28,10 +28,11 @@ Before a pull request can be merged, every author of its commits accepts the
 [CLA-SIGNATURES.md](CLA-SIGNATURES.md), in a commit of your own in your first pull request:
 
 ```
-| your-github-login | Your Name | 1.0 | 2026-12-15 |
+| your-github-login | Your Name | 1.1 | 2026-12-15 |
 ```
 
-Use the version at the top of CLA.md and the date of the day you accept it. The commit must carry the email of
+Use the version at the top of CLA.md and the date of the day you accept it, written as YYYY-MM-DD. Add
+nothing else to the file: the check fails on any other added line. The commit must carry the email of
 your GitHub account, so that GitHub links it to you. Sign every commit of your pull request with a GPG, SSH or
 S/MIME key that is registered with your GitHub account, so that GitHub shows it as "Verified": anyone can write
 your email into a commit, so the check counts only commits whose signature GitHub verified for their author.

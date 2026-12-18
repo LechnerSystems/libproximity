@@ -8,9 +8,11 @@ counts as breaking, and "Verifying a release" how users check a release.
 To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`, choose
 `PreRelease` or `Release` as the release type, and approve the job `Release signature and tag` when it waits
 for the review of the environment `release`. That job is the only one that sees the release and commit-signing
-keys. It runs no build: it gets release artifacts from the job `Package` and the signing program from the job
-`Signing tool`, checks their hashes, signs the checksums, and creates the signed release commit and tag. The
-job `Release` then publishes.
+keys. It runs no build and no Rust toolchain: it gets the release files, and `Cargo.toml` and `Cargo.lock` with
+the release version, from the job `Package` and the signing program from the job `Signing tool`, checks their
+hashes, signs the checksums, and creates the signed release commit and tag. The job `Release` then publishes
+the GitHub release, NuGet and npm, and the job `Maven package` publishes the AAR with a token that can
+write packages and nothing else.
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
@@ -29,8 +31,9 @@ To raise major or minor first, change `version` in `Cargo.toml` (keep `.0` as it
 
 A changed message or storage format gets a new version byte and new labels, and the tests with known answers
 fail until it does. Mark a breaking commit with `!` before the colon of its subject or with a
-`BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and major and
-minor are still the same (`.github/check-breaking.sh`). The check compares with the last release, never with a
+`BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and the version
+does not raise the major, or the minor while the major is 0 (`.github/check-breaking.sh`). From 1.0 on, a
+raised minor alone does not end the check. The check compares with the last release, never with a
 prerelease, so a breaking change shipped in a prerelease still needs a raised major or minor.
 
 It also compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
@@ -45,8 +48,13 @@ them, creates the tag `v<version>` and the GitHub release, and publishes to GitH
 one commit on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
 `.xcframework`. After the release, a second job publishes the API documentation to GitHub Pages.
 
-If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
-first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same
+Every job that builds an artifact reports its SHA-384 (`.github/tree-hash.sh`), and the job that uses it
+checks it. A release build restores no cache of earlier runs: `build.yml` gets `release: true` from
+`cd.yml` and turns off the caches of Zig and Gradle.
+
+If a publish step fails, choose "Re-run failed jobs" on that run. The release jobs then take the files the
+first attempt built and skip what is already published. The Maven job asks the registry for the POM of the
+version first and publishes only if it gets no 200. A new run of `Continuous Deployment` for the same
 commit stops when its Swift binary differs from the one in the tag. In that case release a newer commit.
 
 ## Reproducible builds
@@ -59,8 +67,29 @@ published packages come from other tools (cargo-zigbuild, wasm-pack, Xcode, Grad
 So the check shows that the code builds deterministically. It does not yet let a user rebuild a published
 package byte for byte.
 
-The release job also publishes SLSA build provenance for every file. `gh attestation verify <file> --repo
-LechnerSystems/libproximity` checks which workflow run on which commit built it.
+The release job also publishes SLSA build provenance for every file, `SHA384SUMS.sig` included. README
+"Verifying a release" shows how users check it.
+
+## Versions pinned by hand
+
+Dependabot raises the actions, the Cargo and npm dependencies, the Gradle plugins and `rust-toolchain.toml`.
+It does not see the pins below. Raise them by hand and run a prerelease afterwards:
+
+| Pin | Where |
+| --- | --- |
+| Nightly compiler `NIGHTLY` | `build.yml`, `fuzz.yml` |
+| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26` | all workflows |
+| .NET SDK `10.0.405` and workload set `10.0.405.2` | `build.yml`, `cd.yml`; the workload set must match the SDK band |
+| Node.js `24.24.0` | `build.yml`, `cd.yml` |
+| Java (Temurin) `17.0.21` | `build.yml`, `cd.yml` |
+| Gradle `9.9.3` | `build.yml`, `cd.yml` |
+| Android NDK `30.0.16248370` | `NDK_VERSION` in `build.yml` |
+| Zig `0.17.0` | `build.yml` |
+| Tools from `cargo install --locked --version`: cargo-deny, cargo-fuzz, cargo-zigbuild, cargo-ndk, wasm-pack, cargo-semver-checks | `build.yml`, `fuzz.yml`, `cd.yml` |
+| Tamarin and its SHA-256 | `formal.yml` |
+
+wasm-bindgen-cli follows the version of `wasm-bindgen` in `Cargo.lock` by itself, and CI fails if the two
+differ.
 
 ## Release signature
 

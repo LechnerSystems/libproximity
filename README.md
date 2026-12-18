@@ -98,7 +98,7 @@ environment variable `GITHUB_TOKEN`. Do not write the token into a file of your 
 | .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android, iOS and Mac Catalyst |
 | Android | Maven `at.lechner-systems:libproximity` | Android 7.0 (API 24) or newer |
 | iOS, Mac Catalyst, macOS | Swift package `LibProximity` | iOS 13, Mac Catalyst 14, macOS 11 |
-| Node.js | npm `@lechnersystems/libproximity` | Node.js 20 or newer. Runs on Linux x64 and arm64 with glibc 2.17 or newer, macOS and Windows x64 |
+| Node.js | npm `@lechnersystems/libproximity` | Node.js 22 or later. Ships binaries for Linux (glibc 2.17 or later; x64 and arm64), macOS (x64 and arm64) and Windows (x64). It does not run on Linux with musl, such as Alpine |
 | Browser | npm `@lechnersystems/libproximity-wasm` | A browser with WebAssembly |
 | C | `libproximity.h` | Built from source |
 
@@ -165,6 +165,8 @@ dependencies {
     implementation("at.lechner-systems:libproximity:<version>")
 }
 ```
+
+The native libraries of the AAR come from NDK 30.0.16248370. The 64-bit libraries are aligned to 16 KB pages.
 
 ### Swift
 
@@ -344,8 +346,11 @@ Every file of a GitHub release carries a signed build provenance that names the 
 commit it was built from:
 
 ```sh
-gh attestation verify <file> --repo LechnerSystems/libproximity
+gh attestation verify <file> --repo LechnerSystems/libproximity \
+  --signer-workflow LechnerSystems/libproximity/.github/workflows/cd.yml --source-ref refs/heads/main
 ```
+
+`SHA384SUMS.sig` carries a build provenance too.
 
 Every release also carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`, made
 with the key in [release-key.pub](release-key.pub). Before you trust that key, compare its SHA-256 hash with
@@ -353,7 +358,7 @@ a copy you got from outside this repository. To check a release, run in a clone 
 
 ```sh
 cargo run --example release --features pairing -p libproximity -- verify SHA384SUMS SHA384SUMS.sig release-key.pub
-sha384sum --check SHA384SUMS
+sha384sum --check --ignore-missing SHA384SUMS
 ```
 
 The signature covers `SHA384SUMS`, which lists the package files attached to the GitHub release. No package

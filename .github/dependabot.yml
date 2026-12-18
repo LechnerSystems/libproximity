@@ -18,6 +18,22 @@ updates:
         exclude-patterns: ["geoconvert", "ml-kem", "ml-dsa", "p384", "sha2", "sha3", "hmac", "subtle", "zeroize", "getrandom"]
         update-types: [minor, patch]
 
+  # The fuzz targets are a workspace with a Cargo.lock of their own. It holds the cryptography crates too.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      fuzz:
+        patterns: ["*"]
+        exclude-patterns: ["geoconvert", "ml-kem", "ml-dsa", "p384", "sha2", "sha3", "hmac", "subtle", "zeroize", "getrandom"]
+        update-types: [minor, patch]
+
   - package-ecosystem: npm
     directory: /bindings/node
     schedule:
