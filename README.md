@@ -167,6 +167,8 @@ dependencies {
 ```
 
 The native libraries of the AAR come from NDK 30.0.16248370. The 64-bit libraries are aligned to 16 KB pages.
+The AAR works from API 24 on and ships R8 keep rules for JNA and the generated binding
+([consumer-rules.pro](bindings/android/consumer-rules.pro)), so an app that shrinks with R8 needs none of its own.
 
 ### Swift
 
@@ -295,7 +297,12 @@ const band = bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
 ```
 
 In both JavaScript packages an error is an `Error` with the property `code`. Counters and times are
-`BigInt`.
+`BigInt`. The typings of the Node.js package declare regular enums, not `const enum`, so they also work with
+`isolatedModules`. In the browser package a numeric parameter, or a `LimitConfig` field that is set, that is not
+a number (`null`, a string) throws `InvalidConfig` (code 2) and does not read as 0.
+
+The C#, Kotlin, Swift and Node.js bindings return the pair key and pair id of a finished key exchange as an
+`AkePair`.
 
 ### C
 
@@ -318,7 +325,10 @@ its `_free` function.
 
 The smoke tests call every function of their language, layers 2 and 3 included:
 [C#](bindings/dotnet/Smoke/Program.cs), [Node.js and browser](bindings/js-smoke.cjs),
-[C](crates/libproximity-ffi/tests/smoke.c).
+[C](crates/libproximity-ffi/tests/smoke.c). CI checks that the C test calls every exported function
+(`.github/check-smoke.sh`). CI also loads the built browser and Swift packages in small consumer projects
+([tests/consumers](tests/consumers)) and runs a call. On `main` and in a release it does the same with the NuGet,
+npm and Android packages on each platform.
 
 To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
 call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a

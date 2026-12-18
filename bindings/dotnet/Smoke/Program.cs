@@ -102,6 +102,11 @@ AkeParties Parties(Purpose purpose, Secret secret, (byte[] Id, Secret Secret, by
     new(purpose, secret, own.Signed, own.Id, peer, peerSigned);
 Expect(Code(() => AkeState.Start(Parties((Purpose)3, aliceSecret, alice, Peer.Unverified(bob.Id), bob.Signed), now)) == ErrorCode.InvalidConfig, "purpose");
 Expect(Code(() => AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.VerifiedByQr(bob.Id, alicePrint), bob.Signed), now)) == ErrorCode.KeyChanged, "wrong QR code");
+// A pinned fingerprint is checked like a scanned one.
+Expect(Code(() => AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.VerifiedByPin(bob.Id, alicePrint), bob.Signed), now)) == ErrorCode.KeyChanged, "wrong pin");
+using (AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.VerifiedByPin(bob.Id, bobPrint), bob.Signed), now))
+{
+}
 // The two sides must name the same purpose.
 using (var mixed = AkeState.Start(Parties(Purpose.Peer, aliceSecret, alice, Peer.Unverified(bob.Id), bob.Signed), now))
 using (var other = AkeState.Respond(Parties(Purpose.Server, bobSecret, bob, Peer.Unverified(alice.Id), alice.Signed), mixed.Message, now))

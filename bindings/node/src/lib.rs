@@ -295,7 +295,9 @@ impl KeyPair {
 /// key throws `KeyChanged`.
 #[napi(object)]
 pub struct Peer {
-    pub check: PeerCheck,
+    // A number, so that 2.9 or 2^32 + 2 is refused instead of cut down to a variant. Typed as the enum.
+    #[napi(ts_type = "PeerCheck")]
+    pub check: f64,
     pub identity_key: Buffer,
     pub proof: Option<Buffer>,
 }
@@ -321,12 +323,8 @@ impl AkeParties {
             own_secret,
             own_signed: &self.own_signed,
             own_id: &self.own_id,
-            peer_kind: match self.peer.check {
-                PeerCheck::Unverified => bridge::PEER_UNVERIFIED,
-                PeerCheck::Qr => bridge::PEER_QR,
-                PeerCheck::Digits => bridge::PEER_DIGITS,
-                PeerCheck::Pin => bridge::PEER_PIN,
-            },
+            // The library refuses a value that is not one of the four kinds.
+            peer_kind: whole(env, self.peer.check)?,
             peer_id: &self.peer.identity_key,
             peer_proof: self.peer.proof.as_deref().unwrap_or_default(),
             peer_signed: &self.peer_signed,
@@ -364,13 +362,13 @@ impl AkeResult {
 
 /// What B has after the exchange.
 #[napi]
-pub struct Pair {
+pub struct AkePair {
     pair_key: Secret,
     pair_id: Vec<u8>,
 }
 
 #[napi]
-impl Pair {
+impl AkePair {
     /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     #[napi(getter)]
     pub fn pair_key(&self) -> Secret {
@@ -724,9 +722,9 @@ impl AkeState {
 
     /// B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     #[napi]
-    pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<Pair> {
+    pub fn confirm(&mut self, env: &Env, confirm_message: &[u8]) -> Result<AkePair> {
         let (pair_key, pair_id) = js(env, self.state.confirm(confirm_message))?;
-        Ok(Pair {
+        Ok(AkePair {
             pair_key: pair_key.into(),
             pair_id: pair_id.to_vec(),
         })

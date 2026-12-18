@@ -138,8 +138,37 @@ int main(void) {
     if (lp_secret_from_channel(channel, 2, &channel_key) != 2) return 37;
     if (lp_secret_from_channel(channel, 1, &channel_key) != 0) return 37;
     if (lp_pet_claim(alice_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, channel_key, pair_id, &claim) != 0) return 38;
+    /* Bob sends the same claim, and the server binds the pair once both claims agree. */
+    lp_buffer claim_bob = {0};
+    uint8_t claimed[16];
+    if (lp_pet_claim(bob_srv, alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, channel_key, pair_id, &claim_bob) != 0) return 38;
+    if (lp_pet_claim_pair_id(claim.ptr, claim.len, claimed) != 0 || memcmp(claimed, pair_id, 16) != 0) return 38;
+    if (lp_pet_server_claim(alice_srv, claim.ptr, claim.len, NOW, 0, NULL, 0, NULL, 0,
+                            &bound, bound_pair, initiator, responder) != 0 || bound) return 39;
+    if (lp_pet_server_claim(bob_srv, claim_bob.ptr, claim_bob.len, NOW, 1, claim.ptr, claim.len,
+                            alice_print, 0, &bound, bound_pair, initiator, responder) != 0 || !bound) return 39;
+    if (memcmp(initiator, alice_print, 48) != 0 || memcmp(responder, bob_print, 48) != 0) return 39;
     lp_buffer_free(claim);
+    lp_buffer_free(claim_bob);
     lp_secret_free(channel_key);
+
+    /* Safety number, bundle check, Sybil signal, and the server key moving to the next day. */
+    lp_buffer number = {0}, sybil_state = {0};
+    bool signal = true;
+    if (lp_identity_safety_number(alice.id.ptr, alice.id.len, bob.id.ptr, bob.id.len, &number) != 0 || number.len == 0) return 76;
+    if (lp_identity_verify_bundle(alice.id.ptr, alice.id.len, alice.signed_bundle.ptr, alice.signed_bundle.len, NOW) != 0) return 77;
+    if (lp_identity_verify_bundle(alice.id.ptr, alice.id.len, alice.signed_bundle.ptr, alice.signed_bundle.len, NOW + 1000) != 11) return 77;
+    if (lp_limits_check_sybil(&config, NULL, 0, target, (int64_t)NOW, &signal, &sybil_state) != 0 || signal) return 78;
+    lp_buffer_free(number);
+    lp_buffer_free(sybil_state);
+    uint32_t day = 0;
+    lp_secret *day_key = server_key(3, alice_print);
+    if (day_key == NULL || lp_pet_server_key_day(day_key, &day) != 0 || day != NOW / 86400) return 80;
+    if (lp_pet_server_key_advance(day_key, NOW + 86400, 0) != 0 || lp_pet_server_key_day(day_key, &day) != 0 || day != NOW / 86400 + 1) return 80;
+    lp_secret_free(day_key);
+    /* A release signature that is not one is refused: version byte 0 gives UnsupportedVersion (4). */
+    const uint8_t not_signed[4] = {0};
+    if (lp_release_verify(not_signed, sizeof not_signed, not_signed, sizeof not_signed, not_signed, sizeof not_signed) != 4) return 82;
 
     /* Alice started the exchange, so Bob responds in direction 1 and Alice asks in it. Each side gets the chain in
        which it responds first. */
@@ -153,6 +182,16 @@ int main(void) {
     bool verified = false, tampered = true;
     if (lp_pet_chain_status(alice_chain, &counter, &direction, &not_after, &entries, &verified, &tampered) != 0) return 42;
     if (direction != 1 || entries != 2 * pet.canaries || !verified || tampered) return 43;
+    /* A chain leaves as bytes and comes back the same. */
+    lp_buffer chain_bytes = {0}, chain_again = {0};
+    lp_chain *imported = NULL;
+    if (lp_pet_chain_export(alice_chain, &chain_bytes) != 0) return 79;
+    if (lp_pet_chain_import(chain_bytes.ptr, chain_bytes.len, &imported) != 0) return 79;
+    if (lp_pet_chain_export(imported, &chain_again) != 0 || chain_again.len != chain_bytes.len ||
+        memcmp(chain_bytes.ptr, chain_again.ptr, chain_bytes.len) != 0) return 79;
+    lp_buffer_free(chain_bytes);
+    lp_buffer_free(chain_again);
+    lp_pet_chain_free(imported);
 
     lp_buffer from_b = {0}, from_a = {0}, answer = {0}, pending = {0};
     lp_buffer server = {0}, next = {0};
@@ -167,6 +206,8 @@ int main(void) {
     from_b.ptr[from_b.len - 1] ^= 1;
     if (lp_pet_server_store(bob_srv, NULL, 0, from_b.ptr, from_b.len, NOW + 60, &server) != 0) return 47;
     if (lp_pet_server_pending(server.ptr, server.len, &pending) != 0 || pending.len != 8 || pending.ptr[7] != 1) return 48;
+    uint64_t revision = 0;
+    if (lp_pet_server_revision(server.ptr, server.len, &revision) != 0 || revision == 0) return 81;
     if (lp_pet_chain_advance(alice_chain, 1) != 0) return 49;
     if (lp_pet_initiator_batch(alice_chain, alice_srv, 1, 48.2100, 16.3770, NOW + 60, &from_a) != 0) return 50;
     if (lp_pet_server_eval(alice_srv, server.ptr, server.len, from_a.ptr, from_a.len, NOW + 60, 600, &answer, &next) != 0) return 51;

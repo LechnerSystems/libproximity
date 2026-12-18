@@ -43,3 +43,7 @@ fuzz/coverage/
 
 # Secret release key: it belongs in the environment "release" and a backup, never in the repository
 *.secret
+tests/consumers/android/.gradle/
+tests/consumers/android/build/
+tests/consumers/android/app/build/
+tests/consumers/android/app/libs/

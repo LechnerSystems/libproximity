@@ -312,7 +312,7 @@ pub struct AkeResult {
 }
 
 #[derive(uniffi::Record)]
-pub struct Pair {
+pub struct AkePair {
     /// The agreed key: the pair key, or the key behind the server key after an exchange with the server.
     pub pair_key: Arc<Secret>,
     /// Identifier of the pair, 16 bytes. `pet_chains` takes it.
@@ -644,9 +644,9 @@ impl AkeState {
     }
 
     /// B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
-    pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<Pair> {
+    pub fn confirm(&self, confirm_message: Vec<u8>) -> Result<AkePair> {
         let (pair_key, pair_id) = lock(&self.0).confirm(&confirm_message)?;
-        Ok(Pair {
+        Ok(AkePair {
             pair_key: secret(pair_key),
             pair_id: pair_id.to_vec(),
         })

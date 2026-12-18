@@ -460,7 +460,7 @@ public readonly record struct AkeParties(Purpose Purpose, Secret OwnSecret, byte
 public readonly record struct AkeResult(Secret PairKey, byte[] PairId, byte[] ConfirmMessage);
 
 /// <summary>The agreed key and the identifier of the pair (16 bytes), which <see cref="Pet.Chains"/> takes.</summary>
-public readonly record struct Pair(Secret PairKey, byte[] PairId);
+public readonly record struct AkePair(Secret PairKey, byte[] PairId);
 
 /// <summary>A running authenticated key exchange. Contains secret values.</summary>
 public sealed unsafe class AkeState : IDisposable
@@ -548,7 +548,7 @@ public sealed unsafe class AkeState : IDisposable
 
     /// <summary>B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as
     /// <see cref="Finish"/> does.</summary>
-    public Pair Confirm(ReadOnlySpan<byte> confirmMessage)
+    public AkePair Confirm(ReadOnlySpan<byte> confirmMessage)
     {
         var pairId = new byte[16];
         lp_secret* key;
@@ -557,7 +557,7 @@ public sealed unsafe class AkeState : IDisposable
         {
             Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, &key, pairPointer));
         }
-        return new Pair(new Secret(key), pairId);
+        return new AkePair(new Secret(key), pairId);
     }
 
     /// <summary>Erases and frees the state.</summary>

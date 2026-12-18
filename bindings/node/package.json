@@ -31,6 +31,7 @@
   ],
   "napi": {
     "binaryName": "libproximity",
+    "constEnum": false,
     "targets": [
       "x86_64-unknown-linux-gnu",
       "aarch64-unknown-linux-gnu",

@@ -61,6 +61,22 @@ assert.equal(code(() => lp.limitsCheckQuery({ ...config, coldStartS: -1 }, first
 
 // Layer 3 is in the Node.js package only. The browser package is built without it.
 if (typeof lp.identityGenerate !== 'function') {
+    // The browser package reads the config as an object, not a typed struct: a threshold that is not a
+    // number is refused and does not read as 0 (which would turn the cold start off).
+    // The same holds for plain numeric parameters: null does not read as 0 and "10000" not as 10000.
+    assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, '10000')), 2);
+    assert.equal(code(() => lp.gridSnap(null, 16.3738)), 2);
+    // An optional parameter: null is refused, undefined takes the default.
+    assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, null)), 2);
+    assert.equal(lp.gridSnap(48.2082, 16.3738, undefined), vienna);
+    assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, null, 1700000000n, 600)), 2);
+    assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, 1700000000n, '600')), 2);
+    assert.equal(code(() => lp.bandsBetween([10000, '25000'], vienna, graz)), 2);
+    assert.equal(code(() => lp.bandsBetween('10000', vienna, graz)), 2);
+    for (const bad of ['3600', null, true, {}, NaN]) {
+        assert.equal(code(() => lp.limitsCheckQuery({ ...config, coldStartS: bad }, first.state, new Uint8Array(16), 1700000100n)), 2);
+        assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: bad }, new Uint8Array(), sticky.bytes, 0n)), 2);
+    }
     assert.equal(lp.petChains, undefined);
     console.log('ok (layers 1 and 2)');
     process.exit(0);
@@ -96,6 +112,10 @@ assert.equal(code(() => lp.identitySignBundle(reloaded, lp.kemKeypair().publicKe
 const parties = (own, peer, check, proof) => ({ ownSigned: own.signed, ownId: own.id, peer: { check, identityKey: peer.id, proof }, peerSigned: peer.signed });
 assert.equal(code(() => lp.AkeState.start(3, a.secret, parties(a, b, lp.PeerCheck.Unverified), now)), 2);
 assert.equal(code(() => lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, lp.PeerCheck.Qr, aPrint), now)), 14);
+// A kind that is not a whole number of its range is refused, not cut down to a variant.
+for (const check of [2.9, 2 ** 32 + 2, 258, 0, 5, -1]) {
+    assert.equal(code(() => lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, check, bPrint), now)), 2);
+}
 // The two sides must name the same purpose.
 const mixed = lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, lp.PeerCheck.Unverified), now);
 assert.equal(code(() => mixed.finish(lp.AkeState.respond(lp.Purpose.Server, b.secret, parties(b, a, lp.PeerCheck.Unverified), mixed.message, now).message)), 7);
@@ -133,6 +153,13 @@ assert.deepEqual(Buffer.from(binding.responder), Buffer.from(bPrint));
 const channelKey = lp.Secret.fromChannel(Buffer.alloc(32, 9), true);
 const claim = lp.petClaim(aSrv, a.id, b.id, channelKey, Buffer.alloc(16, 3));
 assert.deepEqual(Buffer.from(lp.petClaimPairId(claim)), Buffer.alloc(16, 3));
+// The server binds the claim once both identities sent it.
+const claimB = lp.petClaim(bSrv, a.id, b.id, channelKey, Buffer.alloc(16, 3));
+assert.equal(lp.petServerClaim(aSrv, claim, now, null, false), null);
+const claimed = lp.petServerClaim(bSrv, claimB, now, { message: claim, senderFingerprint: aPrint }, false);
+assert.deepEqual(Buffer.from(claimed.pairId), Buffer.alloc(16, 3));
+assert.deepEqual(Buffer.from(claimed.initiator), Buffer.from(aPrint));
+assert.deepEqual(Buffer.from(claimed.responder), Buffer.from(bPrint));
 
 // A started the exchange, so B responds in direction 1 and A asks in it. Each side gets the chain in which it
 // responds first.

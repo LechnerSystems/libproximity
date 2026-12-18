@@ -12,7 +12,7 @@
 //! 64-bit numbers are `bigint`. A number that is not a whole number in the range of its parameter throws
 //! `InvalidConfig`. A failure throws an `Error` whose `code` is the number from the error model.
 
-use js_sys::{BigInt, Error, Reflect};
+use js_sys::{Array, BigInt, Error, Reflect};
 use proximity::bridge;
 use wasm_bindgen::prelude::*;
 
@@ -58,10 +58,25 @@ fn js<T>(result: bridge::Result<T>) -> Result<T> {
     result.map_err(fail)
 }
 
-/// A number as an unsigned integer of the parameter's type. WebAssembly would wrap a value beyond the range
-/// and cut off a fraction without a word.
-fn whole<T: TryFrom<u32>>(value: f64) -> Result<T> {
-    js(bridge::whole(value))
+/// A JavaScript number, as `JsValue::as_f64` reads it (`None` for anything else). A numeric parameter is
+/// taken as `JsValue` because WebAssembly would turn `null` into 0 and `"3600"` into 3600 without a word.
+fn number_value(number: Option<f64>) -> bridge::Result<f64> {
+    number.ok_or(INVALID_CONFIG)
+}
+
+/// A number as an unsigned integer of the parameter's type. A value beyond the range or with a fraction is
+/// refused, and so is anything that is not a number.
+fn whole_value<T: TryFrom<u32>>(number: Option<f64>) -> bridge::Result<T> {
+    bridge::whole(number_value(number)?)
+}
+
+fn whole<T: TryFrom<u32>>(value: &JsValue) -> Result<T> {
+    js(whole_value(value.as_f64()))
+}
+
+/// A coordinate. Its range is the library's to check.
+fn coordinate(value: &JsValue) -> Result<f64> {
+    js(number_value(value.as_f64()))
 }
 
 /// A `bigint` as a 64-bit number. WebAssembly would wrap a value beyond the range without a word.
@@ -69,14 +84,21 @@ fn wide<T: TryFrom<JsValue>>(value: BigInt) -> Result<T> {
     T::try_from(value.into()).map_err(|_| fail(INVALID_CONFIG))
 }
 
+/// A missing field (`undefined`) becomes 0, which the library rejects as a missing threshold and reads as
+/// "off" for the optional cold start. Any other value that is not a number, such as the string `"3600"`, is
+/// refused: reading it as 0 would turn a limit off without a word.
+fn threshold_value(undefined: bool, number: Option<f64>) -> bridge::Result<u32> {
+    match (undefined, number) {
+        (true, _) => Ok(0),
+        (false, Some(value)) => bridge::whole(value),
+        (false, None) => Err(INVALID_CONFIG),
+    }
+}
+
 fn threshold(config: &JsValue, name: &str) -> Result<u32> {
-    // A missing field becomes 0, which the library rejects as a missing threshold and reads as "off" for
-    // the optional cold start.
-    let value = Reflect::get(config, &name.into())
-        .ok()
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    whole(value)
+    // Fails if `config` is not an object.
+    let value = Reflect::get(config, &name.into()).map_err(|_| fail(INVALID_CONFIG))?;
+    js(threshold_value(value.is_undefined(), value.as_f64()))
 }
 
 fn limit_config(config: &LimitConfig) -> Result<bridge::LimitConfig> {
@@ -141,11 +163,16 @@ pub fn abi_version() -> Result<u32> {
 
 /// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
 #[wasm_bindgen(js_name = gridSnap)]
-pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {
+pub fn grid_snap(
+    #[wasm_bindgen(unchecked_param_type = "number")] lat: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] lng: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] precision_m: Option<JsValue>,
+) -> Result<String> {
+    let precision_m = precision_m.as_ref().map_or(Ok(10_000), whole)?;
     js(bridge::grid_snap(
-        whole(precision_m.unwrap_or(10_000.0))?,
-        lat,
-        lng,
+        precision_m,
+        coordinate(lat)?,
+        coordinate(lng)?,
     ))
 }
 
@@ -153,19 +180,19 @@ pub fn grid_snap(lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String>
 /// `bytes` of the previous `StickyCell`, empty for the first position.
 #[wasm_bindgen(js_name = gridSnapSticky)]
 pub fn grid_snap_sticky(
-    precision_m: f64,
+    #[wasm_bindgen(unchecked_param_type = "number")] precision_m: &JsValue,
     prev: &[u8],
-    lat: f64,
-    lng: f64,
-    margin_m: f64,
+    #[wasm_bindgen(unchecked_param_type = "number")] lat: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] lng: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] margin_m: &JsValue,
     at_unix_s: BigInt,
-    interval_s: f64,
+    #[wasm_bindgen(unchecked_param_type = "number")] interval_s: &JsValue,
 ) -> Result<StickyCell> {
     let (bytes, cell_ref) = js(bridge::grid_snap_sticky(
         whole(precision_m)?,
         prev,
-        lat,
-        lng,
+        coordinate(lat)?,
+        coordinate(lng)?,
         whole(margin_m)?,
         wide(at_unix_s)?,
         whole(interval_s)?,
@@ -175,10 +202,18 @@ pub fn grid_snap_sticky(
 
 /// Index of the band between two cells. An index equal to the number of limits means: beyond the largest limit.
 #[wasm_bindgen(js_name = bandsBetween)]
-pub fn bands_between(limits_m: &[f64], cell_ref_a: &str, cell_ref_b: &str) -> Result<u8> {
-    let limits_m = limits_m
+pub fn bands_between(
+    // Typed like the Node.js package, which takes an array of numbers.
+    #[wasm_bindgen(unchecked_param_type = "number[]")] limits_m: &JsValue,
+    cell_ref_a: &str,
+    cell_ref_b: &str,
+) -> Result<u8> {
+    if !Array::is_array(limits_m) {
+        return Err(fail(INVALID_CONFIG));
+    }
+    let limits_m = Array::from(limits_m)
         .iter()
-        .map(|&limit| whole(limit))
+        .map(|limit| whole(&limit))
         .collect::<Result<Vec<u32>>>()?;
     js(bridge::bands_between(&limits_m, cell_ref_a, cell_ref_b))
 }
@@ -233,4 +268,37 @@ pub fn limits_check_sybil(
         wide(at_unix_s)?,
     ))?;
     Ok(SybilResult { signal, state })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // JavaScript values need a browser, so the host test covers the conversion rule only.
+    #[test]
+    fn number_parameter_rule() {
+        assert_eq!(whole_value::<u32>(Some(1000.0)), Ok(1000));
+        assert_eq!(whole_value::<u8>(Some(256.0)), Err(INVALID_CONFIG));
+        assert_eq!(whole_value::<u32>(Some(0.5)), Err(INVALID_CONFIG));
+        // null, a string, a boolean or an object is no number.
+        assert_eq!(whole_value::<u32>(None), Err(INVALID_CONFIG));
+        assert_eq!(number_value(None), Err(INVALID_CONFIG));
+        assert_eq!(number_value(Some(48.2)), Ok(48.2));
+    }
+
+    #[test]
+    fn threshold_rule() {
+        assert_eq!(threshold_value(true, None), Ok(0));
+        assert_eq!(threshold_value(false, Some(3600.0)), Ok(3600));
+        assert_eq!(threshold_value(false, Some(0.0)), Ok(0));
+        // A string, null, a boolean or an object reads as no number.
+        assert_eq!(threshold_value(false, None), Err(INVALID_CONFIG));
+        assert_eq!(threshold_value(false, Some(70.5)), Err(INVALID_CONFIG));
+        assert_eq!(threshold_value(false, Some(-1.0)), Err(INVALID_CONFIG));
+        assert_eq!(threshold_value(false, Some(f64::NAN)), Err(INVALID_CONFIG));
+        assert_eq!(
+            threshold_value(false, Some(4_294_967_296.0)),
+            Err(INVALID_CONFIG)
+        );
+    }
 }
