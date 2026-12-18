@@ -167,8 +167,9 @@ int32_t lp_kem_keypair(lp_buffer *public_out, lp_secret **secret_out);
 
 /* authenticated key exchange. purpose is one of the LP_PURPOSE_ values, any other value gives InvalidConfig (2).
    Both sides must name the same purpose, or the exchange fails with ConfirmationFailed (7). peer_kind is one of
-   the LP_PEER_ values, any other value gives InvalidConfig (2). A proof of the wrong length, not UTF-8, or given
-   for LP_PEER_UNVERIFIED gives Malformed (3); a proof that does not match the peer's key gives KeyChanged (14).
+   the LP_PEER_ values, any other value gives InvalidConfig (2). A QR or pin proof that is not 48 bytes, a digits proof that is not UTF-8, or any proof given
+   for LP_PEER_UNVERIFIED gives Malformed (3); a proof that does not match the peer's key, and digits of the wrong
+   length, give KeyChanged (14).
    The agreed key, and the chains made from it, are verified only if the peer is.
 
    lp_ake_finish and lp_ake_confirm return the agreed key as a secret of the kind LP_SECRET_KEY, or

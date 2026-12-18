@@ -20,9 +20,9 @@
 //! of A only while the matching batch of B is pending, so its `max_age_s` must be at least
 //! `2 · min_interval_s`.
 //!
-//! A batch of B needs `min_interval_s` since the last one, so a tick later in its slot than the tick before
-//! delays every later tick by as much. Tick at the same offset into every slot, for example at its
-//! start; a tick pushed past the end of its slot skips that slot.
+//! The client keeps the time of the last batch as the start of its slot, so a late tick does not delay the
+//! next one: the next tick is due at the start of the following slot ([`Client::next_tick_unix_s`]). A
+//! slot gives at most one tick, and a tick pushed past the end of its slot skips that slot.
 //!
 //! # Export
 //!

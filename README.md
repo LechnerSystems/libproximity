@@ -44,7 +44,8 @@ gets stored:
 - [examples/nearby.rs](crates/libproximity/examples/nearby.rs): position updates and a "who is nearby" query
   with layers 1 and 2. Run it with `cargo run --example nearby -p libproximity`.
 - [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, a key exchange with mutually scanned
-  QR codes, registration and the private proximity test of layer 3. Run it with
+  QR codes, registration, the private proximity test of layer 3 on the fixed schedule of `Client`, and a
+  renewal with pinned keys. Run it with
   `cargo run --example pairing --features pairing -p libproximity`.
 - [examples/reference-server](examples/reference-server): a server for layer 3 on SQLite, with the conditional
   writes, role checks and restore handling the whitepaper requires. Copy it with the same care as the library.
@@ -69,8 +70,13 @@ work. No cryptography removes either, so the app decides who may see whom:
 - Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
   the same messages in every slot, with or without a position and with or without a match. After a new key
   exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
-- Show a match as "nearby", never as "less than the radius away": it can mean up to the radius plus the
-  margin plus twice the side length.
+- Show a match as "nearby", never as "less than the radius away". It concerns where the other person was at
+  their last batch, which can be up to `max_age_s` old. In most places a match can mean up to about the
+  radius plus twice the margin plus twice the side length, or 2.7 side lengths for cells of 20 km, which
+  always reach a strip edge. Where the grid merges cells it reaches further: about 3.2 side lengths near the
+  edge of a one-degree strip of latitude, and about 4.3 near the 180th meridian. The test
+  `a_match_stays_within_the_stated_reach` in `pairing/pet/cells.rs` checks the radius plus twice the margin
+  plus five side lengths at sampled positions. The bound is measured, not proven.
 - `RunTampered` means the server or the peer changed a run. Stop the pairing and offer a new one with a check
   of the keys, without blaming either side.
 - Store chains and secret keys on the device only: in the iOS keychain with
@@ -95,7 +101,7 @@ environment variable `GITHUB_TOKEN`. Do not write the token into a file of your 
 | Platform | Package | Requires |
 | --- | --- | --- |
 | Rust | `libproximity` | Rust 1.90 or newer |
-| .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android, iOS and Mac Catalyst |
+| .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android (arm64-v8a, armeabi-v7a and x86_64, not x86), iOS and Mac Catalyst |
 | Android | Maven `at.lechner-systems:libproximity` | Android 7.0 (API 24) or newer |
 | iOS, Mac Catalyst, macOS | Swift package `LibProximity` | iOS 13, Mac Catalyst 14, macOS 11 |
 | Node.js | npm `@lechnersystems/libproximity` | Node.js 22 or later. Ships binaries for Linux (glibc 2.17 or later; x64 and arm64), macOS (x64 and arm64) and Windows (x64). It does not run on Linux with musl, such as Alpine |
@@ -218,7 +224,8 @@ conditional write on a row version, and run the call again on a conflict. Count 
 cells and compute the distance band between them. The distance counts between the centres of the two cells,
 so these two neighbouring cells lie in band 1 (up to 25 km).
 
-Errors carry a code of the error model (WHITEPAPER.md, "Error model"), the same number in every language.
+Errors follow the error model (WHITEPAPER.md, "Error model"). Rust, C, C# and JavaScript give its number,
+the same in every language; Kotlin and Swift give the error by name only, without the number.
 
 ### Rust
 
@@ -261,7 +268,8 @@ val b = gridSnap(48.1920, 16.3150)
 val band = bandsBetween(listOf(10_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
 ```
 
-Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`.
+Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`. The
+subclass names the error; it carries no number.
 
 ### Swift
 
@@ -273,7 +281,8 @@ let b = try gridSnap(lat: 48.1920, lng: 16.3150)
 let band = try bandsBetween(limitsM: [10_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
 ```
 
-Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`.
+Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`. The case names the error; it
+carries no number.
 
 ### Node.js
 
@@ -296,7 +305,9 @@ const b = gridSnap(48.1920, 16.3150);
 const band = bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
 ```
 
-In both JavaScript packages an error is an `Error` with the property `code`. Counters and times are
+In both JavaScript packages an error of the library is an `Error` whose property `code` is the number of the
+error model. An argument that the runtime cannot convert at all, for example a string where a `Buffer` or
+`Uint8Array` belongs, throws an error of the runtime without that number. Counters and times are
 `BigInt`. The typings of the Node.js package declare regular enums, not `const enum`, so they also work with
 `isolatedModules`. In the browser package a numeric parameter, or a `LimitConfig` field that is set, that is not
 a number (`null`, a string) throws `InvalidConfig` (code 2) and does not read as 0.

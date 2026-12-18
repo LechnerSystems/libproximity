@@ -210,13 +210,16 @@ public enum SecretKind
     /// <summary>The secret of a KEM key pair.</summary>
     Kem = 2,
 
-    /// <summary>The pair key from a key exchange of purpose Peer or another channel, 32 bytes.</summary>
+    /// <summary>The pair key k_AB as its export, 37 bytes. Raw 32 bytes are no export and fail, as a rule with
+    /// <see cref="ErrorCode.UnsupportedVersion"/>; a key from another channel comes through
+    /// <see cref="Secret.FromChannel"/>.</summary>
     Key = 3,
 
     /// <summary>The daily server key of the equality test, from <see cref="Pet.NewServerKey"/>.</summary>
     ServerKey = 4,
 
-    /// <summary>The key from a key exchange of purpose Server, 32 bytes. Only <see cref="Pet.NewServerKey"/> takes it.</summary>
+    /// <summary>The key k_C from a key exchange of purpose Server as its export, 85 bytes. Only
+    /// <see cref="Pet.NewServerKey"/> takes it.</summary>
     ServerExchangeKey = 5,
 }
 

@@ -189,11 +189,13 @@ pub enum SecretKind {
     Identity,
     /// The secret of a KEM key pair.
     Kem,
-    /// The pair key from a key exchange of purpose `Peer` or another channel, 32 bytes.
+    /// The pair key `k_AB` as its export, 37 bytes. Raw 32 bytes are no export and fail, as a rule with
+    /// `UnsupportedVersion`; a key from another channel comes through `Secret::from_channel`.
     Key,
     /// The daily server key of the equality test, from `pet_server_key_new`.
     ServerKey,
-    /// The key from a key exchange of purpose `Server`, 32 bytes. Only `pet_server_key_new` takes it.
+    /// The key `k_C` from a key exchange of purpose `Server` as its export, 85 bytes. Only
+    /// `pet_server_key_new` takes it.
     ServerExchangeKey,
 }
 

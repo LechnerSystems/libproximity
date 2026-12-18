@@ -526,9 +526,10 @@ struct Parties<'a> {
     peer_signed: SignedBundle,
 }
 
-/// The peer as `peer_kind` says it was checked. An unknown kind is `InvalidConfig`; a proof of the wrong
-/// length or not UTF-8, or a proof for an unverified peer, is `Malformed`. A proof that does not match the key
-/// is `KeyChanged`. Nothing falls back to unverified.
+/// The peer as `peer_kind` says it was checked. An unknown kind is `InvalidConfig`; a QR or pin proof that is
+/// not 48 bytes, a digits proof that is not UTF-8, or a proof for an unverified peer, is `Malformed`. A proof
+/// that does not match the key, and digits of the wrong length, are `KeyChanged`. Nothing falls back to
+/// unverified.
 unsafe fn peer(
     kind: u8,
     id: *const u8,

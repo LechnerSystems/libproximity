@@ -26,6 +26,9 @@ ephemeral key. libproximity differs in three places, and only these are its own 
 
 The symbolic model checks secrecy, weak forward secrecy, injective agreement on `(pair_id, k_AB)` in both
 directions, resistance to key-compromise impersonation, no unknown key share, and purpose separation.
+Its adversary can corrupt static keys only. It has no reveal of a session key, a session state or an
+ephemeral key, so it does not check the CK+ properties that rest on such reveals. For those the argument
+relies on the FSXY proof alone.
 
 ## 2. The chain
 

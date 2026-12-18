@@ -16,7 +16,8 @@
 //! let now = 1_700_000_000;
 //! let (id, id_secret) = identity::generate()?;
 //! let (kem_public, _kem_secret) = kem::keypair()?;
-//! let signed = identity::sign_bundle(&id_secret, &kem_public, now, now + 30 * 86_400)?;
+//! // Valid from a few minutes ago, so a peer whose clock runs a little behind accepts it too.
+//! let signed = identity::sign_bundle(&id_secret, &kem_public, now - 300, now + 30 * 86_400)?;
 //!
 //! // The peer has `id` from a channel it trusts, or checks it with the owner through `id.fingerprint()`
 //! // as a QR code or through `identity::safety_number`.

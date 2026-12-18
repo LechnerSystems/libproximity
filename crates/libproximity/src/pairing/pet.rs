@@ -340,8 +340,9 @@ impl ChainKey {
         self.not_after
     }
 
-    /// `true` if the key exchange ran with a peer whose identity key was checked by QR code or digits. A chain
-    /// from a key of [`PairKey::from_bytes`] is unverified.
+    /// `true` if the key exchange ran with a peer whose identity key was checked by QR code or digits. The
+    /// chain takes the flag from its pair key; [`PairKey::from_bytes`] and [`ChainKey::from_bytes`] keep it as
+    /// it was exported, and a key of [`PairKey::from_channel`] is unverified.
     pub fn peer_verified(&self) -> bool {
         self.verified
     }

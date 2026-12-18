@@ -45,8 +45,9 @@ the other languages or the formats.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, signs
 them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to
-one commit on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
-`.xcframework`. After the release, a second job publishes the API documentation to GitHub Pages.
+one commit on top of `main` that adds the Swift package (`Package.swift`, the generated Swift code and the
+`.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for users who depend on the tag
+through git. After the release, a second job publishes the API documentation to GitHub Pages.
 
 Every job that builds an artifact reports its SHA-384 (`.github/tree-hash.sh`), and the job that uses it
 checks it. A release build restores no cache of earlier runs: `build.yml` gets `release: true` from
@@ -118,6 +119,8 @@ cargo run --example release --features pairing -p libproximity -- keygen <folder
    `LP_RELEASE_COMMIT_SIGNING_NAME` and `LP_RELEASE_COMMIT_SIGNING_EMAIL` in the same `release` environment.
    Do not reuse `release-key.secret`: the SSH key signs the Git commit, while `LP_RELEASE_KEY` signs the
    release checksums.
+7. Create the tag ruleset `Release tags` in the repository settings for the release tags, with "Require
+   signed commits", so that GitHub accepts a release tag only on a commit it verified.
 
 With one maintainer the reviewer is the person who starts the release, so the review is a second look by
 the same person. Someone with administrator rights on the repository can change these rules.
@@ -126,3 +129,33 @@ The job `Release signature and tag` fails, and nothing is published, if a requir
 is missing, if the signing program does not match its hash, or if the checksum signature does not verify
 against `release-key.pub`. The ruleset `Release tags` also rejects the tag if GitHub does not verify its release
 commit with the registered SSH signing key.
+
+## Rotating and revoking keys
+
+The release key has no expiry date. Each release tag holds the `release-key.pub` its checksums were signed
+with, so an older release stays verifiable with the key of its own tag after a rotation.
+
+If the release key is lost, nothing published needs to be withdrawn:
+
+1. Generate a new key pair as in "Release signature", steps 1 to 3, and replace `LP_RELEASE_KEY`.
+2. Commit the new `release-key.pub` and publish its SHA-256 hash in the second place, with the date from which
+   it signs. Users must check the new hash there before they trust a release signed with it.
+
+If the release key or the commit signing key may be compromised, act at once:
+
+1. Delete `LP_RELEASE_KEY`, or the SSH signing key and `LP_RELEASE_COMMIT_SIGNING_KEY`, from the environment
+   `release`, and remove the SSH key from the GitHub account. No release can be signed until the new key is in
+   place.
+2. Generate and publish a new key as for a lost key.
+3. Publish a revocation in the second place and as a GitHub security advisory: the SHA-256 hash of the old
+   `release-key.pub`, the time from which it may have been misused, and the releases signed since then. Users
+   treat those releases as untrusted.
+4. Check those releases against their build provenance (README, "Verifying a release"). Release the current
+   `main` again with the new key, so users have a trusted version to move to.
+
+The OpenPGP key in `security-key.asc` (SECURITY.md) should carry an expiry date one to two years ahead.
+Extend it before it expires and commit the updated public key. For a lost or compromised OpenPGP key, revoke
+it, commit the revocation certificate together with the new key, and update the fingerprint in SECURITY.md.
+
+Publishing a hash or a fingerprint in the second place is the maintainer's task. The workflow cannot do it:
+that place must not depend on this repository.

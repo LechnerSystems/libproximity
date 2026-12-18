@@ -73,17 +73,22 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
 cargo test -p libproximity --locked
+cargo test --release -p libproximity-ffi --test residue --locked
+python3 test-vectors/generate.py --check
 cargo build -p libproximity-ffi --features csharp --locked
 git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
 RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
+cargo build -p libproximity-ffi --no-default-features --locked --target-dir target/no-pairing
 cargo deny --locked check
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories bans sources
 cargo +1.90 check --workspace --all-targets --all-features --locked
 cargo +nightly miri test -p libproximity-ffi --locked
-cargo +nightly fuzz run parse -- -max_total_time=120
+cargo +nightly fuzz run parse -- -max_total_time=120 -max_len=16384
 ```
 
 `cargo deny` checks advisories, licenses and sources against `deny.toml`. The `+1.90` line checks the oldest
-supported Rust version, `rust-version` in `Cargo.toml`. Raising it is a maintainer decision. Miri looks for
+supported Rust version, `rust-version` in `Cargo.toml`. Raising it is a maintainer decision. On the Windows GNU toolchain the `+1.90` check needs
+`--exclude libproximity-node --exclude libproximity-wasm`. Miri looks for
 undefined behaviour in the unsafe code of the C ABI. CI uses the nightly date in `NIGHTLY` of
 `.github/workflows/build.yml`.
 
