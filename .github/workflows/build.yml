@@ -767,9 +767,10 @@ jobs:
           done
           # The consumer test needs no notices; npm pack leaves out a listed file that is missing.
           cp LICENSE README.md bindings/node/
+          # npm pack does not create its destination folder.
+          mkdir "$RUNNER_TEMP/pack" "$RUNNER_TEMP/app"
           # --ignore-scripts: the package has no install scripts, and none may run here.
           (cd bindings/node && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack")
-          mkdir "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
           npm init -y > /dev/null
           set -- "$RUNNER_TEMP"/pack/*.tgz
