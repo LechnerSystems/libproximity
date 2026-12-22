@@ -98,9 +98,8 @@ Each release is built from one commit, and all its packages carry the same versi
 below with the version of a [release](https://github.com/LechnerSystems/libproximity/releases), for example
 `0.1.263450827`.
 
-The NuGet, Maven and npm packages lie in GitHub Packages, which asks for a token on every install, also for
-public packages. Create a personal access token (classic) with the scope `read:packages` and put it in the
-environment variable `GITHUB_TOKEN`. Do not write the token into a file of your project.
+The crate is on crates.io, the .NET package on nuget.org and the npm packages on npmjs.com. The Android package
+is only in GitHub Packages, which asks for a token on every install (see [Android](#android)).
 
 | Platform | Package | Requires |
 | --- | --- | --- |
@@ -114,11 +113,9 @@ environment variable `GITHUB_TOKEN`. Do not write the token into a file of your 
 
 ### Rust
 
-The crate is not on crates.io. Depend on the release tag:
-
 ```toml
 [dependencies]
-libproximity = { git = "https://github.com/LechnerSystems/libproximity", tag = "v<version>" }
+libproximity = "<version>"
 # with layer 3, add: features = ["pairing"]
 ```
 
@@ -126,31 +123,15 @@ The `.crate` file of each release is also attached to the GitHub release.
 
 ### .NET
 
-Put a `nuget.config` next to the solution. NuGet reads `%GITHUB_TOKEN%` from the environment on
-every platform:
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <packageSources>
-    <add key="lechnersystems" value="https://nuget.pkg.github.com/LechnerSystems/index.json" />
-  </packageSources>
-  <packageSourceCredentials>
-    <lechnersystems>
-      <add key="Username" value="YOUR_GITHUB_USER_NAME" />
-      <add key="ClearTextPassword" value="%GITHUB_TOKEN%" />
-    </lechnersystems>
-  </packageSourceCredentials>
-</configuration>
-```
-
 ```sh
 dotnet add package LibProximity --version <version>
 ```
 
 ### Android
 
-In `settings.gradle.kts`:
+GitHub Packages asks for a token, also for public packages. Create a personal access token (classic) with the
+scope `read:packages` and put it in the environment variable `GITHUB_TOKEN`. Do not write the token into a file
+of your project. In `settings.gradle.kts`:
 
 ```kotlin
 dependencyResolutionManagement {
@@ -193,14 +174,6 @@ add the package `https://github.com/LechnerSystems/libproximity`, or in `Package
 ```
 
 ### Node.js and browser
-
-Put an `.npmrc` next to `package.json`. npm reads `${GITHUB_TOKEN}` from the
-environment:
-
-```ini
-@lechnersystems:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-```
 
 ```sh
 npm install @lechnersystems/libproximity@<version>        # Node.js
@@ -399,9 +372,11 @@ sha384sum --check --ignore-missing SHA384SUMS
 ```
 
 The signature covers `SHA384SUMS`, which lists the package files attached to the GitHub release. No package
-manager checks it: compare the installed package file with `SHA384SUMS` by hand. The Swift package takes the
-`.xcframework` from the commit of the release tag and not from the release. To check it, unpack
-`LibProximityFFI.xcframework.zip` from the release and compare it with the files in the tag commit.
+manager checks it: compare the installed package file with `SHA384SUMS` by hand. That does not work for a
+`.nupkg` from nuget.org, because nuget.org adds its own signature to the file. Compare the `.nupkg` of the GitHub
+release instead. The Swift package takes the `.xcframework` from the commit of the release tag and not from the
+release. To check it, unpack `LibProximityFFI.xcframework.zip` from the release and compare it with the files in
+the tag commit.
 
 ## Repository layout
 
