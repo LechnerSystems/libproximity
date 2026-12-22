@@ -1287,7 +1287,10 @@ fn an_answer_drops_every_expired_batch() {
     let mut b_chain = chain_at(1);
     let mut state = PetServerState::default();
     for at in [AT, AT + 500, AT + 600] {
-        let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+        // The salt does not matter here, so it is random as in responder_batch.
+        let mut salt = [0; 16];
+        getrandom::fill(&mut salt).unwrap();
+        let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, salt).unwrap();
         state = server_store(&kb, &state, &from_b, at).unwrap();
     }
     assert_eq!(state.pending(), [1, 2, 3]);
