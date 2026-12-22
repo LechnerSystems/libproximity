@@ -16,7 +16,8 @@
 //! let now = 1_700_000_000;
 //! let (id, id_secret) = identity::generate()?;
 //! let (kem_public, _kem_secret) = kem::keypair()?;
-//! let signed = identity::sign_bundle(&id_secret, &kem_public, now, now + 30 * 86_400)?;
+//! // Valid from a few minutes ago, so a peer whose clock runs a little behind accepts it too.
+//! let signed = identity::sign_bundle(&id_secret, &kem_public, now - 300, now + 30 * 86_400)?;
 //!
 //! // The peer has `id` from a channel it trusts, or checks it with the owner through `id.fingerprint()`
 //! // as a QR code or through `identity::safety_number`.
@@ -65,8 +66,14 @@ const TYPE_PAIR_KEY: u8 = 0x19;
 /// A 256-bit symmetric key: the pair key `k_AB` or the key `k_C` a client shares with the server. The key
 /// carries its [`Purpose`](ake::Purpose): [`pet::chains`] takes only a `Peer` key and
 /// [`pet::ServerKey::new`] only a `Server` key, so the key the server knows never becomes a pair key.
-/// Erased when dropped. It leaves the library only through [`PairKey::export`]. A clone is erased on its own.
-#[derive(Clone)]
+/// Erased when dropped. It leaves the library only through [`PairKey::export`]. It cannot be cloned, so
+/// [`pet::chains`] and [`pet::ServerKey::new`], which consume it, leave no copy behind:
+///
+/// ```compile_fail
+/// fn copy(key: &libproximity::pairing::PairKey) -> libproximity::pairing::PairKey {
+///     key.clone()
+/// }
+/// ```
 pub struct PairKey {
     key: Zeroizing<[u8; 32]>,
     purpose: ake::Purpose,
@@ -232,6 +239,17 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 #[cfg(test)]
 mod pair_key_tests {
     use super::*;
+
+    /// The hash states that hold key material erase themselves when dropped. Without the `zeroize` feature
+    /// of `sha2` and `sha3` this does not compile. `Hmac` has no such bound: its inner states are these.
+    #[test]
+    fn hash_states_erase_themselves() {
+        fn erased<T: zeroize::ZeroizeOnDrop>() {}
+        erased::<sha2::Sha256>();
+        erased::<sha2::Sha384>();
+        erased::<sha2::Sha512>();
+        erased::<sha3::Sha3_256>();
+    }
 
     /// The export carries purpose, verification and role, and an import keeps all three.
     #[test]

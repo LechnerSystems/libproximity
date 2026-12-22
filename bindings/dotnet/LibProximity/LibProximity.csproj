@@ -9,6 +9,8 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Turns on the trim and AOT analyzers, so an app can publish with Native AOT. -->
+    <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- CS1591: the generated P/Invoke file has no XML comments on its struct fields. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
@@ -25,6 +27,8 @@
 
   <ItemGroup>
     <None Include="../../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../../../THIRD-PARTY-NOTICES" Pack="true" PackagePath="/" />
   </ItemGroup>
 
   <!-- NativeDir holds one folder per runtime identifier with the native library in it, for example

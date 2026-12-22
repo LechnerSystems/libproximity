@@ -34,7 +34,7 @@ and does not need layer 1.
 | 1 | `grid`, `bands` | MGRS cells of 10 km or 1 km, distance between cell centres, distance bands |
 | 2 | `limits` | Speed rule with lockout, cells per hour, query budget per target, Sybil signal |
 | 3 | `pairing` | Hybrid key exchange (P-384 and ML-KEM-1024), hybrid signatures (ECDSA and ML-DSA-87), private equality test |
-| | `harness` | Attack test suite that an app runs against its own location API |
+| | `harness` | Attack test suite that an app runs against its own location API, behind the Cargo feature `harness` |
 
 Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 
@@ -44,7 +44,8 @@ gets stored:
 - [examples/nearby.rs](crates/libproximity/examples/nearby.rs): position updates and a "who is nearby" query
   with layers 1 and 2. Run it with `cargo run --example nearby -p libproximity`.
 - [examples/pairing.rs](crates/libproximity/examples/pairing.rs): keys, a key exchange with mutually scanned
-  QR codes, registration and the private proximity test of layer 3. Run it with
+  QR codes, registration, the private proximity test of layer 3 on the fixed schedule of `Client`, and a
+  renewal with pinned keys. Run it with
   `cargo run --example pairing --features pairing -p libproximity`.
 - [examples/reference-server](examples/reference-server): a server for layer 3 on SQLite, with the conditional
   writes, role checks and restore handling the whitepaper requires. Copy it with the same care as the library.
@@ -63,12 +64,22 @@ work. No cryptography removes either, so the app decides who may see whom:
   QR code of `IdentityKey::fingerprint`, at a distance with `Peer::verified_by_digits` and the 30 digits the
   other screen shows (`identity::own_digits`). `ChainKey::peer_verified` tells the app whether that happened.
   Keep the key with `identity::check_pin`; after `KeyChanged` only a new check continues the pairing.
-- Start the chains with an end at most 30 days ahead. When a chain ends, run a new key exchange and delete the
-  old chains only after it is confirmed.
-- Let `pet::client::Client` upload: it sends the same messages in every slot, with or without a position and
-  with or without a match. React to a match only on the device, never with a request the server can see.
-- Show a match as "nearby", never as "less than the radius away": it can mean up to the radius plus the
-  margin plus twice the side length.
+- Start the chains with an end at most 30 days ahead. Run a new key exchange before a chain ends: a chain or
+  client after its end gives `Expired` and cannot pass its sticky cell on. Delete the old chains only after the
+  new exchange is confirmed.
+- Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
+  the same messages in every slot, with or without a position and with or without a match. After a new key
+  exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
+- An export of a secret, a chain or a client is a copy outside the library. In Kotlin, Swift and JavaScript the
+  library cannot erase it: overwrite the returned array or `Buffer` with zeros (`fill(0)` in JavaScript) once it
+  is stored, and do not keep it.
+- Show a match as "nearby", never as "less than the radius away". It concerns where the other person was at
+  their last batch, which can be up to `max_age_s` old. In most places a match can mean up to about the
+  radius plus twice the margin plus twice the side length, or 2.7 side lengths for cells of 20 km, which
+  always reach a strip edge. Where the grid merges cells it reaches further: about 3.2 side lengths near the
+  edge of a one-degree strip of latitude, and about 4.3 near the 180th meridian. The test
+  `a_match_stays_within_the_stated_reach` in `pairing/pet/cells.rs` checks the radius plus twice the margin
+  plus five side lengths at sampled positions. The bound is measured, not proven.
 - `RunTampered` means the server or the peer changed a run. Stop the pairing and offer a new one with a check
   of the keys, without blaming either side.
 - Store chains and secret keys on the device only: in the iOS keychain with
@@ -93,10 +104,10 @@ environment variable `GITHUB_TOKEN`. Do not write the token into a file of your 
 | Platform | Package | Requires |
 | --- | --- | --- |
 | Rust | `libproximity` | Rust 1.90 or newer |
-| .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android, iOS and Mac Catalyst |
+| .NET and MAUI | NuGet `LibProximity` | .NET 10. Runs on Linux x64 and arm64 with glibc 2.17 or newer, Windows x64, macOS, Android (arm64-v8a, armeabi-v7a and x86_64, not x86), iOS and Mac Catalyst |
 | Android | Maven `at.lechner-systems:libproximity` | Android 7.0 (API 24) or newer |
 | iOS, Mac Catalyst, macOS | Swift package `LibProximity` | iOS 13, Mac Catalyst 14, macOS 11 |
-| Node.js | npm `@lechnersystems/libproximity` | Node.js 20 or newer. Runs on Linux x64 and arm64 with glibc 2.17 or newer, macOS and Windows x64 |
+| Node.js | npm `@lechnersystems/libproximity` | Node.js 22 or later. Ships binaries for Linux (glibc 2.17 or later; x64 and arm64), macOS (x64 and arm64) and Windows (x64). It does not run on Linux with musl, such as Alpine |
 | Browser | npm `@lechnersystems/libproximity-wasm` | A browser with WebAssembly |
 | C | `libproximity.h` | Built from source |
 
@@ -164,6 +175,13 @@ dependencies {
 }
 ```
 
+Give the exact version, not a dynamic one such as `0.1.+` or a range. Gradle and Maven count a version with
+the suffix `-pre` as part of such a range, so it could resolve to a prerelease.
+
+The native libraries of the AAR come from NDK 30.0.16248370. The 64-bit libraries are aligned to 16 KB pages.
+The AAR works from API 24 on and ships R8 keep rules for JNA and the generated binding
+([consumer-rules.pro](bindings/android/consumer-rules.pro)), so an app that shrinks with R8 needs none of its own.
+
 ### Swift
 
 The package lies in the commit of the release tag, together with its `.xcframework`. In Xcode,
@@ -201,12 +219,19 @@ There is no prebuilt C package. Build the library from a release tag with
 ## Usage
 
 Every binding calls the same C functions. Keys, messages and stored states cross that boundary as byte
-arrays in the message format of the whitepaper (version 1, chain keys version 2), cells as MGRS references.
-Layer 2 takes a new position only as the stored `StickyCell` of `snap_sticky`, never as a bare reference. The examples below snap two positions to 10 km
+arrays in the message format of the whitepaper (every format has its own version byte), cells as MGRS references.
+Layer 2 takes a new position only as the stored `StickyCell` of `snap_sticky`, never as a bare reference.
+A cell holds until the end of the slot in which it was decided, measured in the interval stored with it. A
+changed `interval_s` applies from the next decision on.
+Parallel requests of one account start from the same `LimitState`, `SybilState` and `StickyCell`, and the
+later write overwrites the earlier one. Read, check and write each state in one transaction or with a
+conditional write on a row version, and run the call again on a conflict. Count thresholds of
+`LimitPolicy::new` above 65534 are `InvalidConfig`. The examples below snap two positions to 10 km
 cells and compute the distance band between them. The distance counts between the centres of the two cells,
 so these two neighbouring cells lie in band 1 (up to 25 km).
 
-Errors carry a code of the error model (WHITEPAPER.md, "Error model"), the same number in every language.
+Errors follow the error model (WHITEPAPER.md, "Error model"). Rust, C, C# and JavaScript give its number,
+the same in every language; Kotlin and Swift give the error by name only, without the number.
 
 ### Rust
 
@@ -217,11 +242,15 @@ let grid = Grid::default(); // 10 km squares, Grid::mgrs(1000) for 1 km
 let a = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
 let b = grid.snap(LatLng { lat: 48.1920, lng: 16.3150 })?;
 
-let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
+let bands = Bands::new(&[12_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
 let band = bands.between(&a, &b)?; // band.index == 1
 ```
 
 The app stores only `a.reference()`, here `33UXP04`. Errors are `libproximity::Error`.
+
+Keep every band limit at least 1 % away from a multiple of the cell size. With 10 km cells a limit of exactly
+10,000 m puts the direct neighbours of a cell into band 0 or band 1 depending on the direction: from `33UXP04`
+the east neighbour is 9,984 m away and the north neighbour 10,014 m. The examples use 12,000 m for this reason.
 
 ### C#
 
@@ -232,12 +261,12 @@ var grid = Grid.Default();
 var a = grid.Snap(48.2082, 16.3738);
 var b = grid.Snap(48.1920, 16.3150);
 
-var bands = new Bands(10000, 25000, 50000, 100000);
+var bands = new Bands(12000, 25000, 50000, 100000);
 var band = bands.Between(a, b); // band.Index == 1
 ```
 
-Errors throw `LibProximityException` with the property `Code`. Secrets, server keys, key exchange states and
-chains are `IDisposable`.
+Errors throw `LibProximityException` with the property `Code`. Secrets, server keys, key exchange states,
+chains and clients are `IDisposable`.
 
 ### Kotlin
 
@@ -246,10 +275,11 @@ import at.lechnersystems.libproximity.*
 
 val a = gridSnap(48.2082, 16.3738) // "33UXP04", 10 km squares by default
 val b = gridSnap(48.1920, 16.3150)
-val band = bandsBetween(listOf(10_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
+val band = bandsBetween(listOf(12_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
 ```
 
-Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`.
+Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`. The
+subclass names the error; it carries no number.
 
 ### Swift
 
@@ -258,10 +288,11 @@ import LibProximity
 
 let a = try gridSnap(lat: 48.2082, lng: 16.3738) // "33UXP04", 10 km squares by default
 let b = try gridSnap(lat: 48.1920, lng: 16.3150)
-let band = try bandsBetween(limitsM: [10_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
+let band = try bandsBetween(limitsM: [12_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
 ```
 
-Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`.
+Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`. The case names the error; it
+carries no number.
 
 ### Node.js
 
@@ -270,7 +301,7 @@ const lp = require('@lechnersystems/libproximity');
 
 const a = lp.gridSnap(48.2082, 16.3738); // '33UXP04', 10 km squares by default
 const b = lp.gridSnap(48.1920, 16.3150);
-const band = lp.bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+const band = lp.bandsBetween([12000, 25000, 50000, 100000], a, b); // 1
 ```
 
 ### Browser
@@ -281,11 +312,19 @@ import init, { gridSnap, bandsBetween } from '@lechnersystems/libproximity-wasm'
 await init(); // loads the WebAssembly module, once before the first call
 const a = gridSnap(48.2082, 16.3738);
 const b = gridSnap(48.1920, 16.3150);
-const band = bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+const band = bandsBetween([12000, 25000, 50000, 100000], a, b); // 1
 ```
 
-In both JavaScript packages an error is an `Error` with the property `code`. Counters and times are
-`BigInt`.
+In both JavaScript packages an error of the library is an `Error` whose property `code` is the number of the
+error model. An argument that the runtime cannot convert at all, for example a string where a `Buffer` or
+`Uint8Array` belongs, throws an error of the runtime without that number. Counters and times are
+`BigInt`. The typings of the Node.js package declare regular enums, not `const enum`, so they also work with
+`isolatedModules`. In the browser package a numeric parameter, or a `LimitConfig` field that is set, that is not
+a number (`null`, a string) throws `InvalidConfig` (code 2) and does not read as 0. The optional `precisionM` of
+`gridSnap` takes its default when it is left out, as `undefined` or `null`.
+
+The C#, Kotlin, Swift and Node.js bindings return the pair key and pair id of a finished key exchange as an
+`AkePair`.
 
 ### C
 
@@ -293,7 +332,7 @@ In both JavaScript packages an error is an `Error` with the property `code`. Cou
 #include "libproximity.h"
 
 lp_buffer a = {0}, b = {0};
-const uint32_t limits[] = {10000, 25000, 50000, 100000};
+const uint32_t limits[] = {12000, 25000, 50000, 100000};
 uint8_t band = 0;
 if (lp_grid_snap(10000, 48.2082, 16.3738, &a) == 0 && lp_grid_snap(10000, 48.1920, 16.3150, &b) == 0) {
     /* a.ptr holds the NUL-terminated reference "33UXP04" */
@@ -308,11 +347,16 @@ its `_free` function.
 
 The smoke tests call every function of their language, layers 2 and 3 included:
 [C#](bindings/dotnet/Smoke/Program.cs), [Node.js and browser](bindings/js-smoke.cjs),
-[C](crates/libproximity-ffi/tests/smoke.c).
+[C](crates/libproximity-ffi/tests/smoke.c). CI checks that the C test calls every exported function
+(`.github/check-smoke.sh`). CI also loads the built browser and Swift packages in small consumer projects
+([tests/consumers](tests/consumers)) and runs a call. On `main` and in a release it does the same with the NuGet,
+npm and Android packages on each platform.
 
-To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
-call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
-sample application that passes and a leaky one that fails. Run the suite only against your own systems or
+To run the attack test suite against your own API, enable the Cargo feature `harness`, implement
+`harness::Adapter` in a small Rust program and call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
+sample application that passes and a leaky one that fails. Before each scenario the suite checks that a move of
+the test account shows in the answers; a scenario whose control fails is reported as inconclusive and counts as
+failed. Run the suite only against your own systems or
 with the operator's permission.
 
 ## Versions
@@ -320,14 +364,17 @@ with the operator's permission.
 A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. The patch number is the time of the
 released commit in UTC: two digits of the year, the day of the year, hour and minute. A prerelease carries
 the suffix `-pre`, for example `0.1.263450827-pre`. Package managers do not install it by default, and npm
-publishes it under the dist-tag `next`.
+publishes it under the dist-tag `next`. The time stamp counts minutes, so two commits of the same minute get the
+same version, and only one of them can be released or prereleased.
 
 A breaking change raises the minor while the major is 0, and the major after that. Breaking are a changed
 public API in any language, a changed C ABI, and a changed message or storage format. A patch number never
 carries a breaking change, so accept updates of the patch number only: for example `~0.1.263450827` in npm,
-`[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift.
+`[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift. In Gradle and Maven, pin the exact version (see
+[Android](#android)).
 
-A changed message or storage format also gets a new version byte.
+A changed message or storage format also gets a new version byte. It also gets new domain labels whenever
+the derivation of a key or value changes; a format that only adds or moves fields keeps its labels.
 
 ## Verifying a release
 
@@ -335,8 +382,11 @@ Every file of a GitHub release carries a signed build provenance that names the 
 commit it was built from:
 
 ```sh
-gh attestation verify <file> --repo LechnerSystems/libproximity
+gh attestation verify <file> --repo LechnerSystems/libproximity \
+  --signer-workflow LechnerSystems/libproximity/.github/workflows/cd.yml --source-ref refs/heads/main
 ```
+
+`SHA384SUMS.sig` carries a build provenance too.
 
 Every release also carries `SHA384SUMS.sig`, an ECDSA P-384 and ML-DSA-87 signature over `SHA384SUMS`, made
 with the key in [release-key.pub](release-key.pub). Before you trust that key, compare its SHA-256 hash with
@@ -344,7 +394,7 @@ a copy you got from outside this repository. To check a release, run in a clone 
 
 ```sh
 cargo run --example release --features pairing -p libproximity -- verify SHA384SUMS SHA384SUMS.sig release-key.pub
-sha384sum --check SHA384SUMS
+sha384sum --check --ignore-missing SHA384SUMS
 ```
 
 The signature covers `SHA384SUMS`, which lists the package files attached to the GitHub release. No package
@@ -367,7 +417,7 @@ manager checks it: compare the installed package file with `SHA384SUMS` by hand.
 | `examples/reference-server` | Server for layer 3 on SQLite, with the schema for PostgreSQL (not tested) |
 | `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
 | `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
-| `test-vectors` | Inputs and expected bytes of every layer 3 format, checked by `crates/libproximity/tests/vectors.rs` |
+| `test-vectors` | Inputs and expected bytes of the layer 3 formats for chains, the key exchange messages, batches, server state and signatures, plus the layer 2 formats they depend on, checked by `crates/libproximity/tests/vectors.rs`. `ConfirmMsg`, `SecretBundle` and `PairKey` have no vector of their own |
 | `PROOFS.md` | Security arguments for the parts of the design that are the project's own |
 
 ## Building and testing

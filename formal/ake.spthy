@@ -17,6 +17,10 @@
  *   the other side has checked (WHITEPAPER.md, section Checking identity keys). Without that check none of
  *   the lemmas holds against the server that distributes the keys.
  * - `pair_id` is the whole transcript hash here; the library takes its first 16 bytes.
+ * - The MAC inputs of the two confirmations have the field order of ake.rs: the sender's key first, then the
+ *   receiver's, then the sender's own message before the other one.
+ * - The adversary can reveal static keys only. Session keys, session states and ephemeral keys are never
+ *   revealed, so the lemmas say nothing about such a leak.
  *
  * A proof by this model is therefore no proof of the implementation.
  *
@@ -62,7 +66,7 @@ rule Responder_1:
         z = <~k, ~kA, kB>
         kc = kdf_kc(z, tr)
         kab = kdf_ab(z, tr)
-        tag_b = mac(kc, <'KC_1_D', pkA, pk(~skB), init_msg, resp>)
+        tag_b = mac(kc, <'KC_1_D', pk(~skB), pkA, resp, init_msg>)
     in
     [ In(init_msg), !Ltk($B, ~skB), !Pk($A, pkA), Fr(~k), Fr(~kA) ]
   --[ Running_R($B, $A, $Q, tr, kab) ]->
@@ -77,7 +81,7 @@ rule Initiator_2:
         z = <k, kA, ~kB>
         kc = kdf_kc(z, tr)
         kab = kdf_ab(z, tr)
-        tag_b = mac(kc, <'KC_1_D', pk(~skA), pkB, init_msg, resp>)
+        tag_b = mac(kc, <'KC_1_D', pkB, pk(~skA), resp, init_msg>)
         tag_a = mac(kc, <'KC_2_E', pk(~skA), pkB, init_msg, resp>)
     in
     [ Initiator($A, $B, $P, ~skA, ~esk, ~kB, pkB), In(<resp, tag_b>) ]

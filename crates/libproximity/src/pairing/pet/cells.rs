@@ -653,4 +653,132 @@ pub(super) mod tests {
         assert!(found[0] <= usize::from(K_SMALL), "{found:?}");
         assert!(found[1] <= usize::from(K_LARGE), "{found:?}");
     }
+
+    /// Largest `k_s` the reach test accepts: a match means at most `d + 2 · margin + REACH_SIDES · s`. The
+    /// largest sampled value is 4.29; the rest is room for positions the samples missed.
+    const REACH_SIDES: f64 = 5.0;
+
+    /// Farthest ground distance from `a` of a point whose cell is in `set`, over a grid with step `h` that reaches
+    /// `reach` in every direction. Fails if a cell of the set touches the border of the grid.
+    fn farthest(side: u32, a: LatLng, set: &[u32], reach: f64, h: f64) -> f64 {
+        let n = (reach / h).ceil() as i64;
+        let d_lat = (h / EARTH_RADIUS_M).to_degrees();
+        let mut far = 0f64;
+        for i in -n..=n {
+            let lat = a.lat + i as f64 * d_lat;
+            if !(-80.0..84.0).contains(&lat) {
+                continue;
+            }
+            let d_lng = d_lat / lat.to_radians().cos();
+            for j in -n..=n {
+                let lng = a.lng + j as f64 * d_lng;
+                let lng = lng - 360.0 * (lng / 360.0).round();
+                let p = LatLng { lat, lng };
+                let Ok(c) = cell(side, p) else { continue };
+                if set.binary_search(&c).is_ok() {
+                    assert!(i.abs() < n && j.abs() < n, "grid too small around {a:?}");
+                    far = far.max(haversine_m(a, p));
+                }
+            }
+        }
+        far
+    }
+
+    /// How far apart A and B can be when layer 3 reports a match. A asks for every cell within `ρ = d + margin`
+    /// (`candidates`); B reports a cell that holds its position or lies at most `margin` from it (`sticky`). So
+    /// the distance is at most the farthest point of a candidate cell plus `margin`, and
+    /// `k_s = (farthest + grid step - ρ) / s` bounds it as `d + 2 · margin + k_s · s`. The margin enters only
+    /// through `ρ`, so the test varies `ρ` alone, at the top of each bucket. Returns the largest `k_s` per place
+    /// and side length.
+    fn match_reach(samples: usize, steps: f64, seed: u64) -> Vec<(String, [f64; 4])> {
+        const SIDES: [u32; 4] = [1326, 2000, 5000, 20_000];
+        let edges = [EDGES.as_slice(), &[-60.0, -30.0, 30.0, 60.0, 70.0, 80.0]].concat();
+        let mut places: Vec<(String, f64, bool)> = edges
+            .into_iter()
+            .flat_map(|edge| [false, true].map(|meridian| (format!("edge {edge}"), edge, meridian)))
+            .collect();
+        for mid in [-60.5, 0.5, 48.5, 70.5] {
+            places.push((format!("mid-strip {mid}"), mid, false));
+        }
+        let mut jobs = Vec::new();
+        for (i, side) in SIDES.into_iter().enumerate() {
+            for (bucket, _) in BUCKETS {
+                let s = f64::from(side);
+                let rho = (bucket * s / sigma_bound(bucket * s)).floor();
+                if entries_for(side, rho as u32, 0).is_err() {
+                    continue;
+                }
+                for (p, place) in places.iter().enumerate() {
+                    jobs.push((side, i, rho, p, place.1, place.2));
+                }
+            }
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let worst = std::sync::Mutex::new(vec![[f64::NEG_INFINITY; 4]; places.len()]);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(side, i, rho, p, lat0, meridian)) = jobs.get(at) else {
+                            break;
+                        };
+                        let s = f64::from(side);
+                        let h = s / steps;
+                        let mut random = random_numbers(seed ^ ((at as u64 + 1) * 0x9E37_79B9));
+                        for _ in 0..samples {
+                            // Mid-strip positions stay within half a side length of the middle; edge positions
+                            // within 4.5 side lengths of the edge, as in the search for `K`.
+                            let spread = if lat0.fract() == 0.0 { 9.0 } else { 1.0 };
+                            let lat = (lat0 + (random() - 0.5) * spread * s / NORTH_PER_DEG)
+                                .clamp(-80.0, 84.0 - 1e-9);
+                            // Near the meridian within 4 side lengths on either side.
+                            let off = 4.0 * s * random() / (NORTH_PER_DEG * lat.to_radians().cos());
+                            let lng = match (meridian, random() < 0.5) {
+                                (true, true) => 180.0 - off,
+                                (true, false) => -180.0 + off,
+                                _ => 10.0 + 5.0 * random(),
+                            };
+                            let a = LatLng { lat, lng };
+                            let set = candidates(side, a, rho).unwrap();
+                            let far = farthest(side, a, &set, rho + 8.0 * s, h);
+                            let k = (far + h - rho) / s;
+                            let mut worst = worst.lock().unwrap();
+                            worst[p][i] = worst[p][i].max(k);
+                        }
+                    }
+                });
+            }
+        });
+        let worst = worst.into_inner().unwrap();
+        println!("k_s for side lengths {SIDES:?}");
+        places
+            .into_iter()
+            .zip(worst)
+            .map(|((name, _, meridian), k)| {
+                let name = if meridian { name + " at 180°" } else { name };
+                println!("{name}: {k:.2?}");
+                (name, k)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_match_stays_within_the_stated_reach() {
+        for (place, k) in match_reach(2, 8.0, 0x51ED_270B_2AF1_C3D5) {
+            assert!(k.iter().all(|&k| k <= REACH_SIDES), "{place}: {k:?}");
+        }
+    }
+
+    /// The numbers behind `REACH_SIDES`: 1500 positions per place and setting, 24 grid points per side length.
+    /// It found at most 2.04 in the middle of a strip for side lengths up to 5 km (2.69 for 20 km), 3.17 near a
+    /// strip edge and 4.26 near the 180th meridian.
+    #[test]
+    #[ignore = "about 40 minutes in release on 16 threads; run with --release --ignored"]
+    fn a_match_stays_within_the_stated_reach_at_high_resolution() {
+        for (place, k) in match_reach(1500, 24.0, 0xD1B5_4A32_D192_ED03) {
+            assert!(k.iter().all(|&k| k <= REACH_SIDES), "{place}: {k:?}");
+        }
+    }
 }

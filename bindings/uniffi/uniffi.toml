@@ -3,6 +3,9 @@ package_name = "at.lechnersystems.libproximity"
 cdylib_name = "proximity_uniffi"
 # The Kotlin binding ships only as an Android library.
 android = true
+# Without it the generated code calls Reference.reachabilityFence (API 28) and androidx.annotation;
+# the AAR declares minSdk 24. With it the JNA cleaner does the job.
+java_8_compatible = true
 
 [bindings.swift]
 module_name = "LibProximity"

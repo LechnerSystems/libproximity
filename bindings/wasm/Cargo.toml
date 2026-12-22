@@ -16,3 +16,8 @@ crate-type = ["cdylib", "rlib"]
 libproximity-ffi = { path = "../../crates/libproximity-ffi", default-features = false }
 wasm-bindgen = "0.2.130"
 js-sys = "0.3.107"
+
+# wasm-pack would download a wasm-opt binary of its own choice. CI builds with --mode no-install and only
+# the wasm-bindgen of Cargo.lock, so the package contains no output of an unpinned tool.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

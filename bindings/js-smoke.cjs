@@ -19,6 +19,9 @@ const code = (fn) => {
     return 0;
 };
 
+// The version of the C ABI, in both packages.
+assert.equal(lp.abiVersion(), 1);
+
 // Layer 1
 const vienna = lp.gridSnap(48.2082, 16.3738);
 const graz = lp.gridSnap(47.0707, 15.4395, 10000);
@@ -58,6 +61,22 @@ assert.equal(code(() => lp.limitsCheckQuery({ ...config, coldStartS: -1 }, first
 
 // Layer 3 is in the Node.js package only. The browser package is built without it.
 if (typeof lp.identityGenerate !== 'function') {
+    // The browser package reads the config as an object, not a typed struct: a threshold that is not a
+    // number is refused and does not read as 0 (which would turn the cold start off).
+    // The same holds for plain numeric parameters: null does not read as 0 and "10000" not as 10000.
+    assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, '10000')), 2);
+    assert.equal(code(() => lp.gridSnap(null, 16.3738)), 2);
+    // An optional parameter left out, as undefined or null, takes the default.
+    assert.equal(lp.gridSnap(48.2082, 16.3738, null), vienna);
+    assert.equal(lp.gridSnap(48.2082, 16.3738, undefined), vienna);
+    assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, null, 1700000000n, 600)), 2);
+    assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, 1700000000n, '600')), 2);
+    assert.equal(code(() => lp.bandsBetween([10000, '25000'], vienna, graz)), 2);
+    assert.equal(code(() => lp.bandsBetween('10000', vienna, graz)), 2);
+    for (const bad of ['3600', null, true, {}, NaN]) {
+        assert.equal(code(() => lp.limitsCheckQuery({ ...config, coldStartS: bad }, first.state, new Uint8Array(16), 1700000100n)), 2);
+        assert.equal(code(() => lp.limitsCheckMove({ ...config, maxSpeedMS: bad }, new Uint8Array(), sticky.bytes, 0n)), 2);
+    }
     assert.equal(lp.petChains, undefined);
     console.log('ok (layers 1 and 2)');
     process.exit(0);
@@ -93,6 +112,10 @@ assert.equal(code(() => lp.identitySignBundle(reloaded, lp.kemKeypair().publicKe
 const parties = (own, peer, check, proof) => ({ ownSigned: own.signed, ownId: own.id, peer: { check, identityKey: peer.id, proof }, peerSigned: peer.signed });
 assert.equal(code(() => lp.AkeState.start(3, a.secret, parties(a, b, lp.PeerCheck.Unverified), now)), 2);
 assert.equal(code(() => lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, lp.PeerCheck.Qr, aPrint), now)), 14);
+// A kind that is not a whole number of its range is refused, not cut down to a variant.
+for (const check of [2.9, 2 ** 32 + 2, 258, 0, 5, -1]) {
+    assert.equal(code(() => lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, check, bPrint), now)), 2);
+}
 // The two sides must name the same purpose.
 const mixed = lp.AkeState.start(lp.Purpose.Peer, a.secret, parties(a, b, lp.PeerCheck.Unverified), now);
 assert.equal(code(() => mixed.finish(lp.AkeState.respond(lp.Purpose.Server, b.secret, parties(b, a, lp.PeerCheck.Unverified), mixed.message, now).message)), 7);
@@ -130,6 +153,13 @@ assert.deepEqual(Buffer.from(binding.responder), Buffer.from(bPrint));
 const channelKey = lp.Secret.fromChannel(Buffer.alloc(32, 9), true);
 const claim = lp.petClaim(aSrv, a.id, b.id, channelKey, Buffer.alloc(16, 3));
 assert.deepEqual(Buffer.from(lp.petClaimPairId(claim)), Buffer.alloc(16, 3));
+// The server binds the claim once both identities sent it.
+const claimB = lp.petClaim(bSrv, a.id, b.id, channelKey, Buffer.alloc(16, 3));
+assert.equal(lp.petServerClaim(aSrv, claim, now, null, false), null);
+const claimed = lp.petServerClaim(bSrv, claimB, now, { message: claim, senderFingerprint: aPrint }, false);
+assert.deepEqual(Buffer.from(claimed.pairId), Buffer.alloc(16, 3));
+assert.deepEqual(Buffer.from(claimed.initiator), Buffer.from(aPrint));
+assert.deepEqual(Buffer.from(claimed.responder), Buffer.from(bPrint));
 
 // A started the exchange, so B responds in direction 1 and A asks in it. Each side gets the chain in which it
 // responds first.
@@ -153,6 +183,8 @@ const farAway = { lat: 47.0707, lng: 15.4395 };
 assert.equal(code(() => bChain.responderBatch(a.secret, here, now)), 5);
 let state = new Uint8Array();
 bChain.advance(1n);
+// A chain keeps its role: B's responding chain does not ask.
+assert.equal(code(() => bChain.initiatorBatch(bSrv, here, now)), 2);
 let t = now;
 for (const [position, expected] of [[near, true], [farAway, false]]) {
     t += 300n;
@@ -184,6 +216,50 @@ assert.ok(aChain.status().tampered);
 assert.equal(code(() => aChain.advance(4n)), 16);
 assert.equal(code(() => restored.finish(changed)), 16);
 assert.equal(code(() => lp.releaseVerify(new Uint8Array(4), Uint8Array.of(2, 1, 0x0a), a.id)), 3);
+
+// The id of a signed bundle leaves out the signatures.
+assert.equal(lp.identityBundleId(a.signed).length, 48);
+assert.notEqual(code(() => lp.identityBundleId(a.signed.subarray(1))), 0);
+
+// The client runs both directions on a fixed schedule. Two clients from a key of another channel: x drew it, so x
+// responds in direction 0 and asks in direction 1.
+const open = { ...pet, allowUnverified: true };
+const newClient = (drew, srv) => {
+    const [respond, ask] = lp.petChains(lp.Secret.fromChannel(Buffer.alloc(32, 5), drew), Buffer.alloc(16), open, now);
+    assert.equal(code(() => lp.Client.create(respond, respond, srv)), 3);
+    assert.equal(code(() => lp.Client.create(ask, respond, srv)), 2);
+    return lp.Client.create(respond, ask, srv);
+};
+const [x, y] = [newClient(true, aSrv), newClient(false, bSrv)];
+const slot = (i) => (now / 300n + 1n + i) * 300n + 7n;
+const states = [new Uint8Array(), new Uint8Array()];
+const results = [];
+for (const i of [0n, 1n]) {
+    const [fromX, fromY] = [x.tick(here, slot(i)), y.tick(near, slot(i))];
+    assert.equal(fromX.responder.length, fromY.responder.length);
+    assert.equal(fromX.candidatesDropped, false);
+    states[0] = lp.petServerStore(aSrv, states[0], fromX.responder, slot(i));
+    states[1] = lp.petServerStore(bSrv, states[1], fromY.responder, slot(i));
+    // The first slot has no batch of the peer to ask about.
+    if (i > 0n) {
+        const answer = lp.petServerEval(aSrv, states[1], fromX.initiator, slot(i) + 1n, 600);
+        states[1] = answer.state;
+        results.push(x.process(answer.batch));
+    }
+}
+assert.deepEqual(results, [true]);
+assert.equal(code(() => x.tick(null, slot(1n) + 1n)), 13);
+assert.equal(x.nextTickUnixS(), slot(2n) - 7n);
+assert.equal(x.tampered(), false);
+const storedClient = x.export();
+assert.equal(storedClient.length, 309);
+const restoredClient = lp.Client.fromBytes(storedClient);
+assert.deepEqual(Buffer.from(restoredClient.export()), Buffer.from(storedClient));
+// A renewal keeps the schedule and uses up the old client.
+const renewed = restoredClient.renew(lp.Secret.fromChannel(Buffer.alloc(32, 6), true), Buffer.alloc(16), open, slot(1n) + 9n);
+assert.equal(renewed.nextTickUnixS(), slot(2n) - 7n);
+renewed.tick(null, slot(2n));
+assert.equal(code(() => restoredClient.tick(null, slot(2n))), 11);
 
 console.log('ok');
 

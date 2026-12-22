@@ -18,13 +18,20 @@
 //! A panic inside the library gives `Internal` (12) where the target can unwind. Free the handles that
 //! such a call used: their content may be half updated.
 //!
-//! A handle must not be used by two threads at the same time. The library does not lock it. Two concurrent
-//! calls on one `lp_chain` are a data race, and both could get a batch for the same counter. Different
-//! handles can be used from different threads, and functions without a handle share no state.
+//! No handle is thread-safe. A handle must not be used by two threads at the same time, and must not be
+//! freed while another call uses it. The library does not lock it. Two concurrent calls on one `lp_chain`
+//! or `lp_client` are a data race, and both could get a batch for the same counter. Different handles can
+//! be used from different threads, and functions without a handle share no state.
 //!
 //! Output buffers belong to the library. Return each one with [`lp_buffer_free`], which erases it first.
 //! A cell reference, a safety number or a block of digits in a buffer ends with a NUL byte that `len`
-//! counts, so `ptr` is a C string.
+//! counts, so `ptr` is a C string. An empty output buffer has `len` 0 and a `ptr` that is not null but must
+//! not be read; free it like any other. An input of length 0 is empty whatever its pointer, null included.
+//! A length above `isize::MAX` gives `Malformed`. A flag parameter of type `u8` is 0 or 1; any other value
+//! gives `InvalidConfig` (2).
+//!
+//! [`lp_abi_version`] reports [`LP_ABI_VERSION`]. It is raised by one with every change of a function, a
+//! type or a constant of the header.
 //!
 //! Safety: every pointer must be valid for the length given with it, a `[16]`, `[32]` or `[48]` parameter
 //! for that many bytes, and every text must end with a NUL byte.
@@ -89,6 +96,8 @@ unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], Error> {
     match (len, ptr.is_null()) {
         (0, _) => Ok(&[]),
         (_, true) => Err(Error::Malformed),
+        // No allocation is that large, and a slice of it would be undefined behaviour.
+        _ if len > isize::MAX as usize => Err(Error::Malformed),
         (_, false) => Ok(unsafe { slice::from_raw_parts(ptr, len) }),
     }
 }
@@ -153,7 +162,10 @@ pub unsafe extern "C" fn lp_grid_snap(
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
 /// `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
-/// `lp_limits_check_move`. `cell_ref_out` is its cell, for example for `lp_bands_between`.
+/// `lp_limits_check_move`. `sticky_out` (format version 2) holds the cell, its slot and the `interval_s` the
+/// slot was counted in. A cell holds until the end of the slot in which it was decided, measured in the interval
+/// stored with it. A changed `interval_s` applies from the next decision on. `cell_ref_out` is its cell, for
+/// example for `lp_bands_between`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_grid_snap_sticky(
     precision_m: u32,
@@ -197,6 +209,13 @@ pub unsafe extern "C" fn lp_bands_between(
 ) -> i32 {
     run(|| unsafe {
         required(&[limits_m.cast(), band_out.cast()])?;
+        if !limits_m.is_aligned() {
+            return Err(Error::Malformed);
+        }
+        // `Bands::new` takes 1 to 255 limits. Checked here, before a slice of `n` is made.
+        if n == 0 || n > usize::from(u8::MAX) {
+            return Err(Error::InvalidConfig);
+        }
         let bands = Bands::new(slice::from_raw_parts(limits_m, n))?;
         band_out.write(bands.between(&cell(cell_ref_a)?, &cell(cell_ref_b)?)?.index);
         Ok(())
@@ -283,5 +302,95 @@ pub unsafe extern "C" fn lp_buffer_free(buf: lp_buffer) {
     if !buf.ptr.is_null() {
         let mut data = unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buf.ptr, buf.len)) };
         data.zeroize();
+    }
+}
+
+/// Version of this C ABI. It is raised by one with every change of a function, a type or a constant of the
+/// header, so a binding can refuse a library it was not built for.
+pub const LP_ABI_VERSION: u32 = 1;
+
+/// Writes [`LP_ABI_VERSION`]. A binding calls it once at load and compares the value with the version it was
+/// built for.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_abi_version(version_out: *mut u32) -> i32 {
+    run(|| unsafe {
+        required(&[version_out.cast_const().cast()])?;
+        version_out.write(LP_ABI_VERSION);
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lengths that no slice can have and unaligned arrays are refused before a slice is made from them.
+    #[test]
+    fn impossible_lengths_and_unaligned_arrays_are_refused() {
+        let dangling = ptr::NonNull::<u8>::dangling().as_ptr();
+        assert_eq!(
+            unsafe { bytes(dangling, usize::MAX) },
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            unsafe { bytes(dangling, isize::MAX as usize + 1) },
+            Err(Error::Malformed)
+        );
+        let mut sticky = lp_buffer {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        let mut cell_ref = lp_buffer {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        let code = unsafe {
+            lp_grid_snap_sticky(
+                10_000,
+                dangling,
+                usize::MAX,
+                48.2,
+                16.3,
+                200,
+                1_700_000_000,
+                600,
+                &mut sticky,
+                &mut cell_ref,
+            )
+        };
+        assert_eq!(code, 3);
+
+        let (a, b) = (c"33UXP04".as_ptr(), c"33UXP04".as_ptr());
+        let mut band = 9;
+        let limits = [10_000u32, 25_000, 50_000];
+        let unaligned = unsafe { limits.as_ptr().cast::<u8>().add(1) }.cast::<u32>();
+        assert_eq!(
+            unsafe { lp_bands_between(unaligned, 2, a, b, &mut band) },
+            3
+        );
+        let aligned = ptr::NonNull::<u32>::dangling().as_ptr();
+        assert_eq!(unsafe { lp_bands_between(aligned, 0, a, b, &mut band) }, 2);
+        assert_eq!(
+            unsafe { lp_bands_between(aligned, 256, a, b, &mut band) },
+            2
+        );
+        assert_eq!(
+            unsafe { lp_bands_between(aligned, usize::MAX, a, b, &mut band) },
+            2
+        );
+        assert_eq!(band, 9);
+        assert_eq!(
+            unsafe { lp_bands_between(limits.as_ptr(), 3, a, b, &mut band) },
+            0
+        );
+        assert_eq!(band, 0);
+    }
+
+    #[test]
+    fn the_abi_version_is_reported() {
+        let mut version = 0;
+        assert_eq!(unsafe { lp_abi_version(&mut version) }, 0);
+        assert_eq!(version, LP_ABI_VERSION);
+        assert_eq!(unsafe { lp_abi_version(ptr::null_mut()) }, 3);
     }
 }

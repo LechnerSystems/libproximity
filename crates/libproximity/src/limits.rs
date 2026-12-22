@@ -8,6 +8,11 @@
 //! The module stores nothing. The application passes in the previous state and gets back a decision
 //! and the new state. Reactions are meant to be quiet: apply them without an error message.
 //!
+//! Parallel requests of one account start from the same state, and the later write overwrites the earlier
+//! one, so a recorded query or move is lost. Read, check and write each state ([`LimitState`],
+//! [`SybilState`], [`StickyCell`]) in one transaction, or write it conditionally on a row version. On a
+//! conflict, run the call again with the newly read state.
+//!
 //! ```
 //! use libproximity::{Decision, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, check_move};
 //! # let (margin_m, slot_s) = (200, 60);
@@ -56,6 +61,8 @@ pub type AccountId = [u8; 16];
 const HOUR_S: i64 = 3600;
 /// Upper bound for remembered (target, cell) pairs of one account. A full state denies new pairs.
 const MAX_QUERY_ENTRIES: usize = 1024;
+/// Largest count threshold. The state keeps one entry more than the threshold, and its count fields are u16.
+const MAX_COUNT_THRESHOLD: u32 = u16::MAX as u32 - 1;
 /// A point that counts toward a cell lies at most this many cell sizes from its centre, merged squares included.
 const CELL_REACH: f64 = 2.5;
 
@@ -112,13 +119,21 @@ impl LimitPolicy {
     /// Checks the configuration. Every value must be set and greater than 0, otherwise `InvalidConfig`.
     pub fn new(config: LimitConfig) -> Result<LimitPolicy, Error> {
         let set = |v: Option<u32>| v.filter(|&v| v > 0).ok_or(Error::InvalidConfig);
+        // A count threshold leaves room for one more entry in the u16 count fields of the stored states.
+        let count = |v: Option<u32>| {
+            set(v)
+                .ok()
+                .filter(|&v| v <= MAX_COUNT_THRESHOLD)
+                .map(|v| v as usize)
+                .ok_or(Error::InvalidConfig)
+        };
         Ok(LimitPolicy {
             max_speed_m_s: f64::from(set(config.max_speed_m_s)?),
             lockout_s: i64::from(set(config.lockout_s)?),
-            max_cells_per_hour: set(config.max_cells_per_hour)? as usize,
-            max_query_cells_per_target: set(config.max_query_cells_per_target)? as usize,
+            max_cells_per_hour: count(config.max_cells_per_hour)?,
+            max_query_cells_per_target: count(config.max_query_cells_per_target)?,
             query_window_s: i64::from(set(config.query_window_s)?),
-            max_accounts_per_origin: set(config.max_accounts_per_origin)? as usize,
+            max_accounts_per_origin: count(config.max_accounts_per_origin)?,
             sybil_window_s: i64::from(set(config.sybil_window_s)?),
             cold_start_s: i64::from(config.cold_start_s.unwrap_or(0)),
         })
@@ -148,7 +163,9 @@ pub struct SybilState {
 ///
 /// Takes only a [`StickyCell`], so that an account's cell, and with it what others see, changes at most once
 /// per slot of [`Grid::snap_sticky`](crate::Grid::snap_sticky). That holds only if the application passes the
-/// stored `StickyCell` as `prev` with every later position. A plain cell from `Grid::snap` does not compile:
+/// stored `StickyCell` as `prev` with every later position. Store the returned state in the same transaction
+/// as the state it was computed from, or with a conditional write, and call again on a conflict (see the
+/// module documentation). A plain cell from `Grid::snap` does not compile:
 ///
 /// ```compile_fail
 /// # use libproximity::{Grid, LatLng, LimitState, check_move};
@@ -180,7 +197,7 @@ pub fn check_move(
         // Two cells say only roughly where the device was. Count the shortest way between them.
         let reach = 2.0 * CELL_REACH * f64::from(from.precision_m().max(to.precision_m()));
         let moved = (haversine_m(from_centre, to_centre) - reach).max(0.0);
-        let elapsed = (at_unix_s - since).max(0) as f64;
+        let elapsed = at_unix_s.saturating_sub(since).max(0) as f64;
         if moved > p.max_speed_m_s * elapsed {
             s.locked_until = at_unix_s.saturating_add(p.lockout_s);
             return (Decision::Deny, s);
@@ -188,10 +205,14 @@ pub fn check_move(
     }
     s.last = Some((*to, at_unix_s));
     s.first_accepted.get_or_insert(at_unix_s);
-    s.cells.retain(|&(c, t)| c != *to && at_unix_s - t < HOUR_S);
+    s.cells
+        .retain(|&(c, t)| c != *to && at_unix_s.saturating_sub(t) < HOUR_S);
     s.cells.push((*to, at_unix_s));
     // One entry above the threshold is enough to know that it is exceeded.
-    let excess = s.cells.len().saturating_sub(p.max_cells_per_hour + 1);
+    let excess = s
+        .cells
+        .len()
+        .saturating_sub(p.max_cells_per_hour.saturating_add(1));
     s.cells.drain(..excess);
     (
         if s.cells.len() > p.max_cells_per_hour {
@@ -205,6 +226,9 @@ pub fn check_move(
 
 /// Checks a query of this account on `target`. The query counts from the cell that [`check_move`] accepted
 /// last. Without an accepted position the query is denied and the state stays as it was.
+///
+/// Read, check and write the state in one transaction or with a conditional write, and call again on a
+/// conflict. Otherwise a parallel request overwrites this query and it is not counted.
 pub fn check_query(
     p: &LimitPolicy,
     s: &LimitState,
@@ -217,7 +241,7 @@ pub fn check_query(
     let from = &from;
     let mut s = s.clone();
     s.queries
-        .retain(|&(_, _, t)| at_unix_s - t < p.query_window_s);
+        .retain(|&(_, _, t)| at_unix_s.saturating_sub(t) < p.query_window_s);
     match s
         .queries
         .iter()
@@ -233,11 +257,11 @@ pub fn check_query(
     let recent_cells = s
         .cells
         .iter()
-        .filter(|&&(_, t)| at_unix_s - t < HOUR_S)
+        .filter(|&&(_, t)| at_unix_s.saturating_sub(t) < HOUR_S)
         .count();
     let cold = p.cold_start_s > 0
         && s.first_accepted
-            .is_none_or(|first| at_unix_s - first < p.cold_start_s);
+            .is_none_or(|first| at_unix_s.saturating_sub(first) < p.cold_start_s);
     (
         if recent_cells > p.max_cells_per_hour || cold {
             Decision::Degrade
@@ -250,6 +274,9 @@ pub fn check_query(
 
 /// Records that `account` queried the target this state belongs to, from the device or network this state belongs to.
 /// Returns `true` as a signal to the application if too many accounts did so. Nothing is blocked automatically.
+///
+/// Read, check and write the state in one transaction or with a conditional write, and call again on a
+/// conflict. Otherwise a parallel request overwrites this record and the account is not counted.
 pub fn check_sybil(
     p: &LimitPolicy,
     s: &SybilState,
@@ -258,12 +285,12 @@ pub fn check_sybil(
 ) -> (bool, SybilState) {
     let mut s = s.clone();
     s.accounts
-        .retain(|&(a, t)| a != account && at_unix_s - t < p.sybil_window_s);
+        .retain(|&(a, t)| a != account && at_unix_s.saturating_sub(t) < p.sybil_window_s);
     s.accounts.push((account, at_unix_s));
     let excess = s
         .accounts
         .len()
-        .saturating_sub(p.max_accounts_per_origin + 1);
+        .saturating_sub(p.max_accounts_per_origin.saturating_add(1));
     s.accounts.drain(..excess);
     (s.accounts.len() > p.max_accounts_per_origin, s)
 }
@@ -290,15 +317,18 @@ impl LimitState {
             }
             None => out.push(0),
         }
-        out.extend((self.cells.len() as u16).to_be_bytes());
-        for (cell, t) in &self.cells {
+        let cells = count_field(self.cells.len());
+        out.extend(cells.to_be_bytes());
+        for (cell, t) in self.cells.iter().take(usize::from(cells)) {
             put_cell(&mut out, cell);
             out.extend(t.to_be_bytes());
         }
-        out.extend((self.queries.len() as u16).to_be_bytes());
-        for (target, cell, t) in &self.queries {
+        let queries = count_field(self.queries.len());
+        out.extend(queries.to_be_bytes());
+        let mut last = None;
+        for (target, cell, t) in self.queries.iter().take(usize::from(queries)) {
             out.extend(target);
-            put_cell(&mut out, cell);
+            put_cell_cached(&mut out, cell, &mut last);
             out.extend(t.to_be_bytes());
         }
         out
@@ -316,18 +346,24 @@ impl LimitState {
             1 => Some(r.i64()?),
             _ => return Err(Error::Malformed),
         };
+        // Validating a reference is slow and neighbouring entries mostly repeat it.
+        let mut last_ref = None;
         let last = match r.u8()? {
             0 => None,
-            1 => Some((get_cell(&mut r)?, r.i64()?)),
+            1 => Some((get_cell_cached(&mut r, &mut last_ref)?, r.i64()?)),
             _ => return Err(Error::Malformed),
         };
         let mut cells = Vec::new();
         for _ in 0..r.u16()? {
-            cells.push((get_cell(&mut r)?, r.i64()?));
+            cells.push((get_cell_cached(&mut r, &mut last_ref)?, r.i64()?));
         }
         let mut queries = Vec::new();
         for _ in 0..r.u16()? {
-            queries.push((r.array()?, get_cell(&mut r)?, r.i64()?));
+            queries.push((
+                r.array()?,
+                get_cell_cached(&mut r, &mut last_ref)?,
+                r.i64()?,
+            ));
         }
         r.end()?;
         Ok(LimitState {
@@ -344,8 +380,9 @@ impl SybilState {
     /// Format v1: version, type `0x0C`, u16 count, each account 16 B and time i64.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![VERSION, TYPE_SYBIL_STATE];
-        out.extend((self.accounts.len() as u16).to_be_bytes());
-        for (account, t) in &self.accounts {
+        let accounts = count_field(self.accounts.len());
+        out.extend(accounts.to_be_bytes());
+        for (account, t) in self.accounts.iter().take(usize::from(accounts)) {
             out.extend(account);
             out.extend(t.to_be_bytes());
         }
@@ -373,10 +410,43 @@ pub(crate) fn put_cell(out: &mut Vec<u8>, cell: &Cell) {
     out.extend(reference.as_bytes());
 }
 
+/// Like `put_cell`, but reuses the reference of the cell last written into `last`: formatting a reference
+/// costs a coordinate conversion, and a full state repeats cells.
+fn put_cell_cached(out: &mut Vec<u8>, cell: &Cell, last: &mut Option<(Cell, String)>) {
+    if last.as_ref().is_none_or(|(c, _)| c != cell) {
+        *last = Some((*cell, cell.reference()));
+    }
+    if let Some((_, reference)) = last {
+        out.push(reference.len() as u8);
+        out.extend(reference.as_bytes());
+    }
+}
+
 pub(crate) fn get_cell(r: &mut Reader<'_>) -> Result<Cell, Error> {
+    get_cell_cached(r, &mut None)
+}
+
+/// Like `get_cell`, but skips the validation if the reference bytes equal those of the cell last read into `last`.
+fn get_cell_cached<'a>(
+    r: &mut Reader<'a>,
+    last: &mut Option<(&'a [u8], Cell)>,
+) -> Result<Cell, Error> {
     let len = usize::from(r.u8()?);
-    let reference = core::str::from_utf8(r.take(len)?).map_err(|_| Error::Malformed)?;
-    Cell::from_reference(reference)
+    let raw = r.take(len)?;
+    if let Some((bytes, cell)) = last
+        && *bytes == raw
+    {
+        return Ok(*cell);
+    }
+    let reference = core::str::from_utf8(raw).map_err(|_| Error::Malformed)?;
+    let cell = Cell::from_reference(reference)?;
+    *last = Some((raw, cell));
+    Ok(cell)
+}
+
+/// Entry count for a u16 field. A state never holds more entries, see `MAX_COUNT_THRESHOLD`.
+fn count_field(len: usize) -> u16 {
+    u16::try_from(len).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]
@@ -449,6 +519,7 @@ mod tests {
         let broken = StickyCell {
             cell: Cell::broken(),
             slot: 0,
+            interval_s: 1,
         };
         assert_eq!(check_move(&p, &fresh, &broken, 0), (Decision::Deny, fresh));
         let from_broken = LimitState {
@@ -546,6 +617,7 @@ mod tests {
         let broken = StickyCell {
             cell: Cell::broken(),
             slot: 0,
+            interval_s: 1,
         };
         let (_, s) = check_move(&p, &fresh, &broken, 0);
         assert_eq!(check_query(&p, &s, [1; 16], 1).0, Decision::Deny);
@@ -593,6 +665,78 @@ mod tests {
         let mut v1 = vec![0x01, 0x0B];
         v1.extend([0; 8 + 1 + 2 + 2]);
         assert_eq!(LimitState::from_bytes(&v1), Err(Error::UnsupportedVersion));
+    }
+
+    #[test]
+    fn count_thresholds_above_the_field_size_are_refused() {
+        let with = |n| LimitConfig {
+            max_cells_per_hour: Some(n),
+            max_query_cells_per_target: Some(n),
+            max_accounts_per_origin: Some(n),
+            ..config()
+        };
+        assert!(LimitPolicy::new(with(65_534)).is_ok());
+        assert_eq!(LimitPolicy::new(with(65_535)), Err(Error::InvalidConfig));
+        assert_eq!(LimitPolicy::new(with(u32::MAX)), Err(Error::InvalidConfig));
+    }
+
+    /// Times from a stored state are not trusted: no overflow in a debug build.
+    #[test]
+    fn extreme_times_do_not_panic() {
+        let p = policy();
+        let state = |t: i64| LimitState {
+            locked_until: i64::MIN,
+            first_accepted: Some(t),
+            last: Some((*cell(48.2, 16.37).cell(), t)),
+            cells: vec![(*cell(48.2, 16.37).cell(), t)],
+            queries: vec![([1; 16], *cell(48.2, 16.37).cell(), t)],
+        };
+        for (stored, now) in [
+            (i64::MIN, i64::MAX),
+            (i64::MAX, i64::MIN),
+            (i64::MIN, i64::MIN),
+        ] {
+            let s = LimitState::from_bytes(&state(stored).to_bytes()).unwrap();
+            let (_, s) = check_move(&p, &s, &cell(48.2, 16.37), now);
+            check_query(&p, &s, [1; 16], now);
+            let sybil = SybilState {
+                accounts: vec![([1; 16], stored)],
+            };
+            check_sybil(&p, &sybil, [2; 16], now);
+        }
+    }
+
+    /// 1024 entries with repeated and changing references: the cache must not let a bad reference through.
+    #[test]
+    fn many_entries_still_validate_every_reference() {
+        let vienna = *cell(48.2, 16.37).cell();
+        let graz = *cell(47.07, 15.44).cell();
+        let mut s = LimitState {
+            last: Some((vienna, 0)),
+            ..LimitState::default()
+        };
+        for i in 0..MAX_QUERY_ENTRIES {
+            let mut target = [0; 16];
+            target[..4].copy_from_slice(&(i as u32).to_be_bytes());
+            s.queries.push((
+                target,
+                if i % 100 == 99 || i == MAX_QUERY_ENTRIES - 1 {
+                    graz
+                } else {
+                    vienna
+                },
+                0,
+            ));
+        }
+        let bytes = s.to_bytes();
+        assert_eq!(LimitState::from_bytes(&bytes), Ok(s));
+        // The last entry follows entries with another reference, so the cache cannot cover it.
+        let reference = graz.reference();
+        let at = bytes.len() - 8 - reference.len();
+        assert_eq!(&bytes[at..at + reference.len()], reference.as_bytes());
+        let mut bad = bytes.clone();
+        bad[at..at + reference.len()].make_ascii_lowercase();
+        assert_eq!(LimitState::from_bytes(&bad), Err(Error::Malformed));
     }
 
     #[test]

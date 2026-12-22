@@ -8,9 +8,11 @@ counts as breaking, and "Verifying a release" how users check a release.
 To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`, choose
 `PreRelease` or `Release` as the release type, and approve the job `Release signature and tag` when it waits
 for the review of the environment `release`. That job is the only one that sees the release and commit-signing
-keys. It runs no build: it gets release artifacts from the job `Package` and the signing program from the job
-`Signing tool`, checks their hashes, signs the checksums, and creates the signed release commit and tag. The
-job `Release` then publishes.
+keys. It runs no build and no Rust toolchain: it gets the release files, and `Cargo.toml` and `Cargo.lock` with
+the release version, from the job `Package` and the signing program from the job `Signing tool`, checks their
+hashes, signs the checksums, and creates the signed release commit and tag. The job `Release` then publishes
+the GitHub release, NuGet and npm, and the job `Maven package` publishes the AAR with a token that can
+write packages and nothing else.
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
@@ -29,8 +31,9 @@ To raise major or minor first, change `version` in `Cargo.toml` (keep `.0` as it
 
 A changed message or storage format gets a new version byte and new labels, and the tests with known answers
 fail until it does. Mark a breaking commit with `!` before the colon of its subject or with a
-`BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and major and
-minor are still the same (`.github/check-breaking.sh`). The check compares with the last release, never with a
+`BREAKING CHANGE:` footer. The workflow stops if such a commit lies after the last release and the version
+does not raise the major, or the minor while the major is 0 (`.github/check-breaking.sh`). From 1.0 on, a
+raised minor alone does not end the check. The check compares with the last release, never with a
 prerelease, so a breaking change shipped in a prerelease still needs a raised major or minor.
 
 It also compares the public Rust API with the last release through `cargo-semver-checks`. That catches some
@@ -42,11 +45,17 @@ the other languages or the formats.
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, signs
 them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to
-one commit on top of `main` that adds the Swift package: `Package.swift`, the generated Swift code and the
-`.xcframework`. After the release, a second job publishes the API documentation to GitHub Pages.
+one commit on top of `main` that adds the Swift package (`Package.swift`, the generated Swift code and the
+`.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for users who depend on the tag
+through git. After the release, a second job publishes the API documentation to GitHub Pages.
 
-If a publish step fails, choose "Re-run failed jobs" on that run. The release job then takes the files the
-first attempt built and skips what is already published. A new run of `Continuous Deployment` for the same
+Every job that builds an artifact reports its SHA-384 (`.github/tree-hash.sh`), and the job that uses it
+checks it. A release build restores no cache of earlier runs: `build.yml` gets `release: true` from
+`cd.yml` and turns off the caches of Zig and Gradle.
+
+If a publish step fails, choose "Re-run failed jobs" on that run. The release jobs then take the files the
+first attempt built and skip what is already published. The Maven job asks the registry for the POM of the
+version first and publishes only if it gets no 200. A new run of `Continuous Deployment` for the same
 commit stops when its Swift binary differs from the one in the tag. In that case release a newer commit.
 
 ## Reproducible builds
@@ -59,8 +68,29 @@ published packages come from other tools (cargo-zigbuild, wasm-pack, Xcode, Grad
 So the check shows that the code builds deterministically. It does not yet let a user rebuild a published
 package byte for byte.
 
-The release job also publishes SLSA build provenance for every file. `gh attestation verify <file> --repo
-LechnerSystems/libproximity` checks which workflow run on which commit built it.
+The release job also publishes SLSA build provenance for every file, `SHA384SUMS.sig` included. README
+"Verifying a release" shows how users check it.
+
+## Versions pinned by hand
+
+Dependabot raises the actions, the Cargo and npm dependencies, the Gradle plugins and `rust-toolchain.toml`.
+It does not see the pins below. Raise them by hand and run a prerelease afterwards:
+
+| Pin | Where |
+| --- | --- |
+| Nightly compiler `NIGHTLY` | `build.yml`, `fuzz.yml` |
+| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26` | all workflows |
+| .NET SDK `10.0.405` and workload set `10.0.405.2` | `build.yml`, `cd.yml`; the workload set must match the SDK band |
+| Node.js `24.24.0` | `build.yml`, `cd.yml` |
+| Java (Temurin) `17.0.21` | `build.yml`, `cd.yml` |
+| Gradle `9.9.3` | `build.yml`, `cd.yml` |
+| Android NDK `30.0.16248370` | `NDK_VERSION` in `build.yml` |
+| Zig `0.17.0` | `build.yml` |
+| Tools from `cargo install --locked --version`: cargo-deny, cargo-fuzz, cargo-zigbuild, cargo-ndk, wasm-pack, cargo-semver-checks | `build.yml`, `fuzz.yml`, `cd.yml` |
+| Tamarin and its SHA-256 | `formal.yml` |
+
+wasm-bindgen-cli follows the version of `wasm-bindgen` in `Cargo.lock` by itself, and CI fails if the two
+differ.
 
 ## Release signature
 
@@ -89,6 +119,8 @@ cargo run --example release --features pairing -p libproximity -- keygen <folder
    `LP_RELEASE_COMMIT_SIGNING_NAME` and `LP_RELEASE_COMMIT_SIGNING_EMAIL` in the same `release` environment.
    Do not reuse `release-key.secret`: the SSH key signs the Git commit, while `LP_RELEASE_KEY` signs the
    release checksums.
+7. Create the tag ruleset `Release tags` in the repository settings for the release tags, with "Require
+   signed commits", so that GitHub accepts a release tag only on a commit it verified.
 
 With one maintainer the reviewer is the person who starts the release, so the review is a second look by
 the same person. Someone with administrator rights on the repository can change these rules.
@@ -97,3 +129,33 @@ The job `Release signature and tag` fails, and nothing is published, if a requir
 is missing, if the signing program does not match its hash, or if the checksum signature does not verify
 against `release-key.pub`. The ruleset `Release tags` also rejects the tag if GitHub does not verify its release
 commit with the registered SSH signing key.
+
+## Rotating and revoking keys
+
+The release key has no expiry date. Each release tag holds the `release-key.pub` its checksums were signed
+with, so an older release stays verifiable with the key of its own tag after a rotation.
+
+If the release key is lost, nothing published needs to be withdrawn:
+
+1. Generate a new key pair as in "Release signature", steps 1 to 3, and replace `LP_RELEASE_KEY`.
+2. Commit the new `release-key.pub` and publish its SHA-256 hash in the second place, with the date from which
+   it signs. Users must check the new hash there before they trust a release signed with it.
+
+If the release key or the commit signing key may be compromised, act at once:
+
+1. Delete `LP_RELEASE_KEY`, or the SSH signing key and `LP_RELEASE_COMMIT_SIGNING_KEY`, from the environment
+   `release`, and remove the SSH key from the GitHub account. No release can be signed until the new key is in
+   place.
+2. Generate and publish a new key as for a lost key.
+3. Publish a revocation in the second place and as a GitHub security advisory: the SHA-256 hash of the old
+   `release-key.pub`, the time from which it may have been misused, and the releases signed since then. Users
+   treat those releases as untrusted.
+4. Check those releases against their build provenance (README, "Verifying a release"). Release the current
+   `main` again with the new key, so users have a trusted version to move to.
+
+The OpenPGP key in `security-key.asc` (SECURITY.md) should carry an expiry date one to two years ahead.
+Extend it before it expires and commit the updated public key. For a lost or compromised OpenPGP key, revoke
+it, commit the revocation certificate together with the new key, and update the fingerprint in SECURITY.md.
+
+Publishing a hash or a fingerprint in the second place is the maintainer's task. The workflow cannot do it:
+that place must not depend on this repository.

@@ -7,8 +7,16 @@
 
 use core::ptr::null_mut;
 
+use zeroize::Zeroizing;
+
 use super::{Result, check, empty, fixed, take, take_text};
 use crate::*;
+
+/// `take` for a buffer that holds a secret. The copy is erased when it is dropped; a binding that must hand
+/// out a plain copy makes it from this one at the last moment.
+fn take_secret(buf: lp_buffer) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(take(buf))
+}
 
 pub use crate::lp_pet_config as PetConfig;
 pub use crate::{
@@ -55,11 +63,11 @@ impl Secret {
         Ok(Secret(secret))
     }
 
-    /// The bytes of the secret, to keep it across restarts. Store them like a key.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    /// The bytes of the secret, to keep it across restarts. Store them like a key. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = empty();
         check(unsafe { lp_secret_export(self.0, &mut out) })?;
-        Ok(take(out))
+        Ok(take_secret(out))
     }
 
     /// Server key: moves it to the UTC day of `now_unix_s`. `grace_s` is 0 on a client.
@@ -134,6 +142,19 @@ pub fn identity_verify_bundle(
     })
 }
 
+/// The id of a signed bundle: SHA-384 of the signed key without its signatures. Checks no signature.
+pub fn identity_bundle_id(signed_bundle: &[u8]) -> Result<[u8; 48]> {
+    let mut out = [0; 48];
+    check(unsafe {
+        lp_identity_bundle_id(
+            signed_bundle.as_ptr(),
+            signed_bundle.len(),
+            out.as_mut_ptr(),
+        )
+    })?;
+    Ok(out)
+}
+
 /// SHA-384 of the identity key: the content of its QR code.
 pub fn identity_fingerprint(id_public: &[u8]) -> Result<[u8; 48]> {
     let mut out = [0; 48];
@@ -166,7 +187,7 @@ pub fn identity_check_pin(pinned: Option<&[u8]>, peer: &[u8]) -> Result<[u8; 48]
     let mut out = [0; 48];
     check(unsafe {
         lp_identity_check_pin(
-            pinned.is_some(),
+            u8::from(pinned.is_some()),
             pinned.unwrap_or(core::ptr::null()),
             peer.as_ptr(),
             peer.len(),
@@ -269,7 +290,7 @@ pub fn ake_respond(
 }
 
 impl AkeState {
-    /// A, step 4: returns the agreed key, the identifier of the pair and the confirmation message.
+    /// A, steps 4 to 6: returns the agreed key, the identifier of the pair and the confirmation message.
     /// A message that fits the state uses the state up, also when its confirmation is wrong.
     pub fn finish(&mut self, resp_msg: &[u8]) -> Result<(Secret, [u8; 16], Vec<u8>)> {
         let (mut key, mut pair_id, mut confirm) = (null_mut(), [0; 16], empty());
@@ -286,7 +307,7 @@ impl AkeState {
         Ok((Secret(key), pair_id, take(confirm)))
     }
 
-    /// B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
+    /// B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as `finish` does.
     pub fn confirm(&mut self, confirm_msg: &[u8]) -> Result<(Secret, [u8; 16])> {
         let (mut key, mut pair_id) = (null_mut(), [0; 16]);
         check(unsafe {
@@ -369,10 +390,11 @@ impl Chain {
         Ok(Chain(chain))
     }
 
-    pub fn export(&self) -> Result<Vec<u8>> {
+    /// Holds the chain key and B's last cell. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = empty();
         check(unsafe { lp_pet_chain_export(self.0, &mut out) })?;
-        Ok(take(out))
+        Ok(take_secret(out))
     }
 
     pub fn advance(&mut self, to_ctr: u64) -> Result<()> {
@@ -416,7 +438,7 @@ impl Chain {
             lp_pet_responder_batch(
                 self.0,
                 server_key.0,
-                position.is_some(),
+                u8::from(position.is_some()),
                 lat,
                 lng,
                 now_unix_s,
@@ -439,7 +461,7 @@ impl Chain {
             lp_pet_initiator_batch(
                 self.0,
                 server_key.0,
-                position.is_some(),
+                u8::from(position.is_some()),
                 lat,
                 lng,
                 now_unix_s,
@@ -461,6 +483,128 @@ impl Chain {
             )
         })?;
         Ok(close)
+    }
+}
+
+/// Both chains of one pair and the device's server key, on the fixed schedule of `pet::client`. Erased when
+/// dropped.
+pub struct Client(*mut lp_client);
+
+// As for `Chain`: a tick, an answer and a renewal need `&mut self`, reads do not change the client.
+unsafe impl Send for Client {}
+unsafe impl Sync for Client {}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        unsafe { lp_pet_client_free(self.0) }
+    }
+}
+
+/// The two batches of one slot. Send both, every slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outgoing {
+    /// The batch in which this device responds.
+    pub responder: Vec<u8>,
+    /// The batch in which this device asks.
+    pub initiator: Vec<u8>,
+    /// The position had more candidate cells than `K`: `initiator` cannot match, but is sent all the same.
+    pub candidates_dropped: bool,
+}
+
+impl Client {
+    /// Takes the two chains of `pet_chains`, in its order, and a copy of the server key. On success both
+    /// chains are used up; on an error they stay as they were.
+    pub fn new(respond: &mut Chain, ask: &mut Chain, server_key: &Secret) -> Result<Client> {
+        let mut client = null_mut();
+        check(unsafe { lp_pet_client_new(respond.0, ask.0, server_key.0, &mut client) })?;
+        Ok(Client(client))
+    }
+
+    pub fn import(bytes: &[u8]) -> Result<Client> {
+        let mut client = null_mut();
+        check(unsafe { lp_pet_client_import(bytes.as_ptr(), bytes.len(), &mut client) })?;
+        Ok(Client(client))
+    }
+
+    /// Store it like a key, on the device only. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut out = empty();
+        check(unsafe { lp_pet_client_export(self.0, &mut out) })?;
+        Ok(take_secret(out))
+    }
+
+    /// The batches of the slot of `now_unix_s`. `position` is the own latitude and longitude or `None`.
+    pub fn tick(&mut self, position: Option<(f64, f64)>, now_unix_s: u64) -> Result<Outgoing> {
+        let (lat, lng) = position.unwrap_or_default();
+        let (mut responder, mut initiator, mut dropped) = (empty(), empty(), false);
+        check(unsafe {
+            lp_pet_client_tick(
+                self.0,
+                u8::from(position.is_some()),
+                lat,
+                lng,
+                now_unix_s,
+                &mut responder,
+                &mut initiator,
+                &mut dropped,
+            )
+        })?;
+        Ok(Outgoing {
+            responder: take(responder),
+            initiator: take(initiator),
+            candidates_dropped: dropped,
+        })
+    }
+
+    /// Reads the server's answer: true if the two are close. Keep the result on the device.
+    pub fn process(&mut self, server_batch: &[u8]) -> Result<bool> {
+        let mut close = false;
+        check(unsafe {
+            lp_pet_client_process(
+                self.0,
+                server_batch.as_ptr(),
+                server_batch.len(),
+                &mut close,
+            )
+        })?;
+        Ok(close)
+    }
+
+    /// Earliest Unix time of the next tick.
+    pub fn next_tick_unix_s(&self) -> Result<u64> {
+        let mut next = 0;
+        check(unsafe { lp_pet_client_next_tick(self.0, &mut next) })?;
+        Ok(next)
+    }
+
+    /// A canary failed. The pair needs a new key exchange.
+    pub fn tampered(&self) -> Result<bool> {
+        let mut tampered = false;
+        check(unsafe { lp_pet_client_tampered(self.0, &mut tampered) })?;
+        Ok(tampered)
+    }
+
+    /// The client after a new key exchange. Takes the pair key out of `k_ab`. On success this client is used
+    /// up; on an error it and `k_ab` stay as they were.
+    pub fn renew(
+        &mut self,
+        k_ab: &mut Secret,
+        pair_id: &[u8],
+        config: &PetConfig,
+        now_unix_s: u64,
+    ) -> Result<Client> {
+        let mut client = null_mut();
+        check(unsafe {
+            lp_pet_client_renew(
+                self.0,
+                k_ab.0,
+                fixed::<16>(pair_id)?,
+                config,
+                now_unix_s,
+                &mut client,
+            )
+        })?;
+        Ok(Client(client))
     }
 }
 
@@ -612,11 +756,11 @@ type Register = unsafe extern "C" fn(
     *const u8,
     usize,
     u64,
-    bool,
+    u8,
     *const u8,
     usize,
     *const u8,
-    bool,
+    u8,
     *mut bool,
     *mut u8,
     *mut u8,
@@ -647,11 +791,11 @@ fn bind(
             message.as_ptr(),
             message.len(),
             at_unix_s,
-            earlier.is_some(),
+            u8::from(earlier.is_some()),
             earlier_msg.as_ptr(),
             earlier_msg.len(),
             earlier_sender,
-            already_bound,
+            u8::from(already_bound),
             &mut bound,
             b.pair_id.as_mut_ptr(),
             b.initiator.as_mut_ptr(),
@@ -742,13 +886,21 @@ mod tests {
 
     /// The export of a key: version 4, type 0x19, purpose, unverified, the initiator's role, the key filled
     /// with `byte`, and for a `Server` key (purpose 2) the fingerprint of its peer, here `0x5a` bytes.
-    fn key_export(purpose: u8, byte: u8) -> Vec<u8> {
+    fn key_export(purpose: u8, byte: u8) -> Zeroizing<Vec<u8>> {
         let mut out = vec![byte; 37];
         out[..5].copy_from_slice(&[4, 0x19, purpose, 0, 1]);
         if purpose == 2 {
             out.extend([0x5a; 48]);
         }
-        out
+        Zeroizing::new(out)
+    }
+
+    /// The exports of secrets reach the bindings in memory that is erased when dropped.
+    #[test]
+    fn exports_of_secrets_are_erased_on_drop() {
+        let _: fn(&Secret) -> Result<Zeroizing<Vec<u8>>> = Secret::export;
+        let _: fn(&Chain) -> Result<Zeroizing<Vec<u8>>> = Chain::export;
+        let _: fn(&Client) -> Result<Zeroizing<Vec<u8>>> = Client::export;
     }
 
     /// The server key from `k_C` filled with `byte`, bound to the identity with the fingerprint `peer`.
@@ -1031,6 +1183,107 @@ mod tests {
             assert!(release_verify(b"checksums", garbage, garbage).is_err());
         }
         assert_eq!(identity_check_pin(Some(&[0; 47]), &[]), Err(3));
+    }
+
+    /// The client handle through the C ABI, without the cryptography of the key exchange, so Miri covers its
+    /// unsafe code: two devices on the schedule, an answer, export and import, a renewal and the errors.
+    #[test]
+    fn the_client_through_the_c_abi() {
+        assert_eq!(super::super::abi_version(), Ok(LP_ABI_VERSION));
+        // Chains that end 30 days ahead start their counters at the current slot. An earlier end would make
+        // the first tick skip thousands of chain steps, which Miri takes hours over.
+        let config = PetConfig {
+            not_after_unix_s: NOW + 30 * 86_400,
+            ..config()
+        };
+        let start = |drew| {
+            pet_chains(
+                &mut Secret::from_channel(&mut [5; 32], drew).unwrap(),
+                &[9; 16],
+                &config,
+                NOW,
+                None,
+            )
+            .unwrap()
+        };
+        // x drew the key: it responds in direction 0 and asks in direction 1.
+        let (x_key, y_key) = (server_key(8), server_key(9));
+        let (mut respond, mut ask) = start(true);
+        // Swapped chains are refused and stay in their handles.
+        assert_eq!(Client::new(&mut ask, &mut respond, &x_key).err(), Some(2));
+        let mut x = Client::new(&mut respond, &mut ask, &x_key).unwrap();
+        assert_eq!(respond.export().err(), Some(3));
+        assert_eq!(ask.status().err(), Some(3));
+        // The server key stays usable in its handle.
+        assert_eq!(x_key.server_key_day(), Ok(DAY));
+        let (mut respond, mut ask) = start(false);
+        let mut y = Client::new(&mut respond, &mut ask, &y_key).unwrap();
+
+        let slot = |i: u64| (NOW / 300 + 1 + i) * 300 + 7;
+        let mut states = [Vec::new(), Vec::new()];
+        let mut results = Vec::new();
+        for i in 0..2 {
+            let t = slot(i);
+            // Without positions, which Miri would take hours over. The core tests and the smoke tests run
+            // the match.
+            let (from_x, from_y) = (x.tick(None, t).unwrap(), y.tick(None, t).unwrap());
+            assert_eq!(from_x.responder.len(), from_y.responder.len());
+            assert!(!from_x.candidates_dropped);
+            states[0] = pet_server_store(&x_key, &states[0], &from_x.responder, t).unwrap();
+            states[1] = pet_server_store(&y_key, &states[1], &from_y.responder, t).unwrap();
+            // The first slot has no batch of the peer to ask about.
+            if let Ok((answer, next)) =
+                pet_server_eval(&x_key, &states[1], &from_x.initiator, t + 1, 600)
+            {
+                states[1] = next;
+                results.push(x.process(&answer).unwrap());
+            }
+        }
+        assert_eq!(results, [false]);
+        assert_eq!(x.process(&[1, 2, 3]).err(), Some(4));
+        assert_eq!(x.tick(None, slot(1) + 1).err(), Some(13));
+        assert_eq!(x.next_tick_unix_s(), Ok(slot(2) - 7));
+        assert_eq!(x.tampered(), Ok(false));
+
+        let bytes = x.export().unwrap();
+        assert_eq!(bytes.len(), 309);
+        let mut restored = Client::import(&bytes).unwrap();
+        assert_eq!(restored.export().unwrap(), bytes);
+        assert_eq!(Client::import(&bytes[..308]).err(), Some(3));
+        assert_eq!(Client::import(&[]).err(), Some(3));
+
+        // A renewal keeps the schedule and uses up the old client. A failed one changes nothing.
+        let mut k_ab = Secret::from_channel(&mut [6; 32], true).unwrap();
+        let other = PetConfig {
+            side_m: 2000,
+            ..config
+        };
+        assert_eq!(
+            restored
+                .renew(&mut k_ab, &[9; 16], &other, slot(1) + 9)
+                .err(),
+            Some(2)
+        );
+        assert_eq!(restored.export().unwrap(), bytes);
+        let mut renewed = restored
+            .renew(&mut k_ab, &[9; 16], &config, slot(1) + 9)
+            .unwrap();
+        assert_eq!(k_ab.export().err(), Some(3));
+        assert_eq!(renewed.next_tick_unix_s(), Ok(slot(2) - 7));
+        assert!(renewed.tick(None, slot(2)).is_ok());
+        assert_eq!(restored.tick(None, slot(2)).err(), Some(11));
+        // A used-up client renews no more; it and the pair key stay as they were.
+        let used_up = restored.export().unwrap();
+        let mut k_ab = Secret::from_channel(&mut [7; 32], true).unwrap();
+        let key_bytes = k_ab.export().unwrap();
+        assert_eq!(
+            restored
+                .renew(&mut k_ab, &[9; 16], &config, slot(2) + 9)
+                .err(),
+            Some(11)
+        );
+        assert_eq!(restored.export().unwrap(), used_up);
+        assert_eq!(k_ab.export().unwrap(), key_bytes);
     }
 
     /// A key that is not a server key.

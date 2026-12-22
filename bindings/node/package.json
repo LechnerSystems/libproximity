@@ -15,13 +15,26 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "*.node"
+    "*.node",
+    "LICENSE",
+    "README.md",
+    "THIRD-PARTY-NOTICES"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
   "napi": {
     "binaryName": "libproximity",
+    "constEnum": false,
     "targets": [
       "x86_64-unknown-linux-gnu",
       "aarch64-unknown-linux-gnu",

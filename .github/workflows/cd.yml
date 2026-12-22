@@ -4,13 +4,14 @@
 # Pages follows every release and prerelease.
 #
 # The version is MAJOR.MINOR.YYDDDhhmm: major and minor from Cargo.toml, the rest is the time of the commit
-# in UTC (.github/version.sh). So every commit on main has its own version, and nothing has to be raised
-# before a release. The exception is a breaking change: it needs a higher major or minor, and the job
-# "Breaking changes" stops the release without one (.github/check-breaking.sh).
+# in UTC to the minute (.github/version.sh). Two commits of the same minute get the same version, so only one
+# of them can be released. Nothing has to be raised before a release, except for a breaking change: it needs a
+# higher major or minor, and the job "Breaking changes" stops the release without one
+# (.github/check-breaking.sh).
 #
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that adds the Swift package and release version: Package.swift, the generated Swift code, the
-# .xcframework, Cargo.toml and Cargo.lock.
+# .xcframework, Cargo.toml, Cargo.lock and the generated THIRD-PARTY-NOTICES.
 #
 # If a publish step fails, choose "Re-run failed jobs" on the run. The release job then uses the files and the
 # signature of the first attempt and skips what is already published.
@@ -48,6 +49,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       prerelease: ${{ inputs.release_type == 'PreRelease' }}
+      release: true
 
   # A job of its own with a read-only token and no environment. It installs a tool whose build runs code of
   # many dependencies. That code must not reach the token that tags and publishes, the files that get
@@ -107,52 +109,112 @@ jobs:
       contents: read
     outputs:
       sums-sha384: ${{ steps.sums.outputs.sha384 }}
+      manifest-sha384: ${{ steps.manifest.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Version
-        run: echo "VERSION=$(sh .github/version.sh)" >> "$GITHUB_ENV"
+      # Cargo.toml and Cargo.lock with the release version, for the release commit. Made here, so the job
+      # "Release signature and tag" runs no cargo or rustup on the runner that holds the keys.
+      - id: manifest
+        name: Version
+        run: |
+          version=$(sh .github/version.sh --apply)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/manifest"
+          # THIRD-PARTY-NOTICES is generated, not committed. The release commit carries it for the Swift package.
+          python3 .github/third-party-notices.py
+          cp Cargo.toml Cargo.lock THIRD-PARTY-NOTICES "$RUNNER_TEMP/manifest/"
+          echo "sha384=$(sh .github/tree-hash.sh "$RUNNER_TEMP/manifest")" >> "$GITHUB_OUTPUT"
+      # Every artifact goes to a folder of its own and is checked against the hash its job reported.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crate
-          path: dist
+          path: ${{ runner.temp }}/in/crate
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nuget
-          path: dist
+          path: ${{ runner.temp }}/in/nuget
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: apple
-          path: apple
+          path: ${{ runner.temp }}/in/apple
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wasm-pkg
-          path: bindings/wasm/pkg
+          path: ${{ runner.temp }}/in/wasm-pkg
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: node-*
-          merge-multiple: true
-          path: bindings/node
+          path: ${{ runner.temp }}/in/node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-sources
-          path: bindings/android/src
+          path: ${{ runner.temp }}/in/android-sources
+      - name: Check the artifacts
+        env:
+          CRATE: ${{ needs.build.outputs.crate }}
+          NUGET: ${{ needs.build.outputs.nuget }}
+          APPLE: ${{ needs.build.outputs.apple }}
+          WASM_PKG: ${{ needs.build.outputs.wasm-pkg }}
+          ANDROID_SOURCES: ${{ needs.build.outputs.android-sources }}
+          NODE_LINUX_X64: ${{ needs.build.outputs.node-linux-x64 }}
+          NODE_LINUX_ARM64: ${{ needs.build.outputs.node-linux-arm64 }}
+          NODE_WIN_X64: ${{ needs.build.outputs.node-win-x64 }}
+          NODE_APPLE: ${{ needs.build.outputs.node-apple }}
+        run: |
+          in="$RUNNER_TEMP/in"
+          sh .github/tree-hash.sh "$in/crate" "$CRATE"
+          sh .github/tree-hash.sh "$in/nuget" "$NUGET"
+          sh .github/tree-hash.sh "$in/apple" "$APPLE"
+          sh .github/tree-hash.sh "$in/wasm-pkg" "$WASM_PKG"
+          sh .github/tree-hash.sh "$in/android-sources" "$ANDROID_SOURCES"
+          if [ "$(ls "$in/node" | wc -l)" -ne 4 ]; then
+            echo "::error::Expected 4 artifacts node-*, got: $(ls "$in/node" | tr '\n' ' ')"
+            exit 1
+          fi
+          sh .github/tree-hash.sh "$in/node/node-x86_64-unknown-linux-gnu" "$NODE_LINUX_X64"
+          sh .github/tree-hash.sh "$in/node/node-aarch64-unknown-linux-gnu" "$NODE_LINUX_ARM64"
+          sh .github/tree-hash.sh "$in/node/node-x86_64-pc-windows-msvc" "$NODE_WIN_X64"
+          sh .github/tree-hash.sh "$in/node/node-apple" "$NODE_APPLE"
+          mkdir dist apple
+          cp "$in"/crate/* "$in"/nuget/* dist/
+          cp -R "$in/apple/." apple/
+          mkdir -p bindings/wasm/pkg bindings/android/src
+          cp -R "$in/wasm-pkg/." bindings/wasm/pkg/
+          cp -R "$in/android-sources/." bindings/android/src/
+          for artifact in "$in"/node/*; do
+            cp "$artifact"/* bindings/node/
+          done
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.24.0
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 17.0.21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: 9.9.3
+          # No Gradle state from other runs in release files.
+          cache-disabled: true
       - name: Package files and checksums
         run: |
           cp apple/LibProximityFFI.xcframework.zip apple/LibProximity.swift dist/
           gradle --no-daemon -p bindings/android assembleRelease -PlibVersion="$VERSION"
           cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
+          # The POM and the sources JAR as the job "Maven package" publishes them next to this AAR. That job
+          # builds both again and compares them with these files. Gradle 9 builds archives reproducibly.
+          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar \
+            -PlibVersion="$VERSION" -PprebuiltAar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
+          cp bindings/android/build/publications/release/pom-default.xml "dist/libproximity-$VERSION.pom"
+          set -- $(find bindings/android/build -type f -name '*-sources.jar')
+          if [ $# -ne 1 ]; then
+            echo "::error::Expected one sources JAR, got: $*"
+            exit 1
+          fi
+          cp "$1" "dist/libproximity-$VERSION-sources.jar"
+          cp LICENSE README.md THIRD-PARTY-NOTICES bindings/node/
           (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
           (cd bindings/wasm/pkg && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../../dist)
           (cd dist && sha384sum -- * > SHA384SUMS)
@@ -164,6 +226,11 @@ jobs:
         with:
           name: dist
           path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest
           if-no-files-found: error
 
   # The only job that sees the release and commit-signing keys. A separate step would not isolate them:
@@ -179,6 +246,8 @@ jobs:
     environment: release
     permissions:
       contents: write # push the signed release tag
+    outputs:
+      signature-sha384: ${{ steps.signature.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,7 +256,8 @@ jobs:
           persist-credentials: false
       - name: Version
         run: |
-          version=$(sh .github/version.sh --apply)
+          # Without --apply: that would run rustup and cargo here. Cargo.toml and Cargo.lock come from "Package".
+          version=$(sh .github/version.sh)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
             git fetch --depth 1 origin "refs/tags/v$version:refs/tags/v$version"
@@ -201,17 +271,39 @@ jobs:
         with:
           name: signer
           path: signer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest
       - name: Check the downloads
         env:
           SIGNER_SHA384: ${{ needs.signer.outputs.sha384 }}
           SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+          MANIFEST_SHA384: ${{ needs.package.outputs.manifest-sha384 }}
         run: |
-          if [ -z "$SIGNER_SHA384" ] || [ -z "$SUMS_SHA384" ]; then
+          if [ -z "$SIGNER_SHA384" ] || [ -z "$SUMS_SHA384" ] || [ -z "$MANIFEST_SHA384" ]; then
             echo "::error::A job did not report the hash of its artifact."
             exit 1
           fi
           printf '%s  %s\n' "$SIGNER_SHA384" signer/release "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
-          (cd dist && sha384sum --check --strict SHA384SUMS)
+          sh .github/check-dist.sh dist
+          sh .github/tree-hash.sh "$RUNNER_TEMP/manifest" "$MANIFEST_SHA384"
+          cp "$RUNNER_TEMP/manifest/Cargo.toml" "$RUNNER_TEMP/manifest/Cargo.lock" "$RUNNER_TEMP/manifest/THIRD-PARTY-NOTICES" .
+          if ! grep -Fqx "version = \"$VERSION\"" Cargo.toml; then
+            echo "::error::Cargo.toml from the job Package does not carry the version $VERSION."
+            exit 1
+          fi
+          # The release commit may change nothing in them but version lines: each added line is the new version,
+          # and as many version lines go as come.
+          changes=$(git diff -U0 -- Cargo.toml Cargo.lock | grep '^[-+]' | grep -v '^\(---\|+++\) ' || true)
+          other=$(printf '%s\n' "$changes" | grep -v -Fx "+version = \"$VERSION\"" | grep -v '^-version = "' | grep -v '^$' || true)
+          added=$(printf '%s\n' "$changes" | grep -c '^+' || true)
+          removed=$(printf '%s\n' "$changes" | grep -c '^-' || true)
+          if [ -n "$other" ] || [ "$added" != "$removed" ]; then
+            echo "::error::Cargo.toml or Cargo.lock from the job Package changes more than versions:"
+            echo "$other"
+            exit 1
+          fi
           chmod +x signer/release
       - name: Sign
         env:
@@ -228,6 +320,9 @@ jobs:
           fi
           signer/release sign dist/SHA384SUMS dist/SHA384SUMS.sig
           signer/release verify dist/SHA384SUMS dist/SHA384SUMS.sig release-key.pub
+      - id: signature
+        name: Hash of the signature
+        run: echo "sha384=$(sha384sum dist/SHA384SUMS.sig | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Sign and tag the release commit
         env:
           LP_RELEASE_COMMIT_SIGNING_KEY: ${{ secrets.LP_RELEASE_COMMIT_SIGNING_KEY }}
@@ -243,8 +338,9 @@ jobs:
           mkdir -p bindings/swift/Sources/LibProximity
           cp dist/LibProximity.swift bindings/swift/Sources/LibProximity/
           # Cargo.toml and Cargo.lock carry the release version, for users who depend on the tag through git.
+          # THIRD-PARTY-NOTICES lists what the XCFramework of the Swift package contains.
           git add --force Package.swift bindings/swift/Sources/LibProximity/LibProximity.swift bindings/swift/LibProximityFFI.xcframework \
-            Cargo.toml Cargo.lock
+            Cargo.toml Cargo.lock THIRD-PARTY-NOTICES
           if [ "${TAG_EXISTS:-}" = true ]; then
             # Same files as in the tag: this run finishes the release that an earlier attempt started.
             if git diff --cached --quiet "v$VERSION"; then
@@ -288,51 +384,51 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write # tag and GitHub release
-      packages: write # NuGet, npm and Maven packages
+      packages: write # NuGet and npm packages
       id-token: write # Sigstore certificate for the build provenance
       attestations: write
       artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Version
         run: |
-          version=$(sh .github/version.sh --apply)
+          version=$(sh .github/version.sh)
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist
-      - name: Check the files against the signed checksums
-        env:
-          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
-        run: |
-          printf '%s  %s\n' "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
-          (cd dist && sha384sum --check --strict SHA384SUMS)
-      # Signed SLSA build provenance for every file of the release: which workflow run on which commit built
-      # it. Users check it with `gh attestation verify <file> --repo LechnerSystems/libproximity`.
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/*
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signature
           path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Check the files against the signed checksums
+        env:
+          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+          SIGNATURE_SHA384: ${{ needs.sign.outputs.signature-sha384 }}
+        run: |
+          if [ -z "$SUMS_SHA384" ] || [ -z "$SIGNATURE_SHA384" ]; then
+            echo "::error::A job did not report the hash of its artifact."
+            exit 1
+          fi
+          printf '%s  %s\n' "$SUMS_SHA384" dist/SHA384SUMS "$SIGNATURE_SHA384" dist/SHA384SUMS.sig | sha384sum --check --strict
+          sh .github/check-dist.sh dist SHA384SUMS.sig
+      # Signed SLSA build provenance for every file of the release, the signature included: which workflow run
+      # on which commit built it. README "Verifying a release" shows the check.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          name: android-sources
-          path: bindings/android/src
+          subject-path: dist/*
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.24.0
           registry-url: https://npm.pkg.github.com
           scope: "@lechnersystems"
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # The same SDK as the build, instead of the one the runner image brings.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          gradle-version: 9.9.3
+          dotnet-version: 10.0.405
       # Every step from here on skips what an earlier attempt already published.
       - name: GitHub release
         env:
@@ -351,9 +447,28 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          dotnet nuget add source --username "$GITHUB_ACTOR" --password "$GITHUB_TOKEN" --store-password-in-clear-text \
-            --name github "https://nuget.pkg.github.com/LechnerSystems/index.json"
-          dotnet nuget push dist/*.nupkg --source github --api-key "$GITHUB_TOKEN" --skip-duplicate
+          # The token stays out of the command line and out of files: NuGet reads %GITHUB_ACTOR% and
+          # %GITHUB_TOKEN% from the environment when it uses this file.
+          config="$RUNNER_TEMP/nuget.config"
+          cat > "$config" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="github" value="https://nuget.pkg.github.com/LechnerSystems/index.json" />
+            </packageSources>
+            <packageSourceCredentials>
+              <github>
+                <add key="Username" value="%GITHUB_ACTOR%" />
+                <add key="ClearTextPassword" value="%GITHUB_TOKEN%" />
+              </github>
+            </packageSourceCredentials>
+          </configuration>
+          EOF
+          # The names come from the signed SHA384SUMS, not from a glob.
+          for name in $(cut -c 99- dist/SHA384SUMS | grep '\.nupkg$'); do
+            dotnet nuget push "dist/$name" --configfile "$config" --source github --skip-duplicate
+          done
       - name: npm packages
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
@@ -371,20 +486,87 @@ jobs:
               fi
             fi
           done
-      # Last, because this registry has no check for an existing version that works with the workflow token.
+
+  # A job of its own, because Gradle and its plugins run here: they get a token that publishes packages, but
+  # none that writes the repository, creates releases or signs provenance.
+  maven:
+    name: Maven package
+    needs: [build, package, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version
+        run: |
+          version=$(sh .github/version.sh)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-sources
+          path: bindings/android/src
+      - name: Check the files
+        env:
+          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+          ANDROID_SOURCES: ${{ needs.build.outputs.android-sources }}
+        run: |
+          if [ -z "$SUMS_SHA384" ]; then
+            echo "::error::The job Package did not report the hash of SHA384SUMS."
+            exit 1
+          fi
+          printf '%s  %s\n' "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
+          sh .github/check-dist.sh dist
+          # The sources JAR is built from these.
+          sh .github/tree-hash.sh bindings/android/src "$ANDROID_SOURCES"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17.0.21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.9.3
+          cache-disabled: true
       # Publishes the AAR from dist, the file checked against the signed SHA384SUMS, instead of building it again
-      # on this runner.
+      # on this runner. The POM and the sources JAR that Gradle uploads are built here and must equal the signed
+      # copies in dist.
       - name: Maven package
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gradle --no-daemon -p bindings/android publish -PlibVersion="$VERSION" \
-            -PprebuiltAar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
+          aar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
+          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar \
+            -PlibVersion="$VERSION" -PprebuiltAar="$aar"
+          cmp bindings/android/build/publications/release/pom-default.xml "dist/libproximity-$VERSION.pom"
+          set -- $(find bindings/android/build -type f -name '*-sources.jar')
+          if [ $# -ne 1 ]; then
+            echo "::error::Expected one sources JAR, got: $*"
+            exit 1
+          fi
+          cmp "$1" "dist/libproximity-$VERSION-sources.jar"
+          pom="https://maven.pkg.github.com/lechnersystems/libproximity/at/lechner-systems/libproximity/$VERSION/libproximity-$VERSION.pom"
+          # The credentials go to curl on standard input, not on its command line.
+          status=$(printf 'user = "%s:%s"\n' "$GITHUB_ACTOR" "$GITHUB_TOKEN" |
+            curl --config - --silent --location --output /dev/null --write-out '%{http_code}' "$pom" || true)
+          if [ "$status" = 200 ]; then
+            echo "at.lechner-systems:libproximity:$VERSION is already published."
+            exit 0
+          fi
+          # Any other answer, also an error of the registry, leads to the upload. A version that exists makes
+          # it fail, and "Re-run failed jobs" tries again.
+          echo "The registry answered $status for the POM of $VERSION, publishing."
+          gradle --no-daemon -p bindings/android publish -PlibVersion="$VERSION" -PprebuiltAar="$aar"
 
   # The API documentation of the release on GitHub Pages. Built without the token that deploys it.
   docs:
     name: Documentation
-    needs: release
+    needs: [release, maven]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

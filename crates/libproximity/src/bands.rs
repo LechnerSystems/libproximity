@@ -25,6 +25,10 @@ pub struct Band {
 
 impl Bands {
     /// Limits in metres, strictly ascending, between 1 and 255 values.
+    ///
+    /// Choose each limit at least 1 % away from a multiple of the cell size. The distance between two cell
+    /// centres is a multiple of the cell size only on the grid; on the ground it is a little more or less,
+    /// depending on the direction and the place. See [`Bands::between`].
     pub fn new(upper_limits_m: &[u32]) -> Result<Bands, Error> {
         let ascending = upper_limits_m.windows(2).all(|w| w[0] < w[1]);
         if upper_limits_m.is_empty() || upper_limits_m.len() > usize::from(u8::MAX) || !ascending {
@@ -36,6 +40,11 @@ impl Bands {
     }
 
     /// Band of the great-circle distance between the two cell centres: the smallest limit that is not below it.
+    ///
+    /// A limit equal to a multiple of the cell size splits cells at that grid distance by direction. With
+    /// 10 km cells and a limit of 10 000 m, the centre of 33UXP04 lies about 9 984 m from its eastern neighbour
+    /// 33UXP14, which lands in band 0, and about 10 014 m from its northern neighbour 33UXP05, which lands in
+    /// band 1. Keep the limits at least 1 % away from multiples of the cell size.
     ///
     /// Fails with `InvalidConfig` if the cells have different sizes or the lowest limit is smaller than the cell size,
     /// and with `Internal` if a cell centre cannot be converted.
@@ -139,6 +148,18 @@ mod tests {
             bands.between(&vienna, &near).unwrap(),
             bands.between(&near, &vienna).unwrap()
         );
+    }
+
+    /// Centres of neighbouring 10 km squares lie about 10 000 m apart, a little more or less depending on the
+    /// direction, so a limit of exactly 10 000 m puts one neighbour in band 0 and the next in band 1.
+    #[test]
+    fn a_limit_on_the_cell_size_splits_the_neighbours() {
+        let bands = Bands::new(&[10_000, 25_000]).unwrap();
+        let cell = |r| Cell::from_reference(r).unwrap();
+        let home = cell("33UXP04");
+        let band = |r| bands.between(&home, &cell(r)).unwrap().index;
+        // About 9 984 m to the east, 10 014 m to the north.
+        assert_eq!((band("33UXP14"), band("33UXP05")), (0, 1));
     }
 
     #[test]

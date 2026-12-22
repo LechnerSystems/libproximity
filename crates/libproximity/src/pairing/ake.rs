@@ -156,7 +156,13 @@ pub fn respond(
 
     let body = RespMsg::build(&[&c, &c_a, &[0u8; 32]]);
     let body = &body.0[..RESP_BODY_LEN];
-    let transcript = transcript(purpose, peer_id, own_id, msg.as_bytes(), body);
+    let transcript = transcript(
+        purpose,
+        peer_id.as_bytes(),
+        own_id.as_bytes(),
+        msg.as_bytes(),
+        body,
+    );
     let (kc_key, k_ab) = derive(&k, &k_a, &k_b, &transcript);
     let tag = hmac_sha256(
         &kc_key[..],
@@ -202,7 +208,13 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
     let k = kem::decapsulate(&state.ephemeral, c)?;
     let k_a = kem::decapsulate(&state.own, c_a)?;
     let init = state.init_msg.as_bytes();
-    let transcript = transcript(state.purpose, &state.own_id, &state.peer_id, init, body);
+    let transcript = transcript(
+        state.purpose,
+        state.own_id.as_bytes(),
+        state.peer_id.as_bytes(),
+        init,
+        body,
+    );
     let (kc_key, k_ab) = derive(&k, &k_a, &state.k_b, &transcript);
 
     let expected = hmac_sha256(
@@ -266,20 +278,13 @@ pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), 
 /// Both messages carry fresh random values of their sender, so neither side alone decides the result.
 pub(crate) fn transcript(
     purpose: Purpose,
-    a_id: &IdentityKey,
-    b_id: &IdentityKey,
+    a_id: &[u8],
+    b_id: &[u8],
     init_msg: &[u8],
     resp_body: &[u8],
 ) -> [u8; 32] {
     let mut hash = Sha3_256::new();
-    for part in [
-        PAIR_SEP,
-        &[purpose as u8],
-        a_id.as_bytes(),
-        b_id.as_bytes(),
-        init_msg,
-        resp_body,
-    ] {
+    for part in [PAIR_SEP, &[purpose as u8], a_id, b_id, init_msg, resp_body] {
         hash.update(part);
     }
     hash.finalize().into()
@@ -533,8 +538,14 @@ mod tests {
 
         // It covers both identity keys with their roles and both messages.
         let (init, resp) = ([1u8; InitMsg::LEN], [2u8; RESP_BODY_LEN]);
-        let of = |a_id, b_id, init: &[u8], resp: &[u8]| {
-            pair_id(&transcript(Purpose::Peer, a_id, b_id, init, resp))
+        let of = |a_id: &IdentityKey, b_id: &IdentityKey, init: &[u8], resp: &[u8]| {
+            pair_id(&transcript(
+                Purpose::Peer,
+                a_id.as_bytes(),
+                b_id.as_bytes(),
+                init,
+                resp,
+            ))
         };
         let id = of(&a.id, &b.id, &init, &resp);
         assert_eq!(id, of(&a.id, &b.id, &init, &resp));
@@ -553,7 +564,13 @@ mod tests {
             &resp,
         ];
         assert_eq!(
-            transcript(Purpose::Peer, &a.id, &b.id, &init, &resp),
+            transcript(
+                Purpose::Peer,
+                a.id.as_bytes(),
+                b.id.as_bytes(),
+                &init,
+                &resp
+            ),
             <[u8; 32]>::from(Sha3_256::digest(parts.concat()))
         );
     }

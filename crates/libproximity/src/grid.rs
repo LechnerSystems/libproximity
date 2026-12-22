@@ -7,7 +7,7 @@
 
 use crate::Error;
 use crate::limits::{get_cell, put_cell};
-use crate::wire::{Reader, TYPE_STICKY_CELL, VERSION};
+use crate::wire::{Reader, TYPE_STICKY_CELL};
 use geoconvert::{LatLon, Mgrs, UtmUps};
 
 /// Semi-major axis of WGS 84 in metres. Used as sphere radius for every great-circle distance.
@@ -53,12 +53,18 @@ pub struct Cell {
     precision_m: u32,
 }
 
-/// A cell from [`Grid::snap_sticky`] together with the time slot it was decided in. The application stores it
-/// as bytes from [`StickyCell::to_bytes`] and passes it in as `prev` with the next position.
+/// Format version of [`StickyCell`]. Version 2 added the slot interval.
+const STICKY_CELL_VERSION: u8 = 0x02;
+
+/// A cell from [`Grid::snap_sticky`] together with the time slot it was decided in and the slot length. The
+/// application stores it as bytes from [`StickyCell::to_bytes`] and passes it in as `prev` with the next
+/// position. The stored interval keeps the end of the slot fixed when the application changes `interval_s`
+/// later, see [`Grid::snap_sticky`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StickyCell {
     pub(crate) cell: Cell,
     pub(crate) slot: u64,
+    pub(crate) interval_s: u32,
 }
 
 impl StickyCell {
@@ -72,21 +78,36 @@ impl StickyCell {
         self.slot
     }
 
-    /// Format v1: version, type `0x11`, slot u64, cell as length byte and MGRS reference.
+    /// The slot length in seconds the slot was counted in.
+    pub fn interval_s(&self) -> u32 {
+        self.interval_s
+    }
+
+    /// Format v2: version `0x02`, type `0x11`, interval u32, slot u64, cell as length byte and MGRS reference.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = vec![VERSION, TYPE_STICKY_CELL];
+        let mut out = vec![STICKY_CELL_VERSION, TYPE_STICKY_CELL];
+        out.extend(self.interval_s.to_be_bytes());
         out.extend(self.slot.to_be_bytes());
         put_cell(&mut out, &self.cell);
         out
     }
 
-    /// Reads bytes from [`StickyCell::to_bytes`]. A bare MGRS reference fails with `UnsupportedVersion`.
+    /// Reads bytes from [`StickyCell::to_bytes`]. A bare MGRS reference and version 1 fail with
+    /// `UnsupportedVersion`. An interval of 0 is `Malformed`.
     pub fn from_bytes(bytes: &[u8]) -> Result<StickyCell, Error> {
-        let mut r = Reader::header(bytes, None, TYPE_STICKY_CELL)?;
+        let mut r = Reader::header_of_version(bytes, STICKY_CELL_VERSION, None, TYPE_STICKY_CELL)?;
+        let interval_s = r.u32()?;
+        if interval_s == 0 {
+            return Err(Error::Malformed);
+        }
         let slot = r.u64()?;
         let cell = get_cell(&mut r)?;
         r.end()?;
-        Ok(StickyCell { cell, slot })
+        Ok(StickyCell {
+            cell,
+            slot,
+            interval_s,
+        })
     }
 }
 
@@ -199,6 +220,11 @@ impl Grid {
     /// The slot number is `at_unix_s / interval_s`. Use the server clock. Only a [`StickyCell`] is accepted
     /// by [`check_move`](crate::check_move). The stored position of an account changes at most once per slot
     /// as long as the application passes the stored `StickyCell` as `prev`; `None` gives a new cell at once.
+    ///
+    /// A cell holds until the end of the slot in which it was decided, measured in the interval stored with it.
+    /// A changed `interval_s` applies from the next decision on: a raised interval does not leave the stored
+    /// slot in the future, and a lowered one, or a change and back, does not cut the stored slot short. A
+    /// stored slot whose end overflows is `Malformed`.
     pub fn snap_sticky(
         &self,
         prev: Option<&StickyCell>,
@@ -213,9 +239,18 @@ impl Grid {
         let now = self.snap(p)?;
         let slot = at_unix_s / u64::from(interval_s);
         let Some(prev) = prev else {
-            return Ok(StickyCell { cell: now, slot });
+            return Ok(StickyCell {
+                cell: now,
+                slot,
+                interval_s,
+            });
         };
-        if slot <= prev.slot {
+        let prev_end = prev
+            .slot
+            .checked_add(1)
+            .and_then(|next| next.checked_mul(u64::from(prev.interval_s)))
+            .ok_or(Error::Malformed)?;
+        if at_unix_s < prev_end {
             return Ok(*prev);
         }
         let cell = if now == prev.cell || self.within_margin(&prev.cell, p, margin_m)? {
@@ -223,7 +258,11 @@ impl Grid {
         } else {
             now
         };
-        Ok(StickyCell { cell, slot })
+        Ok(StickyCell {
+            cell,
+            slot,
+            interval_s,
+        })
     }
 
     /// True if `prev` has a point within `margin_m` of `p`, for a `p` outside of `prev`.
@@ -671,6 +710,7 @@ mod tests {
         let prev = StickyCell {
             cell: g.snap(ll(48.2082, 16.3738)).unwrap(),
             slot: 10,
+            interval_s: 600,
         };
         let c = prev.cell.center_latlng().unwrap();
         let just_outside = ll(c.lat + 0.0046, c.lng); // about 510 m north of the centre, 10 m beyond the edge
@@ -690,7 +730,8 @@ mod tests {
             sticky(far_outside, 50, 11 * 600),
             StickyCell {
                 cell: g.snap(far_outside).unwrap(),
-                slot: 11
+                slot: 11,
+                interval_s: 600
             }
         );
         // Margin zero behaves like snap in a new slot.
@@ -718,16 +759,23 @@ mod tests {
         assert_eq!(g.snap_sticky(None, p, 200, 0, 0), Err(Error::InvalidConfig));
     }
 
-    /// The format of version 1. If this fails, the format changed and needs a new version byte.
+    /// The format of version 2. If this fails, the format changed and needs a new version byte.
     #[test]
     fn sticky_cell_bytes() {
         let first = Grid::default()
             .snap_sticky(None, ll(48.2082, 16.3738), 200, 1_250, 600)
             .unwrap();
-        let mut known = vec![0x01, 0x11, 0, 0, 0, 0, 0, 0, 0, 2, 7];
+        let mut known = vec![0x02, 0x11, 0, 0, 2, 0x58, 0, 0, 0, 0, 0, 0, 0, 2, 7];
         known.extend(b"33UXP04");
         assert_eq!(first.to_bytes(), known);
         assert_eq!(StickyCell::from_bytes(&known), Ok(first));
+        // Version 1 is refused, and so is an interval of 0.
+        let mut v1 = vec![0x01, 0x11, 0, 0, 0, 0, 0, 0, 0, 2, 7];
+        v1.extend(b"33UXP04");
+        assert_eq!(StickyCell::from_bytes(&v1), Err(Error::UnsupportedVersion));
+        let mut zero = known.clone();
+        zero[2..6].fill(0);
+        assert_eq!(StickyCell::from_bytes(&zero), Err(Error::Malformed));
         // A bare reference, a truncated or extended state and another type are refused.
         assert_eq!(
             StickyCell::from_bytes(b"33UXP04"),
@@ -742,7 +790,45 @@ mod tests {
             Err(Error::Malformed)
         );
         assert_eq!(
-            StickyCell::from_bytes(&[0x01, 0x0B, 0, 0]),
+            StickyCell::from_bytes(&[0x02, 0x0B, 0, 0]),
+            Err(Error::Malformed)
+        );
+    }
+
+    /// A raised interval must not leave the stored slot in the future, and must not move the cell.
+    #[test]
+    fn changed_interval_keeps_the_hysteresis() {
+        let g = Grid::mgrs(1_000).unwrap();
+        let prev = StickyCell {
+            cell: g.snap(ll(48.2082, 16.3738)).unwrap(),
+            slot: 10, // decided in 6000..6600 s with interval 600
+            interval_s: 600,
+        };
+        let c = prev.cell.center_latlng().unwrap();
+        let far = ll(c.lat + 0.0090, c.lng);
+        // Before 6600 s no interval moves the end of the stored slot: not a raised one, not a lowered one, and
+        // not a raised one followed by the old one.
+        for (at, interval) in [(6_599, 3_600), (6_599, 60), (6_100, 3_600), (6_200, 600)] {
+            assert_eq!(g.snap_sticky(Some(&prev), far, 50, at, interval), Ok(prev));
+        }
+        let held = g.snap_sticky(Some(&prev), far, 50, 6_100, 3_600).unwrap();
+        assert_eq!(g.snap_sticky(Some(&held), far, 50, 6_200, 600), Ok(prev));
+        // From 6600 s the new interval decides, so a raised interval does not freeze the cell.
+        let moved = g.snap_sticky(Some(&prev), far, 50, 6_600, 3_600).unwrap();
+        assert_eq!(*moved.cell(), g.snap(far).unwrap());
+        assert_eq!((moved.slot(), moved.interval_s()), (1, 3_600));
+        // That cell holds until the end of its own slot, 7200 s, also under a lowered interval.
+        let back = ll(48.2082, 16.3738);
+        assert_eq!(g.snap_sticky(Some(&moved), back, 50, 7_199, 60), Ok(moved));
+        let fine = g.snap_sticky(Some(&moved), back, 50, 7_200, 60).unwrap();
+        assert_eq!((fine.slot(), *fine.cell()), (120, prev.cell));
+        // A stored slot whose end overflows is refused.
+        let broken = StickyCell {
+            slot: u64::MAX,
+            ..prev
+        };
+        assert_eq!(
+            g.snap_sticky(Some(&broken), far, 50, 0, 60),
             Err(Error::Malformed)
         );
     }
@@ -754,6 +840,7 @@ mod tests {
         let prev = StickyCell {
             cell: g.snap(ll(48.2082, 16.3738)).unwrap(),
             slot: 0,
+            interval_s: 600,
         };
         // 10 m and 3 km beyond the middle of the east edge.
         let east = core::f64::consts::FRAC_PI_2;

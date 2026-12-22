@@ -19,7 +19,7 @@
 //! // The application stores only the reference of the cell, never the position.
 //! assert_eq!(a.reference(), "33UXP04");
 //!
-//! let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // upper limits in metres
+//! let bands = Bands::new(&[12_000, 25_000, 50_000, 100_000])?; // upper limits in metres
 //! // The distance counts between the centres of the two cells, here neighbouring squares.
 //! let band = bands.between(&a, &b)?;
 //! assert_eq!((band.index, band.upper_limit_m), (1, Some(25_000)));
@@ -30,11 +30,13 @@
 //! `pairing`) the private proximity test. The programs in `examples/` show both as an application uses
 //! them: `nearby.rs` for layers 1 and 2, `pairing.rs` for layer 3.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod bands;
 mod error;
 pub mod grid;
+#[cfg(feature = "harness")]
 pub mod harness;
 pub mod limits;
 #[cfg(feature = "pairing")]

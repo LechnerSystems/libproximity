@@ -59,8 +59,9 @@ every change as security relevant.
   `sign_randomized`, ML-KEM encapsulates with `encapsulate_with_rng(&mut UnwrapErr(SysRng))`.
 - Keep secrets in types that zeroize on drop. Compare secrets in constant time. Never log or print a key,
   a pair key, a chain key or a position.
-- A changed message or storage format gets a new version byte and new domain labels. The tests with known
-  answers in `pairing` must fail until it does. Never "fix" such a test by updating the expected bytes
+- A changed message or storage format gets a new version byte. It also gets new domain labels whenever the
+  derivation of a key or value changes; a format that only adds or moves fields keeps its labels. The tests
+  with known answers in `pairing` must fail until it does. Never "fix" such a test by updating the expected bytes
   alone.
 
 ## Building and testing
@@ -72,17 +73,22 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
 cargo test -p libproximity --locked
+cargo test --release -p libproximity-ffi --test residue --locked
+python3 test-vectors/generate.py --check
 cargo build -p libproximity-ffi --features csharp --locked
 git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
 RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
+cargo build -p libproximity-ffi --no-default-features --locked --target-dir target/no-pairing
 cargo deny --locked check
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories bans sources
 cargo +1.90 check --workspace --all-targets --all-features --locked
 cargo +nightly miri test -p libproximity-ffi --locked
-cargo +nightly fuzz run parse -- -max_total_time=120
+cargo +nightly fuzz run parse -- -max_total_time=120 -max_len=16384
 ```
 
 `cargo deny` checks advisories, licenses and sources against `deny.toml`. The `+1.90` line checks the oldest
-supported Rust version, `rust-version` in `Cargo.toml`. Raising it is a maintainer decision. Miri looks for
+supported Rust version, `rust-version` in `Cargo.toml`. Raising it is a maintainer decision. On the Windows GNU toolchain the `+1.90` check needs
+`--exclude libproximity-node --exclude libproximity-wasm`. Miri looks for
 undefined behaviour in the unsafe code of the C ABI. CI uses the nightly date in `NIGHTLY` of
 `.github/workflows/build.yml`.
 

@@ -28,10 +28,11 @@ Before a pull request can be merged, every author of its commits accepts the
 [CLA-SIGNATURES.md](CLA-SIGNATURES.md), in a commit of your own in your first pull request:
 
 ```
-| your-github-login | Your Name | 1.0 | 2026-12-15 |
+| your-github-login | Your Name | 1.1 | 2026-12-15 |
 ```
 
-Use the version at the top of CLA.md and the date of the day you accept it. The commit must carry the email of
+Use the version at the top of CLA.md and the date of the day you accept it, written as YYYY-MM-DD. Add
+nothing else to the file: the check fails on any other added line. The commit must carry the email of
 your GitHub account, so that GitHub links it to you. Sign every commit of your pull request with a GPG, SSH or
 S/MIME key that is registered with your GitHub account, so that GitHub shows it as "Verified": anyone can write
 your email into a commit, so the check counts only commits whose signature GitHub verified for their author.
@@ -71,26 +72,38 @@ You may use them. You are the author of what you submit:
 ## Development
 
 The toolchain is pinned in `rust-toolchain.toml`. [README.md](README.md) lists the commands to build and
-test every package. Before you open a pull request, run the checks that CI runs:
+test every package. This is the list of checks that CI runs (`.github/workflows/build.yml`) and that a pull
+request must pass. Run them before you open one:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
+cargo test -p libproximity --locked
+cargo test --release -p libproximity-ffi --test residue --locked
+python3 test-vectors/generate.py --check
+RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
+cargo build -p libproximity-ffi --features csharp --locked
+git diff --exit-code -- bindings/dotnet/LibProximity/NativeMethods.g.cs
+cargo build -p libproximity-ffi --no-default-features --locked --target-dir target/no-pairing
 cargo deny --locked check
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories bans sources
+cargo +1.90 check --workspace --all-targets --all-features --locked
+cargo +nightly miri test -p libproximity-ffi --locked
+cargo +nightly fuzz run parse -- -max_total_time=120 -max_len=16384
 ```
 
-CI also checks that the code builds with the oldest supported Rust version, `rust-version` in `Cargo.toml`,
-builds the API documentation without warnings, runs the C ABI tests under Miri and fuzzes the parsers for two
-minutes.
+`+1.90` is the oldest supported Rust version, `rust-version` in `Cargo.toml`. CI uses the nightly of `NIGHTLY`
+in `build.yml`. cargo-fuzz does not run on Windows with the GNU toolchain.
 
-If you change the C ABI or a binding, also run the smoke tests of the affected languages from the README.
-If you change the C ABI, also run `cargo +nightly miri test -p libproximity-ffi`. If you add a parser, add it
-to `fuzz/fuzz_targets/parse.rs`.
+Run the smoke tests from the README of every language your change reaches: C, .NET, Node.js and the
+browser package. The test command leaves out the Node.js and browser crates; their smoke tests cover them. If
+you add a parser, add it to `fuzz/fuzz_targets/parse.rs`.
 
 - New logic comes with a test. A bug fix comes with a test that fails without the fix.
-- A changed message or storage format gets a new version byte and new labels. The tests with known answers
-  must fail until it does.
+- A changed message or storage format gets a new version byte. It also gets new domain labels whenever the
+  derivation of a key or value changes; a format that only adds or moves fields keeps its labels. The tests
+  with known answers must fail until it does.
 - Every public item of the core crate has a doc comment.
 - Do not edit `bindings/dotnet/LibProximity/NativeMethods.g.cs` by hand. Regenerate it with
   `cargo build -p libproximity-ffi --features csharp`.

@@ -15,7 +15,7 @@ use ml_kem::array::Array;
 use ml_kem::kem::{Decapsulate, Encapsulate, KeyExport};
 use p384::elliptic_curve::sec1::ToSec1Point;
 use sha3::{Digest, Sha3_256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 type MlKemEncapsulationKey = ml_kem::EncapsulationKey<MlKem1024>;
 type MlKemDecapsulationKey = ml_kem::DecapsulationKey<MlKem1024>;
@@ -165,19 +165,20 @@ pub(crate) fn encapsulate(key_bytes: &[u8]) -> Result<([u8; KEM_LEN], Zeroizing<
     let scalar = random_scalar()?;
     let ephemeral = p384::SecretKey::from_slice(&scalar[..]).map_err(|_| Error::RandomFailure)?;
     let c_e = ephemeral.public_key().to_sec1_point(false);
-    let k_e = p384::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), key.point.as_affine());
+    let k_e = ecdh(&ephemeral, key.point.as_affine());
 
     // The crate takes a generator that cannot fail, so a failure of the operating system's generator in
-    // this call is a panic. The scalar above comes from the same source, with the error handled.
+    // this call is a panic; the C ABI catches it and returns `Internal`. The scalar above comes from the same
+    // source, with the error handled.
     let (c_m, k_m) = key.mlkem.encapsulate_with_rng(&mut UnwrapErr(SysRng));
-    let k_m = Zeroizing::new(<[u8; 32]>::from(k_m));
+    let k_m = Zeroizing::new(k_m);
 
     let mut ciphertext = [0u8; KEM_LEN];
     ciphertext[..POINT_LEN].copy_from_slice(c_e.as_bytes());
     ciphertext[POINT_LEN..].copy_from_slice(c_m.as_slice());
     let shared = combine(
         k_e.raw_secret_bytes().as_slice(),
-        &k_m[..],
+        k_m.as_slice(),
         &ciphertext,
         key_bytes,
     );
@@ -198,14 +199,22 @@ pub(crate) fn decapsulate(
     debug_assert_eq!(c_m.len(), MLKEM_LEN);
     let point = parse_point(c_e)?;
 
-    let k_e = p384::ecdh::diffie_hellman(secret.ecdh_key()?.to_nonzero_scalar(), point.as_affine());
-    let k_m = Zeroizing::new(<[u8; 32]>::from(secret.mlkem_key().decapsulate(&c_m)));
+    let k_e = ecdh(&secret.ecdh_key()?, point.as_affine());
+    let k_m = Zeroizing::new(secret.mlkem_key().decapsulate(&c_m));
     Ok(combine(
         k_e.raw_secret_bytes().as_slice(),
-        &k_m[..],
+        k_m.as_slice(),
         ciphertext,
         &secret.public_key()?,
     ))
+}
+
+/// ECDH with an erased scalar copy: `NonZeroScalar` is `Copy`, so the copy is bound here and zeroized.
+fn ecdh(key: &p384::SecretKey, point: &p384::AffinePoint) -> p384::ecdh::SharedSecret {
+    let mut scalar = key.to_nonzero_scalar();
+    let shared = p384::ecdh::diffie_hellman(&scalar, point);
+    scalar.zeroize();
+    shared
 }
 
 /// One-step key derivation of SP 800-56C with SHA3-256 over both secrets, both ciphertexts and both

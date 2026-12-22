@@ -28,12 +28,18 @@ CAN = 2**32 + 2
 PAD_BASE = 180 * 2**24
 
 # Domain labels of the chain derivation and of the equality test.
-CHAIN_LABEL = b"libproximity/v4/chain"
-STEP_LABEL = b"libproximity/v4/step"
-PET_LABEL = b"libproximity/v4/pet"
-CANARY_LABEL = b"libproximity/v4/canary"
-CHAIN_VERSION = 4
-CLIENT_VERSION = 4
+CHAIN_LABEL = b"libproximity/v5/chain"
+STEP_LABEL = b"libproximity/v5/step"
+PET_LABEL = b"libproximity/v5/pet"
+CANARY_LABEL = b"libproximity/v5/canary"
+CHAIN_VERSION = 5
+CLIENT_VERSION = 5
+SERVER_KEY_VERSION = 4
+# Batches, PairRegistration and PairClaim, and PetServerState.
+MESSAGE_VERSION = 3
+STATE_VERSION = 4
+# ChainKey flags: 1 spent, 8 has a last cell, 0x10 this side responds in the chain.
+SPENT, LAST_CELL, RESPONDS = 1, 8, 0x10
 
 
 def H(k, *parts):
@@ -91,20 +97,20 @@ def export(d, ctr, key, flags, last_sent=0, cell=0, slot=0):
 
 
 def server_key_export(day, key, prev=None):
-    out = bytes([3, 0x16]) + u(day, 4) + peer + key
+    out = bytes([SERVER_KEY_VERSION, 0x16]) + u(day, 4) + peer + key
     return out + (b"\x00" if prev is None else b"\x01" + prev[0] + u(prev[1], 8))
 
 
 def day_key(k_c, day0):
-    return H(k_c, b"libproximity/v2/server-start", u(day0, 4))
+    return H(k_c, b"libproximity/v5/server-start", u(day0, 4))
 
 
 def auth(k):
-    return H(k, b"libproximity/v2/pet-auth")
+    return H(k, b"libproximity/v5/pet-auth")
 
 
 def r_key(k):
-    return H(k, b"libproximity/v2/pet-r")
+    return H(k, b"libproximity/v5/pet-r")
 
 
 def pet(key, d, ctr, i, salt=b""):
@@ -130,22 +136,22 @@ def values(vs):
 
 
 def responder(kb, d, ctr, salt, mb):
-    body = bytes([2, 0x12]) + pair + bytes([d]) + u(ctr, 8) + u(DAY, 4) + bytes([n]) + salt + values(mb)
+    body = bytes([MESSAGE_VERSION, 0x12]) + pair + bytes([d]) + u(ctr, 8) + u(DAY, 4) + bytes([n]) + salt + values(mb)
     return body + H(auth(kb), body)
 
 
 def initiator(ka, d, ctr, ma):
-    body = bytes([2, 0x13]) + pair + bytes([d]) + u(ctr, 8) + u(DAY, 4) + bytes([n]) + values(ma)
+    body = bytes([MESSAGE_VERSION, 0x13]) + pair + bytes([d]) + u(ctr, 8) + u(DAY, 4) + bytes([n]) + values(ma)
     return body + H(auth(ka), body)
 
 
 def server(d, ctr, m):
-    return bytes([2, 0x14]) + pair + bytes([d]) + u(ctr, 8) + bytes([n]) + values(m)
+    return bytes([MESSAGE_VERSION, 0x14]) + pair + bytes([d]) + u(ctr, 8) + bytes([n]) + values(m)
 
 
 def state(d, last, rev, pending):
-    """PetServerState v3: each pending batch keeps the r_i the server computed when it arrived."""
-    out = bytes([3, 0x0D, 1]) + pair + bytes([d]) + u(last, 8) + u(rev, 8) + bytes([len(pending)])
+    """PetServerState v4: each pending batch keeps the r_i the server computed when it arrived."""
+    out = bytes([STATE_VERSION, 0x0D, 1]) + pair + bytes([d]) + u(last, 8) + u(rev, 8) + bytes([len(pending)])
     for ctr, at, salt, mb in pending:
         out += u(ctr, 8) + u(at, 8) + bytes([n]) + values(mb) + values(blinding(r_key(kb_day), d, ctr, salt))
     return out
@@ -175,16 +181,16 @@ def run(ctr, salt, b_value, cands):
 files = {}
 ka_day, kb_day = day_key(kc_a, DAY), day_key(kc_b, DAY)
 
-# chain.json
-exp0, exp1 = export(0, 0, c0(0), 1), export(1, 0, c0(1), 1)
+# chain.json: the side that started the exchange responds in direction 0 and asks in direction 1.
+exp0, exp1 = export(0, 0, c0(0), SPENT | RESPONDS), export(1, 0, c0(1), SPENT)
 files["chain.json"] = {
     "description": "Chain keys of layer 3 (RFC 0001, 2.4) and the ChainKey (v%d) and Client (v%d) exports"
                    % (CHAIN_VERSION, CLIENT_VERSION),
     "k_ab": hx(k_ab), "pair_id": hx(pair), "config": config, "now_unix_s": AT, "k": K,
     "c0_dir0": hx(c0(0)), "c0_dir1": hx(c0(1)), "c1_dir0": hx(chain_at(0, 1)), "c2_dir0": hx(chain_at(0, 2)),
     "export_dir0_counter0": hx(exp0), "export_dir1_counter0": hx(exp1),
-    "export_dir0_counter1": hx(export(0, 1, chain_at(0, 1), 0)),
-    "export_dir0_counter2": hx(export(0, 2, chain_at(0, 2), 0)),
+    "export_dir0_counter1": hx(export(0, 1, chain_at(0, 1), RESPONDS)),
+    "export_dir0_counter2": hx(export(0, 2, chain_at(0, 2), RESPONDS)),
     "client": {
         "k_c": hx(kc_a), "peer": hx(peer), "day0": DAY,
         "export": hx(bytes([CLIENT_VERSION, 0x18]) + exp0 + exp1 + server_key_export(DAY, ka_day)),
@@ -192,9 +198,9 @@ files["chain.json"] = {
 }
 
 # server_key.json
-kb_next = H(kb_day, b"libproximity/v2/server-step")
+kb_next = H(kb_day, b"libproximity/v5/server-step")
 files["server_key.json"] = {
-    "description": "Daily ratchet of the server key (RFC 0001, 2.7) and its ServerKey (v3) export",
+    "description": "Daily ratchet of the server key (RFC 0001, 2.7) and its ServerKey (v%d) export" % SERVER_KEY_VERSION,
     "k_c": hx(kc_b), "peer": hx(peer), "day0": DAY,
     "key_day0": hx(kb_day), "export_day0": hx(server_key_export(DAY, kb_day)),
     "client_advance": {"now_unix_s": MIDNIGHT, "grace_s": 0, "key": hx(kb_next),
@@ -240,7 +246,7 @@ files["position_run.json"] = {
     "at_unix_s": AT, "max_age_s": 600,
     "recorded_responder_batch": hx(responder(kb_day, 0, ctr, salt, mb)),
     "intermediate": {"salt": hx(salt), "responder_cell": cell, **inter},
-    "responder_chain_after": hx(export(0, ctr + 1, chain_at(0, ctr + 1), 8, AT, cell, AT // slot_s)),
+    "responder_chain_after": hx(export(0, ctr + 1, chain_at(0, ctr + 1), LAST_CELL | RESPONDS, AT, cell, AT // slot_s)),
     "state_after_store": hx(state(0, ctr, 1, [(ctr, AT, salt, mb)])),
     "initiator_batch": hx(initiator(ka_day, 0, ctr, ma)),
     "server_batch": hx(server(0, ctr, m)),
@@ -270,14 +276,14 @@ pair_id = transcript[:16]
 
 
 def request(msg_type, *fields):
-    body = bytes([2, 1, msg_type]) + b"".join(fields) + u(DAY, 4)
+    body = bytes([MESSAGE_VERSION, 1, msg_type]) + b"".join(fields) + u(DAY, 4)
     return body + H(auth(ka_day), body)
 
 
 # Inputs such as the fixed identity secrets stay as the file has them; only computed fields are replaced.
 files["ake.json"] = ake | {
-    "description": "Key derivation and pair_id of the key exchange, and the PairRegistration (v2) and PairClaim (v2) "
-                   "that carry them to the server",
+    "description": "Key derivation and pair_id of the key exchange, and the PairRegistration (v%d) and PairClaim (v%d) "
+                   "that carry them to the server" % (MESSAGE_VERSION, MESSAGE_VERSION),
     "kdf": {"k": hx(kdf_in[0]), "k_a": hx(kdf_in[1]), "k_b": hx(kdf_in[2]), "transcript": hx(kdf_in[3]),
             "kc_key": hx(kc_key), "k_ab": hx(k_pair)},
     "initiator_identity_key": hx(id_a), "responder_identity_key": hx(id_b),
@@ -323,10 +329,10 @@ cellb = bytes([len(refb)]) + refb
 limit = (bytes([2, 0x0B]) + u(0, 8) + b"\x01" + u(1_250, 8) + b"\x01" + cellb + u(1_250, 8)
          + u(1, 2) + cellb + u(1_250, 8) + u(1, 2) + b"\x09" * 16 + cellb + u(1_300, 8))
 files["formats.json"] = {
-    "description": "StickyCell (v1) and LimitState (v2) of layers 1 and 2",
+    "description": "StickyCell (v2) and LimitState (v2) of layers 1 and 2",
     "sticky_cell": {"precision_m": 10_000, "position": {"lat": "48.2082", "lng": "16.3738"}, "margin_m": 200,
                     "at_unix_s": 1_250, "interval_s": 600, "reference": ref, "slot": 1_250 // 600,
-                    "bytes": hx(bytes([1, 0x11]) + u(1_250 // 600, 8) + cellb)},
+                    "bytes": hx(bytes([2, 0x11]) + u(600, 4) + u(1_250 // 600, 8) + cellb)},
     "limit_state": {
         "config": {"max_speed_m_s": 70, "lockout_s": 600, "max_cells_per_hour": 3, "max_query_cells_per_target": 2,
                    "query_window_s": 86_400, "max_accounts_per_origin": 2, "sybil_window_s": 3600},

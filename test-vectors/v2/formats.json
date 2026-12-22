@@ -1,5 +1,5 @@
 {
-  "description": "StickyCell (v1) and LimitState (v2) of layers 1 and 2",
+  "description": "StickyCell (v2) and LimitState (v2) of layers 1 and 2",
   "sticky_cell": {
     "precision_m": 10000,
     "position": {
@@ -11,7 +11,7 @@
     "interval_s": 600,
     "reference": "33UXP04",
     "slot": 2,
-    "bytes": "011100000000000000020733335558503034"
+    "bytes": "02110000025800000000000000020733335558503034"
   },
   "limit_state": {
     "config": {

@@ -20,16 +20,15 @@
 //! of A only while the matching batch of B is pending, so its `max_age_s` must be at least
 //! `2 · min_interval_s`.
 //!
-//! A batch of B needs `min_interval_s` since the last one, so a tick later in its slot than the tick before
-//! delays every later tick by as much. Tick at the same offset into every slot, for example at its
-//! start; a tick pushed past the end of its slot skips that slot.
+//! The client keeps the time of the last batch as the start of its slot, so a late tick does not delay the
+//! next one: the next tick is due at the start of the following slot ([`Client::next_tick_unix_s`]). A
+//! slot gives at most one tick, and a tick pushed past the end of its slot skips that slot.
 //!
 //! # Export
 //!
-//! [`Client::export`] gives version `0x03`, type `0x18`, the [`ChainKey`] export of the chain in which the
+//! [`Client::export`] gives version `0x05`, type `0x18`, the [`ChainKey`] export of the chain in which the
 //! device responds and that of the chain in which it asks ([`ChainKey::LEN`] bytes each), then the
-//! [`ServerKey`] export: 261 or 301 bytes. Version `0x02` held the slot length as a u32 after the type and is
-//! no longer read.
+//! [`ServerKey`] export: 309 or 349 bytes. Older versions are no longer read.
 //!
 //! # Reacting to a match
 //!
@@ -63,16 +62,17 @@
 
 use super::server_key::ServerKey;
 use super::{
-    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, ResponderBatch, ServerBatch, finish,
+    ChainKey, InitiatorBatch, MAX_CHAIN_LIFETIME_S, PetConfig, ResponderBatch, ServerBatch, finish,
     initiator_batch_with_overflow, responder_batch,
 };
 use crate::Error;
 use crate::grid::LatLng;
+use crate::pairing::{PairId, PairKey};
 use crate::wire::Reader;
 use zeroize::Zeroizing;
 
 /// Format version of an exported [`Client`].
-const CLIENT_VERSION: u8 = 0x04;
+const CLIENT_VERSION: u8 = 0x05;
 /// Type byte of an exported [`Client`].
 const TYPE_CLIENT: u8 = 0x18;
 
@@ -113,7 +113,8 @@ impl Client {
     /// Takes the two chains of [`super::chains`], in the order it returns them, and the device's server key.
     /// The slots are `min_interval_s` of the chains long.
     ///
-    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings.
+    /// Fails with `InvalidConfig` if the chains do not belong to the same pair and settings, or if the first
+    /// is not the chain in which this side responds and the second the one in which it asks.
     pub fn new(chains: (ChainKey, ChainKey), key: ServerKey) -> Result<Client, Error> {
         Client::checked(chains.0, chains.1, key)
     }
@@ -132,7 +133,11 @@ impl Client {
                 c.min_interval_s,
             )
         };
-        let same_pair = settings(&respond) == settings(&ask) && respond.direction != ask.direction;
+        let same_pair = settings(&respond) == settings(&ask)
+            && respond.direction != ask.direction
+            // Swapped chains would ask in the peer's direction with the peer's masks.
+            && respond.responds
+            && !ask.responds;
         // `min_interval_s` is at least 300 s (`pet::chains` and `ChainKey::from_bytes` check it), so a chain's
         // lifetime holds far fewer slots than one step of a chain may skip.
         if !same_pair {
@@ -146,11 +151,30 @@ impl Client {
         u64::from(self.respond.min_interval_s)
     }
 
-    /// The chain in which this device responds. After a new key exchange of the pair, pass it to
-    /// [`super::chains`] as `previous`, so the new chains keep the sticky cell and the time of the last batch.
-    /// That uses it up, and this client gives no batch after it.
-    pub fn responding_chain(&mut self) -> &mut ChainKey {
-        &mut self.respond
+    /// The client of the pair after a new key exchange: [`super::chains`] with the new pair key and the chain
+    /// in which this client responds as `previous`, and this client's server key. The new client keeps the
+    /// sticky cell and the time of the last batch, so its schedule goes on without a gap or an extra batch.
+    /// `k_ab` must come from a new key exchange with the same peer; the library cannot check that (see
+    /// [`super::chains`]).
+    ///
+    /// On success this client is used up: its responding chain ends at `now_unix_s` and every later
+    /// [`Client::tick`] fails with `Expired`. Drop it and delete its stored export. On an error it stays as it
+    /// was. Fails with the errors of [`super::chains`], among them `InvalidConfig` for a client that never
+    /// sent a batch (start the new one with [`Client::new`] then) or for another `side_m` or `slot_s`, and
+    /// `Expired` for a client after its end: one that was renewed already or whose chains ended. Renew before
+    /// the end to keep the sticky cell.
+    pub fn renew(
+        &mut self,
+        k_ab: PairKey,
+        pair_id: PairId,
+        config: &PetConfig,
+        now_unix_s: u64,
+    ) -> Result<Client, Error> {
+        // Copied first: nothing may fail after `chains` has used up the old chain.
+        let key = ServerKey::from_bytes(&self.key.export())?;
+        let (respond, ask) =
+            super::chains(k_ab, pair_id, config, now_unix_s, Some(&mut self.respond))?;
+        Ok(Client { respond, ask, key })
     }
 
     /// `true` once a canary failed. The client then refuses every slot with `RunTampered`.
@@ -170,13 +194,18 @@ impl Client {
     /// The call is all or nothing: on an error the client stays as it was. Store [`Client::export`] before
     /// the batches are sent, so a restart cannot give the same counters twice.
     ///
-    /// Fails with `RunTampered` once a canary failed, with `TooSoon` before [`Client::next_tick_unix_s`]
-    /// (also for a second call in the same slot and for a clock that went back), with `Expired` after the end
-    /// of the chains (the devices then run a new key exchange), and with the errors of [`responder_batch`] and
+    /// Fails with `RunTampered` once a canary failed, with `Expired` after the end of the chains or a renewal,
+    /// also within the slot of the last batch, with `TooSoon` before [`Client::next_tick_unix_s`] (also for a second call in
+    /// the same slot and for a clock that went back), and with the errors of [`responder_batch`] and
     /// [`initiator_batch`](super::initiator_batch) for an invalid position.
     pub fn tick(&mut self, p: Option<LatLng>, now_unix_s: u64) -> Result<Outgoing, Error> {
         if self.tampered() {
             return Err(Error::RunTampered);
+        }
+        // Before the counter: a renewal moves the end back, and the walk to the slot would take thousands of
+        // steps.
+        if now_unix_s > self.respond.not_after {
+            return Err(Error::Expired);
         }
         let s = self.schedule();
         let slot = now_unix_s / s;
@@ -221,7 +250,7 @@ impl Client {
         Ok(())
     }
 
-    /// Explicit export for the device's key store: version `0x04`, type `0x18`, the chain in which the device
+    /// Explicit export for the device's key store: version `0x05`, type `0x18`, the chain in which the device
     /// responds and the one in which it asks ([`ChainKey::LEN`] bytes each), then the export of the server
     /// key. 309 or 349 bytes.
     ///
@@ -239,7 +268,7 @@ impl Client {
         out
     }
 
-    /// Reads an exported client. Only format version 4 is accepted. The checks of [`Client::new`] apply.
+    /// Reads an exported client. Only format version 5 is accepted. The checks of [`Client::new`] apply.
     pub fn from_bytes(bytes: &[u8]) -> Result<Client, Error> {
         let mut r = Reader::header_of_version(bytes, CLIENT_VERSION, None, TYPE_CLIENT)?;
         let respond = ChainKey::from_bytes(r.take(ChainKey::LEN)?)?;
@@ -489,7 +518,84 @@ mod tests {
         let next = slot_time(1) - 7;
         assert_eq!(x.next_tick_unix_s(), next);
         assert!(x.tick(Some(VIENNA), next).is_ok());
-        assert_eq!(x.responding_chain().last_sent, next);
+        assert_eq!(x.respond.last_sent, next);
+    }
+
+    /// A new key exchange renews the client. The new one keeps the time of the last batch and the sticky
+    /// cell and goes on with the schedule; the old one is used up and gives no batch any more.
+    #[test]
+    fn a_renewed_client_keeps_the_schedule_and_uses_up_the_old_one() {
+        let (mut x, _) = pair();
+        let fresh = || PairKey::from_channel([0x12; 32], true);
+        // A client that never sent a batch carries nothing over.
+        let before = x.export();
+        assert_eq!(
+            x.renew(fresh(), PAIR, &CONFIG, slot_time(0)).unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(x.export(), before);
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        let cell = x.respond.last_cell;
+        assert!(cell.is_some());
+        // Another side length would drop the cell: refused, and the old client stays as it was.
+        let before = x.export();
+        let other = PetConfig {
+            side_m: 2000,
+            ..CONFIG
+        };
+        assert_eq!(
+            x.renew(fresh(), PAIR, &other, slot_time(0) + 10)
+                .unwrap_err(),
+            Error::InvalidConfig
+        );
+        assert_eq!(x.export(), before);
+
+        let mut renewed = x.renew(fresh(), PAIR, &CONFIG, slot_time(0) + 10).unwrap();
+        assert_eq!(renewed.respond.last_sent, x.respond.last_sent);
+        assert_eq!(renewed.respond.last_cell, cell);
+        assert_eq!(renewed.next_tick_unix_s(), slot_time(1) - 7);
+        assert_eq!(
+            renewed.tick(None, slot_time(0) + 20).unwrap_err(),
+            Error::TooSoon
+        );
+        assert!(renewed.tick(Some(VIENNA), slot_time(1)).is_ok());
+        // The old client ends with the renewal, before it would walk its chain to the slot. The end comes
+        // first, as in `responder_batch`, also within the slot of its last batch.
+        assert_eq!(x.tick(None, slot_time(0) + 20).unwrap_err(), Error::Expired);
+        assert_eq!(x.tick(None, slot_time(1)).unwrap_err(), Error::Expired);
+        // It renews no more either: a second client from it would run a second schedule.
+        let before = x.export();
+        assert_eq!(
+            x.renew(fresh(), PAIR, &CONFIG, slot_time(1) + 10)
+                .unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(x.export(), before);
+    }
+
+    /// A chain that ended on its own starts no new one either. The new key exchange has to come before the end
+    /// to keep the sticky cell.
+    #[test]
+    fn a_client_after_its_end_does_not_renew() {
+        let (mut x, _) = pair();
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        let before = x.export();
+        let after_end = CONFIG.not_after_unix_s + 1;
+        let next = PetConfig {
+            not_after_unix_s: after_end + 86_400,
+            ..CONFIG
+        };
+        assert_eq!(
+            x.renew(
+                PairKey::from_channel([0x12; 32], true),
+                PAIR,
+                &next,
+                after_end
+            )
+            .unwrap_err(),
+            Error::Expired
+        );
+        assert_eq!(x.export(), before);
     }
 
     #[test]
@@ -592,10 +698,10 @@ mod tests {
     fn a_stored_client_is_checked() {
         let (x, _) = pair();
         let bytes = x.export().to_vec();
-        assert_eq!(&bytes[..2], &[0x04, 0x18]);
-        // Version 3 held a server key without its peer and is no longer read.
+        assert_eq!(&bytes[..2], &[0x05, 0x18]);
+        // Version 4 held chains without their role and is no longer read.
         let mut old = bytes.clone();
-        old[0] = 0x03;
+        old[0] = 0x04;
         assert_eq!(
             Client::from_bytes(&old).unwrap_err(),
             Error::UnsupportedVersion
@@ -620,7 +726,7 @@ mod tests {
         };
         // Chains of different schedules.
         let slower = PetConfig {
-            min_interval_s: SCHEDULE + 1,
+            min_interval_s: 2 * SCHEDULE,
             ..CONFIG
         };
         let (respond, ask) = (start(&CONFIG).0, start(&slower).1);
@@ -628,5 +734,16 @@ mod tests {
             Client::new((respond, ask), server_key(1)).unwrap_err(),
             Error::InvalidConfig
         );
+        // Swapped chains: the device would ask in the direction in which its peer asks too, with the same
+        // masks, and the server could subtract the two batches.
+        let (respond, ask) = start(&CONFIG);
+        assert_eq!(
+            Client::new((ask, respond), server_key(1)).unwrap_err(),
+            Error::InvalidConfig
+        );
+        let mut swapped = x.export().to_vec();
+        swapped[2..2 + 110].copy_from_slice(&x.export()[2 + 110..2 + 220]);
+        swapped[2 + 110..2 + 220].copy_from_slice(&x.export()[2..2 + 110]);
+        assert_eq!(Client::from_bytes(&swapped).unwrap_err(), Error::Malformed);
     }
 }

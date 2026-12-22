@@ -9,6 +9,31 @@ on:
         description: Build the packages with the version suffix -pre (.github/version.sh)
         type: boolean
         default: false
+      release:
+        description: Build for a release, without restoring or saving any cache of other runs
+        type: boolean
+        default: false
+    # SHA-384 of each artifact the job "Package" of cd.yml uses (.github/tree-hash.sh). That job checks them, so
+    # an artifact cannot be swapped between the jobs.
+    outputs:
+      crate:
+        value: ${{ jobs.check.outputs.crate }}
+      nuget:
+        value: ${{ jobs.nuget.outputs.nuget }}
+      apple:
+        value: ${{ jobs.apple.outputs.apple }}
+      wasm-pkg:
+        value: ${{ jobs.wasm.outputs.wasm-pkg }}
+      android-sources:
+        value: ${{ jobs.android.outputs.android-sources }}
+      node-linux-x64:
+        value: ${{ jobs.native.outputs.node-linux-x64 }}
+      node-linux-arm64:
+        value: ${{ jobs.native.outputs.node-linux-arm64 }}
+      node-win-x64:
+        value: ${{ jobs.native.outputs.node-win-x64 }}
+      node-apple:
+        value: ${{ jobs.apple.outputs.node-apple }}
 
 permissions:
   contents: read
@@ -31,6 +56,8 @@ jobs:
   check:
     name: Check and test
     runs-on: ubuntu-24.04
+    outputs:
+      crate: ${{ steps.crate.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +72,13 @@ jobs:
         run: cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
       - name: Tests without layer 3
         run: cargo test -p libproximity --locked
+      - name: Attack test suite without layer 3
+        run: cargo test -p libproximity --features harness --test harness_reference --locked
+      - name: No secret left in freed memory (release build)
+        # The optimizer changes which copies stay in memory, so the check runs in both profiles.
+        run: cargo test --release -p libproximity-ffi --test residue --locked
+      - name: Test vectors match their generator
+        run: python3 test-vectors/generate.py --check
       - name: API documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc -p libproximity --all-features --no-deps --locked
       - name: Generated C# file is up to date
@@ -59,20 +93,31 @@ jobs:
         run: |
           cc -Wall -Wextra -Werror crates/libproximity-ffi/tests/smoke.c -Icrates/libproximity-ffi/include -Ltarget/debug -lproximity -o "$RUNNER_TEMP/smoke"
           LD_LIBRARY_PATH=target/debug "$RUNNER_TEMP/smoke"
+      - name: C test calls every exported function
+        # A function the header adds without a call in smoke.c would ship untested.
+        run: sh .github/check-smoke.sh target/debug/libproximity.so
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.405
       - name: .NET binding
         run: dotnet run --project bindings/dotnet/Smoke -p:NativeLib="$GITHUB_WORKSPACE/target/debug/libproximity.so"
-      - name: Crate file
+      - id: crate
+        name: Crate file
         run: |
           # The crate file carries the release version, which this writes into Cargo.toml and Cargo.lock.
           sh .github/version.sh --apply
+          # cargo package only takes files from the crate folder. THIRD-PARTY-NOTICES is generated, not committed,
+          # so a dependency update needs no second commit.
+          python3 .github/third-party-notices.py
+          cp LICENSE THIRD-PARTY-NOTICES crates/libproximity/
           cargo package -p libproximity --locked --allow-dirty
+          mkdir "$RUNNER_TEMP/crate"
+          cp target/package/libproximity-*.crate "$RUNNER_TEMP/crate/"
+          echo "sha384=$(sh .github/tree-hash.sh "$RUNNER_TEMP/crate")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crate
-          path: target/package/libproximity-*.crate
+          path: ${{ runner.temp }}/crate
           if-no-files-found: error
 
   dependencies:
@@ -82,10 +127,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: No unused patch
+        # A [patch] that no longer matches a dependency is silently dropped, and the build would use the crate
+        # from crates.io instead of the patched copy in vendor/.
+        run: |
+          if grep -q '^\[\[patch\.unused\]\]' Cargo.lock fuzz/Cargo.lock; then
+            echo "::error::Cargo.lock lists an unused [patch]. Update the vendored crate or the patch in Cargo.toml."
+            exit 1
+          fi
       - run: cargo install cargo-deny --locked --version 0.22.3
       - name: Advisories, licenses and sources
         # deny.toml holds the rules.
         run: cargo deny --locked check
+      - name: Advisories, licenses and sources of the fuzz targets
+        # fuzz/ is a workspace with a Cargo.lock of its own. shortcut: licenses are not checked here, because
+        # libfuzzer-sys carries NCSA, which deny.toml does not allow. Add them once the maintainer decides on NCSA.
+        run: cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories bans sources
 
   msrv:
     name: Oldest supported Rust
@@ -147,9 +204,12 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Seeds from the test vectors
+        run: python3 .github/fuzz-seeds.py fuzz/corpus/parse
       - name: Parsers
         # Short on purpose: it catches crashes from a change. Longer runs belong on a machine of their own.
-        run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=120
+        # The largest test vector is about 12 KB, so inputs up to 16 KB reach every format.
+        run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=120 -max_len=16384
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -160,6 +220,14 @@ jobs:
   native:
     name: Native ${{ matrix.rid }}
     runs-on: ${{ matrix.os }}
+    # Every leg sets only the outputs named after its rid; GitHub combines the outputs of all legs.
+    outputs:
+      natives-linux-x64: ${{ steps.hash.outputs.natives-linux-x64 }}
+      natives-linux-arm64: ${{ steps.hash.outputs.natives-linux-arm64 }}
+      natives-win-x64: ${{ steps.hash.outputs.natives-win-x64 }}
+      node-linux-x64: ${{ steps.node-hash.outputs.node-linux-x64 }}
+      node-linux-arm64: ${{ steps.node-hash.outputs.node-linux-arm64 }}
+      node-win-x64: ${{ steps.node-hash.outputs.node-win-x64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -169,7 +237,7 @@ jobs:
           - { os: ubuntu-24.04, target: aarch64-unknown-linux-gnu, rid: linux-arm64, lib: libproximity.so, test: false }
           # The macOS libraries come from the job "apple": macOS runners are scarce, and a job that waits too
           # long for one is cancelled. So only one macOS job asks for a runner at a time.
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, rid: win-x64, lib: proximity.dll, test: true }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, rid: win-x64, lib: proximity.dll, test: true }
     env:
       TARGET: ${{ matrix.target }}
       RID: ${{ matrix.rid }}
@@ -179,6 +247,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - run: rustup target add "$TARGET"
       # Zig links against any glibc version and for both processor types, so Linux needs no second runner
       # and no container with an old distribution.
@@ -186,6 +257,8 @@ jobs:
         if: runner.os == 'Linux'
         with:
           version: 0.17.0
+          # A release build takes nothing from the cache that other runs filled.
+          use-cache: ${{ !inputs.release }}
       - name: cargo-zigbuild
         if: runner.os == 'Linux'
         run: cargo install cargo-zigbuild --locked --version 0.24.1
@@ -198,9 +271,18 @@ jobs:
           fi
           mkdir -p "natives/$RID"
           cp "target/$TARGET/release/$LIB" "natives/$RID/"
+      # Hashed and uploaded before npm runs: no npm package can touch the library afterwards.
+      - id: hash
+        name: Hash of the native library
+        run: echo "natives-$RID=$(sh .github/tree-hash.sh natives)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives-${{ matrix.rid }}
+          path: natives
+          if-no-files-found: error
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.24.0
       - name: Node.js addon
         working-directory: bindings/node
         run: |
@@ -226,52 +308,93 @@ jobs:
         if: matrix.test
         working-directory: bindings/node
         run: npm test
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: natives-${{ matrix.rid }}
-          path: natives
-          if-no-files-found: error
+      - id: node-hash
+        name: Hash of the Node.js addon
+        run: |
+          mkdir "$RUNNER_TEMP/node"
+          cp bindings/node/*.node bindings/node/index.js bindings/node/index.d.ts "$RUNNER_TEMP/node/"
+          echo "node-$RID=$(sh .github/tree-hash.sh "$RUNNER_TEMP/node")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: node-${{ matrix.target }}
-          path: |
-            bindings/node/*.node
-            bindings/node/index.js
-            bindings/node/index.d.ts
+          path: ${{ runner.temp }}/node
           if-no-files-found: error
 
   wasm:
     name: Browser package
     runs-on: ubuntu-24.04
+    outputs:
+      wasm-pkg: ${{ steps.hash.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo install wasm-pack --locked --version 0.15.1
+      # wasm-pack would download a wasm-bindgen and a wasm-opt of its own choice. With --mode no-install it uses
+      # this one, built from source in the version of Cargo.lock, and wasm-opt is off in bindings/wasm/Cargo.toml.
+      - name: wasm-bindgen
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+          echo "WASM_BINDGEN_VERSION=$version" >> "$GITHUB_ENV"
+          cargo install wasm-bindgen-cli --locked --version "$version"
+      - name: wasm-bindgen matches Cargo.lock
+        run: |
+          installed=$(wasm-bindgen --version | cut -d ' ' -f 2)
+          if [ -z "$WASM_BINDGEN_VERSION" ] || [ "$installed" != "$WASM_BINDGEN_VERSION" ]; then
+            echo "::error::wasm-bindgen $installed is installed, Cargo.lock has '$WASM_BINDGEN_VERSION'."
+            exit 1
+          fi
       - name: Browser binding
         run: |
-          wasm-pack build bindings/wasm --target nodejs --release --out-dir "$RUNNER_TEMP/wasm-node"
+          wasm-pack build bindings/wasm --mode no-install --target nodejs --release --out-dir "$RUNNER_TEMP/wasm-node"
           node bindings/js-smoke.cjs "$RUNNER_TEMP/wasm-node/libproximity_wasm.js"
       - name: Package
-        run: wasm-pack build bindings/wasm --target web --release --scope lechnersystems --out-dir pkg
+        run: |
+          wasm-pack build bindings/wasm --mode no-install --target web --release --scope lechnersystems --out-dir pkg
+          # wasm-pack takes README and LICENSE only from the crate folder. npm packs README and LICENSE in any case,
+          # THIRD-PARTY-NOTICES only when "files" names it.
+          python3 .github/third-party-notices.py
+          cp LICENSE README.md THIRD-PARTY-NOTICES bindings/wasm/pkg/
+          python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["files"].append("THIRD-PARTY-NOTICES"); open(p, "w").write(json.dumps(d, indent=2) + "\n")' bindings/wasm/pkg/package.json
+      - id: hash
+        run: echo "sha384=$(sh .github/tree-hash.sh bindings/wasm/pkg)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wasm-pkg
           path: bindings/wasm/pkg
           if-no-files-found: error
+      # After the hash and the upload, and it only reads the folder: no npm runs in it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Package loads as a browser loads it
+        run: node tests/consumers/web-consume.mjs bindings/wasm/pkg
 
   android:
     name: Android
     runs-on: ubuntu-24.04
+    outputs:
+      android-sources: ${{ steps.hash.outputs.android-sources }}
+      natives-android: ${{ steps.hash.outputs.natives-android }}
+      aar: ${{ steps.aar.outputs.aar }}
+    env:
+      # NDK r28 and later align libraries to 16 KB pages by default. The step "16 KB pages" checks it.
+      NDK_VERSION: 30.0.16248370
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - name: Toolchain
         run: |
-          # The newest NDK of the runner aligns libraries to 16 KB pages by default.
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           cargo install cargo-ndk --locked --version 4.1.2
       - name: Native libraries of the AAR
@@ -281,6 +404,13 @@ jobs:
           cargo build --locked -p libproximity-uniffi
           cargo run --locked -p libproximity-uniffi --features cli --bin uniffi-bindgen -- \
             generate target/debug/libproximity_uniffi.so --language kotlin --no-format --out-dir bindings/android/src/main/kotlin
+      - name: License files of the AAR
+        # Java resources end up in classes.jar of the AAR. A folder of their own keeps them from colliding with the
+        # META-INF/LICENSE of other libraries in an app.
+        run: |
+          python3 .github/third-party-notices.py
+          mkdir -p bindings/android/src/main/resources/META-INF/libproximity
+          cp LICENSE THIRD-PARTY-NOTICES bindings/android/src/main/resources/META-INF/libproximity/
       - name: Native libraries of the NuGet package
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o "$RUNNER_TEMP/ffi" build --release --locked -p libproximity-ffi
@@ -288,6 +418,30 @@ jobs:
             mkdir -p "natives/${pair#*:}"
             cp "$RUNNER_TEMP/ffi/${pair%%:*}/libproximity.so" "natives/${pair#*:}/"
           done
+      - name: 16 KB pages
+        # Google Play requires 16 KB alignment for 64-bit libraries. The 32-bit ABIs keep 4 KB pages.
+        run: |
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for abi in arm64-v8a x86_64; do
+            for file in "bindings/android/src/main/jniLibs/$abi/libproximity_uniffi.so" "$RUNNER_TEMP/ffi/$abi/libproximity.so"; do
+              aligns=$("$readelf" --program-headers --wide "$file" | awk '$1 == "LOAD" { print $NF }')
+              if [ -z "$aligns" ]; then
+                echo "::error::$file has no LOAD segment."
+                exit 1
+              fi
+              for align in $aligns; do
+                if [ $((align)) -lt 16384 ]; then
+                  echo "::error::$file has a LOAD segment aligned to $align, below 0x4000."
+                  exit 1
+                fi
+              done
+            done
+          done
+      - id: hash
+        name: Hashes of the artifacts
+        run: |
+          echo "android-sources=$(sh .github/tree-hash.sh bindings/android/src)" >> "$GITHUB_OUTPUT"
+          echo "natives-android=$(sh .github/tree-hash.sh natives)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-sources
@@ -301,20 +455,41 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 17.0.21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: 9.9.3
+          cache-disabled: ${{ inputs.release }}
       - name: AAR builds
         run: gradle -p bindings/android assembleRelease -PlibVersion=0.0.0
+      # Only for the job "Android consumer". The release builds its own AAR from the hashed sources (cd.yml).
+      - id: aar
+        name: Hash of the AAR
+        run: |
+          mkdir "$RUNNER_TEMP/aar"
+          cp bindings/android/build/outputs/aar/libproximity-release.aar "$RUNNER_TEMP/aar/"
+          echo "aar=$(sh .github/tree-hash.sh "$RUNNER_TEMP/aar")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aar-test
+          path: ${{ runner.temp }}/aar
+          if-no-files-found: error
+          retention-days: 1
 
   apple:
     name: iOS, Mac Catalyst and macOS
-    runs-on: macos-latest
+    runs-on: macos-26
+    outputs:
+      apple: ${{ steps.hash.outputs.apple }}
+      natives-apple: ${{ steps.hash.outputs.natives-apple }}
+      node-apple: ${{ steps.node-hash.outputs.node-apple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - name: Static libraries
         run: |
           targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-ios-macabi x86_64-apple-ios-macabi aarch64-apple-darwin x86_64-apple-darwin"
@@ -329,9 +504,11 @@ jobs:
       - name: XCFramework
         run: |
           out="$RUNNER_TEMP/xcframework"
-          mkdir -p "$out/headers" "$out/ios-sim" "$out/catalyst" "$out/macos" dist
-          cp "$RUNNER_TEMP/swift/LibProximityFFI.h" "$out/headers/"
-          cp "$RUNNER_TEMP/swift/LibProximityFFI.modulemap" "$out/headers/module.modulemap"
+          # Header and module map in a folder named after the module: Xcode copies the headers of every
+          # XCFramework into one include folder, where a module.modulemap at the top would collide with others.
+          mkdir -p "$out/headers/LibProximityFFI" "$out/ios-sim" "$out/catalyst" "$out/macos" dist
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.h" "$out/headers/LibProximityFFI/"
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.modulemap" "$out/headers/LibProximityFFI/module.modulemap"
           lipo -create target/aarch64-apple-ios-sim/release/libproximity_uniffi.a target/x86_64-apple-ios/release/libproximity_uniffi.a \
             -output "$out/ios-sim/libproximity_uniffi.a"
           lipo -create target/aarch64-apple-ios-macabi/release/libproximity_uniffi.a target/x86_64-apple-ios-macabi/release/libproximity_uniffi.a \
@@ -354,11 +531,25 @@ jobs:
           cp dist/LibProximity.swift "$package/bindings/swift/Sources/LibProximity/"
           cp bindings/swift/Package.swift.in "$package/Package.swift"
           swift build --package-path "$package"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: apple
-          path: dist
-          if-no-files-found: error
+      - name: Swift consumer tests
+        # A test package next to the one above calls the library through the XCFramework (macOS slice).
+        run: |
+          cp -R tests/consumers/swift "$RUNNER_TEMP/consumer"
+          swift test --package-path "$RUNNER_TEMP/consumer"
+      - name: Swift consumer builds for the iOS simulator
+        # Links the iOS simulator slice (arm64 and x86_64) of the XCFramework. A simulator run is not needed for that.
+        if: inputs.release || github.ref == 'refs/heads/main'
+        working-directory: ${{ runner.temp }}/consumer
+        # The scheme name is not written down anywhere in the package (Xcode makes one per package, named after it or
+        # "<name>-Package"), so ask xcodebuild for it instead of guessing.
+        run: |
+          xcodebuild -list
+          scheme=$(xcodebuild -list | awk '/^ *Schemes:/ { on = 1; next } on && NF { print $1 }' | grep -E -x -m1 'Consumer-Package|Consumer' || true)
+          if [ -z "$scheme" ]; then
+            echo "::error::No scheme Consumer or Consumer-Package in the package."
+            exit 1
+          fi
+          xcodebuild build-for-testing -scheme "$scheme" -destination 'generic/platform=iOS Simulator'
       - name: Native libraries of the NuGet package
         run: |
           for pair in aarch64-apple-ios:ios-arm64 aarch64-apple-ios-sim:iossimulator-arm64 x86_64-apple-ios:iossimulator-x64 \
@@ -370,6 +561,17 @@ jobs:
             mkdir -p "natives/${pair#*:}"
             cp "target/${pair%%:*}/release/libproximity.dylib" "natives/${pair#*:}/"
           done
+      # Hashed and uploaded before npm runs: no npm package can touch these files afterwards.
+      - id: hash
+        name: Hashes of the artifacts
+        run: |
+          echo "apple=$(sh .github/tree-hash.sh dist)" >> "$GITHUB_OUTPUT"
+          echo "natives-apple=$(sh .github/tree-hash.sh natives)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple
+          path: dist
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: natives-apple
@@ -377,7 +579,7 @@ jobs:
           if-no-files-found: error
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.24.0
       - name: Node.js addons
         working-directory: bindings/node
         run: |
@@ -387,20 +589,25 @@ jobs:
       - name: Node.js binding
         working-directory: bindings/node
         run: npm test
+      - id: node-hash
+        name: Hash of the Node.js addons
+        run: |
+          mkdir "$RUNNER_TEMP/node"
+          cp bindings/node/*.node bindings/node/index.js bindings/node/index.d.ts "$RUNNER_TEMP/node/"
+          echo "node-apple=$(sh .github/tree-hash.sh "$RUNNER_TEMP/node")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: node-apple
-          path: |
-            bindings/node/*.node
-            bindings/node/index.js
-            bindings/node/index.d.ts
+          path: ${{ runner.temp }}/node
           if-no-files-found: error
 
   nuget:
     name: NuGet package
     needs: [native, android, apple]
     # macOS, because the iOS and Mac Catalyst target frameworks of the package only build there.
-    runs-on: macos-latest
+    runs-on: macos-26
+    outputs:
+      nuget: ${{ steps.hash.outputs.sha384 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -408,21 +615,213 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: natives-*
-          merge-multiple: true
-          path: natives
+          path: ${{ runner.temp }}/natives
+      - name: Check the native libraries
+        env:
+          LINUX_X64: ${{ needs.native.outputs.natives-linux-x64 }}
+          LINUX_ARM64: ${{ needs.native.outputs.natives-linux-arm64 }}
+          WIN_X64: ${{ needs.native.outputs.natives-win-x64 }}
+          ANDROID: ${{ needs.android.outputs.natives-android }}
+          APPLE: ${{ needs.apple.outputs.natives-apple }}
+        run: |
+          in="$RUNNER_TEMP/natives"
+          if [ "$(ls "$in" | wc -l)" -ne 5 ]; then
+            echo "::error::Expected 5 artifacts natives-*, got: $(ls "$in" | tr '\n' ' ')"
+            exit 1
+          fi
+          sh .github/tree-hash.sh "$in/natives-linux-x64" "$LINUX_X64"
+          sh .github/tree-hash.sh "$in/natives-linux-arm64" "$LINUX_ARM64"
+          sh .github/tree-hash.sh "$in/natives-win-x64" "$WIN_X64"
+          sh .github/tree-hash.sh "$in/natives-android" "$ANDROID"
+          sh .github/tree-hash.sh "$in/natives-apple" "$APPLE"
+          mkdir natives
+          for artifact in "$in"/*; do
+            cp -R "$artifact/." natives/
+          done
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
-      - run: dotnet workload install ios maccatalyst
+          dotnet-version: 10.0.405
+      - name: SDK selection
+        # The runner image also carries a newer SDK, which dotnet would pick and whose workload manifests
+        # conflict with the workload set below.
+        run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable --force
+      # The workload set fixes the versions of the iOS and Mac Catalyst workloads. It belongs to the SDK above.
+      - run: dotnet workload install ios maccatalyst --version 10.0.405.2
       - name: Pack
         run: |
           version=$(sh .github/version.sh)
+          # Packed into the package by LibProximity.csproj.
+          python3 .github/third-party-notices.py
           # One part of an assembly version has 16 bits, too few for the time stamp. So the assemblies of all
           # releases of one minor version share an assembly version, and only the package version counts up.
           dotnet pack bindings/dotnet/LibProximity -c Release -p:IncludeIos=true -p:NativeDir="$GITHUB_WORKSPACE/natives" \
             -p:Version="$version" -p:AssemblyVersion="${version%.*}.0.0" -p:FileVersion="${version%.*}.0.0" -o dist
+          mkdir "$RUNNER_TEMP/nuget"
+          cp dist/*.nupkg "$RUNNER_TEMP/nuget/"
+      - id: hash
+        run: echo "sha384=$(sh .github/tree-hash.sh "$RUNNER_TEMP/nuget")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuget
-          path: dist/*.nupkg
+          path: ${{ runner.temp }}/nuget
           if-no-files-found: error
+
+  # The jobs below install the packages built above into small projects of their own, the way an app does, and
+  # call the library. They need runners that are slow or scarce, so they run on main and in a release, not on pull
+  # requests. A failure stops a release, because cd.yml waits for this workflow.
+  consume-nuget:
+    name: NuGet consumer ${{ matrix.rid }}
+    needs: nuget
+    if: inputs.release || github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, rid: linux-x64 }
+          - { os: windows-2025, rid: win-x64 }
+          - { os: macos-26, rid: osx-arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget
+          path: ${{ runner.temp }}/nuget
+      - name: Check the package
+        env:
+          NUGET: ${{ needs.nuget.outputs.nuget }}
+        run: sh .github/tree-hash.sh "$RUNNER_TEMP/nuget" "$NUGET"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.405
+      - name: Restore from the package folder and run
+        # Only that folder is a package source, so nothing comes from a registry. dotnet run picks the native
+        # library of the runner from runtimes/<rid>/native of the package.
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          set -- "$RUNNER_TEMP"/nuget/LibProximity.*.nupkg
+          name=$(basename "$1" .nupkg)
+          version=${name#LibProximity.}
+          echo "Package $name, expecting the runtime identifier $RID"
+          cp -R tests/consumers/nuget "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          dotnet restore --source "$RUNNER_TEMP/nuget" -p:LibProximityVersion="$version"
+          dotnet run --no-restore -p:LibProximityVersion="$version"
+
+  # The npm package as the release packs it: the addons of all platforms in one tarball (see cd.yml), checked
+  # against the hashes of the jobs that built them. Installed into an empty folder on each platform. The macOS
+  # x64 addon runs under Rosetta on the arm64 runner. There is no Linux arm64 runner in the matrix of the job
+  # "native", so that addon is not loaded here.
+  consume-node:
+    name: Node.js consumer ${{ matrix.name }} (Node.js ${{ matrix.node }})
+    needs: [native, apple]
+    if: inputs.release || github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 22.24.0 }
+          - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 24.24.0 }
+          - { os: windows-2025, arch: x64, name: win-x64, node: 22.24.0 }
+          - { os: windows-2025, arch: x64, name: win-x64, node: 24.24.0 }
+          - { os: macos-26, arch: x64, name: macos-x64, node: 22.24.0 }
+          - { os: macos-26, arch: x64, name: macos-x64, node: 24.24.0 }
+          - { os: macos-26, arch: arm64, name: macos-arm64, node: 22.24.0 }
+          - { os: macos-26, arch: arm64, name: macos-arm64, node: 24.24.0 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-*
+          path: ${{ runner.temp }}/in
+      - name: Check the addons
+        env:
+          NODE_LINUX_X64: ${{ needs.native.outputs.node-linux-x64 }}
+          NODE_LINUX_ARM64: ${{ needs.native.outputs.node-linux-arm64 }}
+          NODE_WIN_X64: ${{ needs.native.outputs.node-win-x64 }}
+          NODE_APPLE: ${{ needs.apple.outputs.node-apple }}
+        run: |
+          in="$RUNNER_TEMP/in"
+          if [ "$(ls "$in" | wc -l)" -ne 4 ]; then
+            echo "::error::Expected 4 artifacts node-*, got: $(ls "$in" | tr '\n' ' ')"
+            exit 1
+          fi
+          sh .github/tree-hash.sh "$in/node-x86_64-unknown-linux-gnu" "$NODE_LINUX_X64"
+          sh .github/tree-hash.sh "$in/node-aarch64-unknown-linux-gnu" "$NODE_LINUX_ARM64"
+          sh .github/tree-hash.sh "$in/node-x86_64-pc-windows-msvc" "$NODE_WIN_X64"
+          sh .github/tree-hash.sh "$in/node-apple" "$NODE_APPLE"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          architecture: ${{ matrix.arch }}
+      - name: Pack as the release does and install
+        run: |
+          for artifact in "$RUNNER_TEMP"/in/*; do
+            cp "$artifact"/* bindings/node/
+          done
+          # The consumer test needs no notices; npm pack leaves out a listed file that is missing.
+          cp LICENSE README.md bindings/node/
+          # --ignore-scripts: the package has no install scripts, and none may run here.
+          (cd bindings/node && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack")
+          mkdir "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          npm init -y > /dev/null
+          set -- "$RUNNER_TEMP"/pack/*.tgz
+          npm install --ignore-scripts --no-audit --no-fund "$1"
+      - name: Smoke test and consumer call
+        run: |
+          node bindings/js-smoke.cjs "$RUNNER_TEMP/app/node_modules/@lechnersystems/libproximity"
+          cp tests/consumers/node/consume.cjs "$RUNNER_TEMP/app/"
+          cd "$RUNNER_TEMP/app"
+          node consume.cjs
+
+  # An app that shrinks with R8 uses the AAR on API 24, the oldest version it supports. Exercises the R8 rules of
+  # the AAR (consumer-rules.pro) and the Java 8 level of the generated code (java_8_compatible in uniffi.toml).
+  consume-android:
+    name: Android consumer
+    needs: android
+    if: inputs.release || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aar-test
+          path: ${{ runner.temp }}/aar
+      - name: Check the AAR
+        env:
+          AAR: ${{ needs.android.outputs.aar }}
+        run: |
+          sh .github/tree-hash.sh "$RUNNER_TEMP/aar" "$AAR"
+          mkdir tests/consumers/android/app/libs
+          cp "$RUNNER_TEMP/aar/libproximity-release.aar" tests/consumers/android/app/libs/
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17.0.21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.9.3
+          cache-disabled: ${{ inputs.release }}
+      - name: Release build with R8
+        run: gradle -p tests/consumers/android :app:assembleRelease
+      # The emulator needs access to /dev/kvm, which the action documents.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 24
+          arch: x86_64
+          target: default
+          script: sh tests/consumers/android/check.sh tests/consumers/android/app/build/outputs/apk/release/app-release.apk

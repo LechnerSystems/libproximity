@@ -87,7 +87,8 @@ public sealed class Grid
         {
             Native.Check(NativeMethods.lp_grid_snap_sticky(_precisionM, previousPointer, (nuint)previous.Length, lat, lng, marginM, atUnixS, intervalS, &sticky, &cell));
         }
-        return new StickyCell(Native.Take(sticky), new Cell(Native.TakeText(cell)));
+        var (stickyBytes, cellBytes) = Native.Take(sticky, cell);
+        return new StickyCell(stickyBytes, new Cell(Native.DecodeText(cellBytes)));
     }
 }
 
@@ -209,13 +210,16 @@ public enum SecretKind
     /// <summary>The secret of a KEM key pair.</summary>
     Kem = 2,
 
-    /// <summary>The pair key from a key exchange of purpose Peer or another channel, 32 bytes.</summary>
+    /// <summary>The pair key k_AB as its export, 37 bytes. Raw 32 bytes are no export and fail, as a rule with
+    /// <see cref="ErrorCode.UnsupportedVersion"/>; a key from another channel comes through
+    /// <see cref="Secret.FromChannel"/>.</summary>
     Key = 3,
 
     /// <summary>The daily server key of the equality test, from <see cref="Pet.NewServerKey"/>.</summary>
     ServerKey = 4,
 
-    /// <summary>The key from a key exchange of purpose Server, 32 bytes. Only <see cref="Pet.NewServerKey"/> takes it.</summary>
+    /// <summary>The key k_C from a key exchange of purpose Server as its export, 85 bytes. Only
+    /// <see cref="Pet.NewServerKey"/> takes it.</summary>
     ServerExchangeKey = 5,
 }
 
@@ -273,7 +277,7 @@ public sealed unsafe class Secret : IDisposable
     private readonly NativeHandle _handle;
 
     internal Secret(lp_secret* secret) =>
-        _handle = new NativeHandle((nint)secret, static pointer => NativeMethods.lp_secret_free((lp_secret*)pointer));
+        _handle = Native.Own((nint)secret, static pointer => NativeMethods.lp_secret_free((lp_secret*)pointer));
 
     /// <summary>Loads an exported secret and overwrites <paramref name="bytes"/> with zeros.</summary>
     public static Secret FromBytes(SecretKind kind, Span<byte> bytes)
@@ -307,7 +311,7 @@ public sealed unsafe class Secret : IDisposable
             Native.RequireLength(bytes, 32);
             fixed (byte* pointer = bytes)
             {
-                Native.Check(NativeMethods.lp_secret_from_channel(pointer, (byte)(drewKey ? 1 : 0), &secret));
+                Native.Check(NativeMethods.lp_secret_from_channel(pointer, Native.Flag(drewKey), &secret));
             }
         }
         finally
@@ -347,7 +351,7 @@ public static class Identity
         lp_buffer publicKey;
         lp_secret* secretKey;
         Native.Check(NativeMethods.lp_identity_generate(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
+        return Native.TakeKeyPair(publicKey, secretKey);
     }
 
     /// <summary>Signs a public KEM bundle with a validity period.</summary>
@@ -370,6 +374,18 @@ public static class Identity
         {
             Native.Check(NativeMethods.lp_identity_verify_bundle(keyPointer, (nuint)identityKey.Length, signedPointer, (nuint)signedBundle.Length, nowUnixS));
         }
+    }
+
+    /// <summary>The id of a signed bundle, 48 bytes: SHA-384 of the signed key without its two signatures. It names
+    /// the key, for example in a revocation list. Checks no signature.</summary>
+    public static unsafe byte[] BundleId(ReadOnlySpan<byte> signedBundle)
+    {
+        var id = new byte[48];
+        fixed (byte* signedPointer = signedBundle, output = id)
+        {
+            Native.Check(NativeMethods.lp_identity_bundle_id(signedPointer, (nuint)signedBundle.Length, output));
+        }
+        return id;
     }
 
     /// <summary>SHA-384 of the identity key, 48 bytes: the content of the QR code that the peer scans.</summary>
@@ -419,7 +435,7 @@ public static class Identity
         var fingerprint = new byte[48];
         fixed (byte* pin = pinned, peer = peerIdentityKey, output = fingerprint)
         {
-            Native.Check(NativeMethods.lp_identity_check_pin(pinned != null, pin, peer, (nuint)peerIdentityKey.Length, output));
+            Native.Check(NativeMethods.lp_identity_check_pin(Native.Flag(pinned != null), pin, peer, (nuint)peerIdentityKey.Length, output));
         }
         return fingerprint;
     }
@@ -434,7 +450,7 @@ public static class Kem
         lp_buffer publicKey;
         lp_secret* secretKey;
         Native.Check(NativeMethods.lp_kem_keypair(&publicKey, &secretKey));
-        return new KeyPair(Native.Take(publicKey), new Secret(secretKey));
+        return Native.TakeKeyPair(publicKey, secretKey);
     }
 }
 
@@ -447,17 +463,34 @@ public readonly record struct AkeParties(Purpose Purpose, Secret OwnSecret, byte
 public readonly record struct AkeResult(Secret PairKey, byte[] PairId, byte[] ConfirmMessage);
 
 /// <summary>The agreed key and the identifier of the pair (16 bytes), which <see cref="Pet.Chains"/> takes.</summary>
-public readonly record struct Pair(Secret PairKey, byte[] PairId);
+public readonly record struct AkePair(Secret PairKey, byte[] PairId);
 
 /// <summary>A running authenticated key exchange. Contains secret values.</summary>
 public sealed unsafe class AkeState : IDisposable
 {
     private readonly NativeHandle _handle;
 
-    private AkeState(lp_ake_state* state, byte[] message)
+    // The handle owns the state before the message is copied, so a failing copy does not leak the state.
+    private AkeState(lp_ake_state* state, lp_buffer message)
     {
-        _handle = new NativeHandle((nint)state, static pointer => NativeMethods.lp_ake_state_free((lp_ake_state*)pointer));
-        Message = message;
+        try
+        {
+            _handle = Native.Own((nint)state, static pointer => NativeMethods.lp_ake_state_free((lp_ake_state*)pointer));
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(message);
+            throw;
+        }
+        try
+        {
+            Message = Native.Take(message);
+        }
+        catch
+        {
+            _handle.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The message this side sends.</summary>
@@ -479,7 +512,7 @@ public sealed unsafe class AkeState : IDisposable
                 check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
                 peerSigned, Native.Length(parties.PeerSigned), nowUnixS, &state, &message));
         }
-        return new AkeState(state, Native.Take(message));
+        return new AkeState(state, message);
     }
 
     /// <summary>B, step 3. Send <see cref="Message"/> to A.</summary>
@@ -498,10 +531,10 @@ public sealed unsafe class AkeState : IDisposable
                 check, peerId, Native.Length(parties.Peer.IdentityKey), proof, Native.Length(parties.Peer.Proof),
                 peerSigned, Native.Length(parties.PeerSigned), init, (nuint)initMessage.Length, nowUnixS, &state, &message));
         }
-        return new AkeState(state, Native.Take(message));
+        return new AkeState(state, message);
     }
 
-    /// <summary>A, step 4. A message that fits the state uses the state up, also when its confirmation is wrong.</summary>
+    /// <summary>A, steps 4 to 6. A message that fits the state uses the state up, also when its confirmation is wrong.</summary>
     public AkeResult Finish(ReadOnlySpan<byte> respMessage)
     {
         var pairId = new byte[16];
@@ -512,12 +545,13 @@ public sealed unsafe class AkeState : IDisposable
         {
             Native.Check(NativeMethods.lp_ake_finish((lp_ake_state*)lease.Pointer, resp, (nuint)respMessage.Length, &key, pairPointer, &confirm));
         }
-        return new AkeResult(new Secret(key), pairId, Native.Take(confirm));
+        var (confirmMessage, pairKey) = Native.TakeWithSecret(confirm, key);
+        return new AkeResult(pairKey, pairId, confirmMessage);
     }
 
-    /// <summary>B, step 5: returns the agreed key and the identifier of the pair. Uses the state up as
+    /// <summary>B, end of step 6: returns the agreed key and the identifier of the pair. Uses the state up as
     /// <see cref="Finish"/> does.</summary>
-    public Pair Confirm(ReadOnlySpan<byte> confirmMessage)
+    public AkePair Confirm(ReadOnlySpan<byte> confirmMessage)
     {
         var pairId = new byte[16];
         lp_secret* key;
@@ -526,7 +560,7 @@ public sealed unsafe class AkeState : IDisposable
         {
             Native.Check(NativeMethods.lp_ake_confirm((lp_ake_state*)lease.Pointer, confirm, (nuint)confirmMessage.Length, &key, pairPointer));
         }
-        return new Pair(new Secret(key), pairId);
+        return new AkePair(new Secret(key), pairId);
     }
 
     /// <summary>Erases and frees the state.</summary>
@@ -539,7 +573,7 @@ public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
 /// <summary>Settings of the chains of a pair. There are no default values. Every field must be the same on both
 /// sides. <see cref="Canaries"/> equal to
 /// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
-/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, which is at least <see cref="SlotS"/>.
+/// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, a whole multiple of <see cref="SlotS"/>.
 /// <see cref="AllowUnverified"/> lets chains start from a key whose peer was not verified; it is local and need not match.</summary>
 public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS, bool AllowUnverified)
 {
@@ -630,7 +664,9 @@ public static unsafe class Pet
     }
 
     /// <summary>Starts the chain in which this side responds and the one in which it asks, and takes the pair key
-    /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key. <paramref name="pairId"/> has
+    /// out of <paramref name="pairKey"/>, which is used up. The role comes from the key, and each chain keeps it: the
+    /// asking chain gives no responder batch, the responding one no initiator batch and no <see cref="Chain.Finish"/>,
+    /// with <see cref="ErrorCode.InvalidConfig"/>. <paramref name="pairId"/> has
     /// 16 bytes and comes from the key exchange. <paramref name="previous"/> is the old responding chain after a new
     /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch, and the old one is
     /// used up and throws <see cref="ErrorCode.Expired"/> from then on. On an error the pair key stays in its object and
@@ -654,7 +690,25 @@ public static unsafe class Pet
                 Native.Check(NativeMethods.lp_pet_chains((lp_secret*)key.Pointer, pair, &raw, nowUnixS, (lp_chain*)old.Pointer, &respond, &ask));
             }
         }
-        return (new Chain(respond), new Chain(ask));
+        Chain responderChain;
+        try
+        {
+            responderChain = new Chain(respond);
+        }
+        catch
+        {
+            NativeMethods.lp_pet_chain_free(ask);
+            throw;
+        }
+        try
+        {
+            return (responderChain, new Chain(ask));
+        }
+        catch
+        {
+            responderChain.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Server: keeps a batch from B and returns the new state. <paramref name="bKey"/> is the server key of
@@ -686,7 +740,8 @@ public static unsafe class Pet
         {
             Native.Check(NativeMethods.lp_pet_server_eval((lp_secret*)key.Pointer, statePointer, (nuint)state.Length, batch, (nuint)initiatorBatch.Length, atUnixS, maxAgeS, &answer, &next));
         }
-        return new ServerAnswer(Native.Take(answer), Native.Take(next));
+        var (batchBytes, stateBytes) = Native.Take(answer, next);
+        return new ServerAnswer(batchBytes, stateBytes);
     }
 
     /// <summary>Server: number of changes of a state so far, 0 for an empty one. Store a new state only if the stored one still has the revision the call started from.</summary>
@@ -809,9 +864,9 @@ public static unsafe class Pet
             var earlierLength = Native.Length(earlier?.Message);
             Native.Check(registration
                 ? NativeMethods.lp_pet_server_register((lp_secret*)key.Pointer, message, (nuint)request.Length, atUnixS,
-                    earlier != null, earlierMessage, earlierLength, earlierSender, alreadyBound, &bound, pairOut, initiatorOut, responderOut)
+                    Native.Flag(earlier != null), earlierMessage, earlierLength, earlierSender, Native.Flag(alreadyBound), &bound, pairOut, initiatorOut, responderOut)
                 : NativeMethods.lp_pet_server_claim((lp_secret*)key.Pointer, message, (nuint)request.Length, atUnixS,
-                    earlier != null, earlierMessage, earlierLength, earlierSender, alreadyBound, &bound, pairOut, initiatorOut, responderOut));
+                    Native.Flag(earlier != null), earlierMessage, earlierLength, earlierSender, Native.Flag(alreadyBound), &bound, pairOut, initiatorOut, responderOut));
         }
         return bound ? new PairBinding(pairId, initiator, responder) : null;
     }
@@ -823,9 +878,12 @@ public sealed unsafe class Chain : IDisposable
     private readonly NativeHandle _handle;
 
     internal Chain(lp_chain* chain) =>
-        _handle = new NativeHandle((nint)chain, static pointer => NativeMethods.lp_pet_chain_free((lp_chain*)pointer));
+        _handle = Native.Own((nint)chain, static pointer => NativeMethods.lp_pet_chain_free((lp_chain*)pointer));
 
     internal HandleLease Lease() => _handle.Lease();
+
+    /// <summary>The native pointer, only to order the locks of two chains.</summary>
+    internal nint Address => _handle.DangerousGetHandle();
 
     /// <summary>Reads an exported chain.</summary>
     public static Chain FromBytes(ReadOnlySpan<byte> bytes)
@@ -889,8 +947,8 @@ public sealed unsafe class Chain : IDisposable
         using var lease = _handle.Lease();
         using var key = serverKey.Lease();
         Native.Check(responder
-            ? NativeMethods.lp_pet_responder_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, position.HasValue, lat, lng, nowUnixS, &batch)
-            : NativeMethods.lp_pet_initiator_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, position.HasValue, lat, lng, nowUnixS, &batch));
+            ? NativeMethods.lp_pet_responder_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, Native.Flag(position.HasValue), lat, lng, nowUnixS, &batch)
+            : NativeMethods.lp_pet_initiator_batch((lp_chain*)lease.Pointer, (lp_secret*)key.Pointer, Native.Flag(position.HasValue), lat, lng, nowUnixS, &batch));
         return Native.Take(batch);
     }
 
@@ -910,6 +968,199 @@ public sealed unsafe class Chain : IDisposable
 
     /// <summary>Erases and frees the chain key.</summary>
     public void Dispose() => _handle.Dispose();
+}
+
+/// <summary>The two batches of one slot of a <see cref="Client"/>. Send both, every slot.
+/// <see cref="CandidatesDropped"/> is true if the position had more candidate cells than <c>K</c>: the asking batch
+/// then cannot match, but is sent all the same.</summary>
+public readonly record struct Outgoing(byte[] Responder, byte[] Initiator, bool CandidatesDropped);
+
+/// <summary>Both directions of one pair on a fixed schedule. Slots are <c>MinIntervalS</c> long and aligned to Unix
+/// time; every slot gives one batch in which the device responds and one in which it asks, of fixed sizes, with or
+/// without a position and whatever the last result was. Use it instead of the batch methods of <see cref="Chain"/>.</summary>
+public sealed unsafe class Client : IDisposable
+{
+    private readonly NativeHandle _handle;
+
+    private Client(NativeHandle handle) => _handle = handle;
+
+    /// <summary>Wraps a client of the library and frees it if the wrapper cannot be created.</summary>
+    private static Client Wrap(lp_client* client)
+    {
+        var handle = Native.Own((nint)client, static pointer => NativeMethods.lp_pet_client_free((lp_client*)pointer));
+        try
+        {
+            return new Client(handle);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Takes the two chains of <see cref="Pet.Chains"/> and a copy of the server key, which stays usable.
+    /// On success both chains are used up; dispose them all the same. Throws <see cref="ErrorCode.InvalidConfig"/>
+    /// for chains of different pairs or settings or swapped chains, which then stay as they were.</summary>
+    public static Client Create(Chain respond, Chain ask, Secret serverKey)
+    {
+        ArgumentNullException.ThrowIfNull(respond);
+        ArgumentNullException.ThrowIfNull(ask);
+        ArgumentNullException.ThrowIfNull(serverKey);
+        lp_client* client;
+        // Locks the chains in address order, so two calls with them in opposite order cannot block each other. The
+        // lock is reentrant, so one chain as both reaches the library, which refuses it.
+        var (first, second) = respond.Address <= ask.Address ? (respond, ask) : (ask, respond);
+        using (var firstLease = first.Lease())
+        using (var secondLease = second.Lease())
+        using (var key = serverKey.Lease())
+        {
+            var (respondPointer, askPointer) = ReferenceEquals(first, respond)
+                ? (firstLease.Pointer, secondLease.Pointer)
+                : (secondLease.Pointer, firstLease.Pointer);
+            Native.Check(NativeMethods.lp_pet_client_new((lp_chain*)respondPointer, (lp_chain*)askPointer, (lp_secret*)key.Pointer, &client));
+        }
+        return Wrap(client);
+    }
+
+    /// <summary>Reads an exported client.</summary>
+    public static Client FromBytes(ReadOnlySpan<byte> bytes)
+    {
+        lp_client* client;
+        fixed (byte* pointer = bytes)
+        {
+            Native.Check(NativeMethods.lp_pet_client_import(pointer, (nuint)bytes.Length, &client));
+        }
+        return Wrap(client);
+    }
+
+    /// <summary>Both chains and the server key, 309 or 349 bytes. It holds keys and the last cell: store it like a
+    /// key, on the device only and excluded from backups.</summary>
+    public byte[] Export()
+    {
+        lp_buffer exported;
+        using var lease = _handle.Lease();
+        Native.Check(NativeMethods.lp_pet_client_export((lp_client*)lease.Pointer, &exported));
+        return Native.Take(exported);
+    }
+
+    /// <summary>The batches of the slot of <paramref name="nowUnixS"/>, with or without a position. All or nothing:
+    /// on an error the client stays as it was. Store <see cref="Export"/> before the batches are sent. Throws
+    /// <see cref="ErrorCode.TooSoon"/> before <see cref="NextTickUnixS"/>, <see cref="ErrorCode.Expired"/> after the
+    /// end of the chains or a renewal, <see cref="ErrorCode.RunTampered"/> once a canary failed.</summary>
+    public Outgoing Tick((double Lat, double Lng)? position, ulong nowUnixS)
+    {
+        var (lat, lng) = position ?? (0, 0);
+        lp_buffer responder, initiator;
+        bool dropped;
+        using var lease = _handle.Lease();
+        Native.Check(NativeMethods.lp_pet_client_tick((lp_client*)lease.Pointer, Native.Flag(position.HasValue), lat, lng, nowUnixS, &responder, &initiator, &dropped));
+        var (responderBytes, initiatorBytes) = Native.Take(responder, initiator);
+        return new Outgoing(responderBytes, initiatorBytes, dropped);
+    }
+
+    /// <summary>Reads the server's answer to the own asking batch: true if the two are close. Keep the result on the
+    /// device; nothing the server or the network can see may depend on it. Throws <see cref="ErrorCode.RunTampered"/>
+    /// if a canary failed.</summary>
+    public bool Process(ReadOnlySpan<byte> serverBatch)
+    {
+        bool close;
+        using var lease = _handle.Lease();
+        fixed (byte* batch = serverBatch)
+        {
+            Native.Check(NativeMethods.lp_pet_client_process((lp_client*)lease.Pointer, batch, (nuint)serverBatch.Length, &close));
+        }
+        return close;
+    }
+
+    /// <summary>Earliest Unix time of the next <see cref="Tick"/>.</summary>
+    public ulong NextTickUnixS()
+    {
+        ulong next;
+        using var lease = _handle.Lease();
+        Native.Check(NativeMethods.lp_pet_client_next_tick((lp_client*)lease.Pointer, &next));
+        return next;
+    }
+
+    /// <summary>True once a canary failed. The pair then needs a new key exchange.</summary>
+    public bool Tampered()
+    {
+        bool tampered;
+        using var lease = _handle.Lease();
+        Native.Check(NativeMethods.lp_pet_client_tampered((lp_client*)lease.Pointer, &tampered));
+        return tampered;
+    }
+
+    /// <summary>The client after a new key exchange. Takes the pair key out of <paramref name="pairKey"/>; the new
+    /// client keeps the sticky cell and the time of the last batch. On success this client is used up and throws
+    /// <see cref="ErrorCode.Expired"/>; dispose it and delete its stored export. On an error it and the pair key stay
+    /// as they were.</summary>
+    public Client Renew(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS)
+    {
+        ArgumentNullException.ThrowIfNull(pairKey);
+        Native.RequireLength(pairId, 16);
+        var raw = config.Raw();
+        lp_client* renewed;
+        using (var lease = _handle.Lease())
+        using (var key = pairKey.Lease())
+        {
+            fixed (byte* pair = pairId)
+            {
+                Native.Check(NativeMethods.lp_pet_client_renew((lp_client*)lease.Pointer, (lp_secret*)key.Pointer, pair, &raw, nowUnixS, &renewed));
+            }
+        }
+        return Wrap(renewed);
+    }
+
+    /// <summary>Erases and frees the client.</summary>
+    public void Dispose() => _handle.Dispose();
+}
+
+/// <summary>The version of the C ABI.</summary>
+public static unsafe class Abi
+{
+    /// <summary>The version of the C ABI this wrapper was built for. If the library reports another, or has no
+    /// <c>lp_abi_version</c>, every call into it throws a <see cref="TypeInitializationException"/> whose inner
+    /// exception carries <see cref="ErrorCode.UnsupportedVersion"/>.</summary>
+    public const uint Version = 1;
+
+    /// <summary>Set once the loaded library passed the version check, which runs before the first call into it. The
+    /// smoke test reads it to show that the check ran.</summary>
+    internal static bool Checked;
+
+    /// <summary>The version the loaded library reports.</summary>
+    public static uint LibraryVersion()
+    {
+        uint version;
+        Native.Check(NativeMethods.lp_abi_version(&version));
+        return version;
+    }
+}
+
+internal static unsafe partial class NativeMethods
+{
+    // An explicit static constructor makes the type initialization precise: the runtime runs it before the first
+    // call of any method of the class, the P/Invoke methods included. A library of another C ABI would read the
+    // arguments wrongly.
+    static NativeMethods()
+    {
+        uint version;
+        int code;
+        try
+        {
+            code = lp_abi_version(&version);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // A library from before the version function.
+            throw new LibProximityException(ErrorCode.UnsupportedVersion);
+        }
+        if (code != 0 || version != Abi.Version)
+        {
+            throw new LibProximityException(ErrorCode.UnsupportedVersion);
+        }
+        Abi.Checked = true;
+    }
 }
 
 /// <summary>Release signatures.</summary>
@@ -974,6 +1225,9 @@ internal readonly ref struct HandleLease
 
 internal static unsafe class Native
 {
+    /// <summary>A flag of the C ABI: 1 for true, 0 for false.</summary>
+    public static byte Flag(bool value) => value ? (byte)1 : (byte)0;
+
     public static void Check(int code)
     {
         if (code != 0)
@@ -982,19 +1236,84 @@ internal static unsafe class Native
         }
     }
 
-    /// <summary>Copies a buffer of the library and returns it to the library, which erases it.</summary>
+    /// <summary>Copies a buffer of the library and returns it to the library, which erases it. The buffer is freed
+    /// also when the copy fails, for example for lack of memory.</summary>
     public static byte[] Take(lp_buffer buffer)
     {
-        var copy = new ReadOnlySpan<byte>(buffer.ptr, checked((int)buffer.len)).ToArray();
-        NativeMethods.lp_buffer_free(buffer);
-        return copy;
+        try
+        {
+            return new ReadOnlySpan<byte>(buffer.ptr, checked((int)buffer.len)).ToArray();
+        }
+        finally
+        {
+            NativeMethods.lp_buffer_free(buffer);
+        }
+    }
+
+    /// <summary>Takes two buffers of one call. The second is freed even if the copy of the first fails.</summary>
+    public static (byte[] First, byte[] Second) Take(lp_buffer first, lp_buffer second)
+    {
+        byte[] firstCopy;
+        try
+        {
+            firstCopy = Take(first);
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(second);
+            throw;
+        }
+        return (firstCopy, Take(second));
     }
 
     /// <summary>A cell reference in a buffer ends with a NUL byte that the length counts.</summary>
-    public static string TakeText(lp_buffer buffer)
+    public static string TakeText(lp_buffer buffer) => DecodeText(Take(buffer));
+
+    /// <summary>The reference of a cell from the bytes of a buffer, without the NUL byte.</summary>
+    public static string DecodeText(byte[] bytes) => Encoding.UTF8.GetString(bytes, 0, bytes.Length - 1);
+
+    /// <summary>Wraps the pointer into a handle that frees it, also when the handle cannot be created.</summary>
+    public static NativeHandle Own(nint pointer, Action<nint> free)
     {
-        var bytes = Take(buffer);
-        return Encoding.UTF8.GetString(bytes, 0, bytes.Length - 1);
+        try
+        {
+            return new NativeHandle(pointer, free);
+        }
+        catch
+        {
+            free(pointer);
+            throw;
+        }
+    }
+
+    public static KeyPair TakeKeyPair(lp_buffer publicKey, lp_secret* secretKey)
+    {
+        var (bytes, secret) = TakeWithSecret(publicKey, secretKey);
+        return new KeyPair(bytes, secret);
+    }
+
+    /// <summary>Takes a buffer and a secret of one call. Both are freed if either step fails.</summary>
+    public static (byte[] Bytes, Secret Secret) TakeWithSecret(lp_buffer buffer, lp_secret* secretKey)
+    {
+        Secret secret;
+        try
+        {
+            secret = new Secret(secretKey);
+        }
+        catch
+        {
+            NativeMethods.lp_buffer_free(buffer);
+            throw;
+        }
+        try
+        {
+            return (Take(buffer), secret);
+        }
+        catch
+        {
+            secret.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The reference of a cell as a C string. A NUL byte inside the reference would end the C string

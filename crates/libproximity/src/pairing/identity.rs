@@ -326,7 +326,8 @@ impl IdentitySecret {
     }
 
     fn mldsa_key(&self) -> ml_dsa::SigningKey<MlDsa87> {
-        ml_dsa::SigningKey::from_seed(&ml_dsa::Seed::from(*self.seed))
+        let seed = Zeroizing::new(ml_dsa::Seed::from(*self.seed));
+        ml_dsa::SigningKey::from_seed(&seed)
     }
 }
 
@@ -388,9 +389,8 @@ pub(crate) fn sign(
         .map_err(|_| Error::InvalidKey)?;
 
     // ML-DSA.Sign (FIPS 204, algorithm 2) with fresh randomness from the operating system.
-    let mldsa = id
-        .mldsa_key()
-        .expanded_key()
+    let seed = Zeroizing::new(ml_dsa::Seed::from(*id.seed));
+    let mldsa = ml_dsa::ExpandedSigningKey::<MlDsa87>::from_seed(&seed)
         .sign_randomized(message, context, &mut getrandom::SysRng)
         .map_err(|_| Error::RandomFailure)?;
 

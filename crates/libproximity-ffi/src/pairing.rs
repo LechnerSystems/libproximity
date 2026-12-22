@@ -5,6 +5,7 @@
 
 //! Layer 3 and the release signature. These functions exist only with the Cargo feature `pairing`.
 
+use core::mem::MaybeUninit;
 use core::ptr;
 
 use libproximity::pairing::PairKey;
@@ -13,6 +14,7 @@ use libproximity::pairing::ake::{
 };
 use libproximity::pairing::identity::{self, IdentityKey, IdentitySecret, Peer, SignedBundle};
 use libproximity::pairing::kem::{self, PublicBundle, SecretBundle};
+use libproximity::pairing::pet::client::Client;
 use libproximity::pairing::pet::{
     self, ChainKey, InitiatorBatch, PairBinding, PairClaim, PairRegistration, PetConfig,
     PetServerState, ResponderBatch, ServerBatch, ServerKey,
@@ -30,16 +32,31 @@ enum Side {
     Resp(RespState),
 }
 
+impl Drop for lp_ake_state {
+    // An exchange that never finished still holds A's state in its own block, whose padding `Box::new` filled
+    // from the stack. A plain drop would free that block unerased.
+    fn drop(&mut self) {
+        if let Some(Side::Init(init)) = take_erased(&mut self.0) {
+            drop(unbox_erased(init));
+        }
+    }
+}
+
 /// Chain key of one direction. Opaque.
 pub struct lp_chain(Option<ChainKey>);
 
-/// A secret key of one of the four kinds below. Opaque, erased when freed.
+/// A secret key of one of the five `LP_SECRET_` kinds below. Opaque, erased when freed.
 pub struct lp_secret(Secret);
+
+/// Both chains of one pair and the device's server key on the fixed schedule of `pet::client`. Opaque,
+/// erased when freed.
+pub struct lp_client(Client);
 
 enum Secret {
     Identity(IdentitySecret),
     Kem(SecretBundle),
-    /// Empty once `lp_pet_chains` or `lp_pet_server_key_new` took the key.
+    /// `k_AB` or `k_C`, kinds 3 and 5. Empty once `lp_pet_chains`, `lp_pet_client_renew` or
+    /// `lp_pet_server_key_new` took the key.
     Key(Option<PairKey>),
     Server(ServerKey),
 }
@@ -48,12 +65,12 @@ enum Secret {
 pub const LP_SECRET_IDENTITY: u8 = 1;
 /// Kind of a secret: the secret of a KEM key pair.
 pub const LP_SECRET_KEM: u8 = 2;
-/// Kind of a secret: the pair key `k_AB` from a key exchange of purpose `LP_PURPOSE_PEER` (its export, 36
-/// bytes) or from another channel (32 bytes).
+/// Kind of a secret: the pair key `k_AB` from a key exchange of purpose `LP_PURPOSE_PEER` (its export, 37
+/// bytes) or from another channel (32 bytes, through `lp_secret_from_channel`).
 pub const LP_SECRET_KEY: u8 = 3;
 /// Kind of a secret: the daily server key of the equality test.
 pub const LP_SECRET_SERVER_KEY: u8 = 4;
-/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, its export, 37 bytes.
+/// Kind of a secret: the key `k_C` from a key exchange of purpose `LP_PURPOSE_SERVER`, its export, 85 bytes.
 pub const LP_SECRET_SERVER_EXCHANGE_KEY: u8 = 5;
 
 /// Purpose of a key exchange: two parties agree on a pair key.
@@ -72,7 +89,7 @@ pub const LP_PEER_DIGITS: u8 = 3;
 pub const LP_PEER_PIN: u8 = 4;
 
 /// Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
-/// chain keys and must be the same on both sides. `min_interval_s` is at least `slot_s`. `allow_unverified` is
+/// chain keys and must be the same on both sides. `min_interval_s` is a whole multiple of `slot_s`. `allow_unverified` is
 /// 1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2).
 #[repr(C)]
 pub struct lp_pet_config {
@@ -114,9 +131,10 @@ unsafe fn server_key<'a>(handle: *const lp_secret) -> Result<&'a ServerKey, Erro
     }
 }
 
-/// Hands a clone of the key in `handle` to `f` and empties the handle only if `f` succeeds, so a failed call
-/// leaves the key where it was. The clone avoids the plain `[u8; 32]` copy that an export would leave on the
-/// stack. A handle whose key was already taken is `Malformed`.
+/// Hands a copy of the key in `handle` to `f` and empties the handle only if `f` succeeds, so a failed call
+/// leaves the key where it was. `PairKey` cannot be cloned, so the copy goes through its export, which erases
+/// its heap buffer; reading it back may leave the 32 key bytes on the stack. A handle whose key was already
+/// taken is `Malformed`.
 unsafe fn take_key<T>(
     handle: *mut lp_secret,
     f: impl FnOnce(PairKey) -> Result<T, Error>,
@@ -126,9 +144,60 @@ unsafe fn take_key<T>(
         Some(_) => return Err(Error::InvalidKey),
         None => return Err(Error::Malformed),
     };
-    let out = f(slot.as_ref().ok_or(Error::Malformed)?.clone())?;
-    drop(slot.take());
+    let out = f(PairKey::from_bytes(
+        &slot.as_ref().ok_or(Error::Malformed)?.export(),
+    )?)?;
+    // Drops the key in place, which erases it. `Option::take` would move it out and leave the bytes behind.
+    *slot = None;
     Ok(out)
+}
+
+/// Moves the value out of `slot` and erases the bytes it leaves behind. `Option::take` copies the value and
+/// only writes the tag, so the secret would stay in the handle's memory.
+fn take_erased<T>(slot: &mut Option<T>) -> Option<T> {
+    let p: *mut Option<T> = slot;
+    // SAFETY: `p` comes from a unique reference. The value is read once, the old bytes are overwritten as
+    // `MaybeUninit`, for which zeroes are valid, and `None` is written before `slot` is used again, so the
+    // value is never dropped twice.
+    unsafe {
+        let value = ptr::read(p);
+        zeroize::zeroize_flat_type(p.cast::<MaybeUninit<Option<T>>>());
+        ptr::write(p, None);
+        value
+    }
+}
+
+/// Drops the value of a handle and erases the whole heap block before it is freed. Dropping erases the secret
+/// fields, but the block also holds the padding of the enum, into which `Box::new` copied whatever stood on the
+/// stack next to the value, older copies of the secret among them.
+///
+/// # Safety
+///
+/// `p` comes from `Box::into_raw` and is not used afterwards.
+unsafe fn free_erased<T>(p: *mut T) {
+    // SAFETY: the caller hands over the box. The value is dropped once, then the block is treated as
+    // `MaybeUninit<T>`, which has the layout of `T` and allows zeroes, erased and freed without a second drop.
+    unsafe {
+        ptr::drop_in_place(p);
+        let p = p.cast::<MaybeUninit<T>>();
+        zeroize::zeroize_flat_type(p);
+        drop(Box::from_raw(p));
+    }
+}
+
+/// Moves the value out of `boxed` and erases the heap block before it is freed. `*boxed` would free it with
+/// the secret still in it.
+fn unbox_erased<T>(boxed: Box<T>) -> T {
+    let p = Box::into_raw(boxed);
+    // SAFETY: `p` owns an initialized `T`. After the read the block is treated as `MaybeUninit<T>`, which has
+    // the layout of `T`, is erased and freed without dropping the value a second time.
+    unsafe {
+        let value = ptr::read(p);
+        let p = p.cast::<MaybeUninit<T>>();
+        zeroize::zeroize_flat_type(p);
+        drop(Box::from_raw(p));
+        value
+    }
 }
 
 unsafe fn pair_key<'a>(handle: *const lp_secret) -> Result<&'a PairKey, Error> {
@@ -163,8 +232,18 @@ unsafe fn identity_key(id: *const u8, len: usize) -> Result<IdentityKey, Error> 
     IdentityKey::from_bytes(unsafe { bytes(id, len) }?)
 }
 
-fn position(has_position: bool, lat: f64, lng: f64) -> Option<LatLng> {
-    has_position.then_some(LatLng { lat, lng })
+/// A flag of the C ABI: 0 or 1. Any other byte is `InvalidConfig`. The ABI takes no `bool`, because a C
+/// `bool` with another bit pattern would be undefined behaviour in Rust.
+fn flag(value: u8) -> Result<bool, Error> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::InvalidConfig),
+    }
+}
+
+fn position(has_position: u8, lat: f64, lng: f64) -> Result<Option<LatLng>, Error> {
+    Ok(flag(has_position)?.then_some(LatLng { lat, lng }))
 }
 
 unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
@@ -177,18 +256,26 @@ unsafe fn pet_config(config: *const lp_pet_config) -> Result<PetConfig, Error> {
         canaries: c.canaries,
         not_after_unix_s: c.not_after_unix_s,
         min_interval_s: c.min_interval_s,
-        allow_unverified: match c.allow_unverified {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::InvalidConfig),
-        },
+        allow_unverified: flag(c.allow_unverified)?,
     })
+}
+
+unsafe fn client_ref<'a>(client: *const lp_client) -> Result<&'a Client, Error> {
+    unsafe { client.as_ref() }
+        .map(|c| &c.0)
+        .ok_or(Error::Malformed)
+}
+
+unsafe fn client_mut<'a>(client: *mut lp_client) -> Result<&'a mut Client, Error> {
+    unsafe { client.as_mut() }
+        .map(|c| &mut c.0)
+        .ok_or(Error::Malformed)
 }
 
 // secrets
 
 /// Loads a secret that [`lp_secret_export`] returned. `kind` is one of the `LP_SECRET_` values, any other
-/// value gives `InvalidConfig` (2). An exported key (37 bytes) carries its purpose, whether its peer was
+/// value gives `InvalidConfig` (2). An exported key (37 bytes, 85 for `k_C`) carries its purpose, whether its peer was
 /// verified and its role; `kind` must name the same purpose, `LP_SECRET_KEY` for `k_AB` and
 /// `LP_SECRET_SERVER_EXCHANGE_KEY` for `k_C`, otherwise `InvalidKey` (5). A pair key from another channel
 /// comes in through [`lp_secret_from_channel`].
@@ -237,12 +324,8 @@ pub unsafe extern "C" fn lp_secret_from_channel(
     secret_out: *mut *mut lp_secret,
 ) -> i32 {
     run(|| unsafe {
+        let drew_key = flag(drew_key)?;
         required(&[secret_out.cast()])?;
-        let drew_key = match drew_key {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::InvalidConfig),
-        };
         secret_out.write(key_handle(PairKey::from_channel(*array(key)?, drew_key)));
         Ok(())
     })
@@ -270,7 +353,7 @@ pub unsafe extern "C" fn lp_secret_export(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_secret_free(secret: *mut lp_secret) {
     if !secret.is_null() {
-        drop(unsafe { Box::from_raw(secret) });
+        unsafe { free_erased(secret) };
     }
 }
 
@@ -328,6 +411,22 @@ pub unsafe extern "C" fn lp_identity_verify_bundle(
     })
 }
 
+/// The id of a signed bundle, 48 bytes: SHA-384 of the signed key without its two signatures. It names the
+/// key, for example in a revocation list. The call reads only the format and checks no signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_identity_bundle_id(
+    signed_bundle: *const u8,
+    signed_len: usize,
+    id_out: *mut u8,
+) -> i32 {
+    run(|| unsafe {
+        required(&[id_out.cast_const().cast()])?;
+        let id = SignedBundle::from_bytes(bytes(signed_bundle, signed_len)?)?.id();
+        ptr::copy_nonoverlapping(id.as_ptr(), id_out, id.len());
+        Ok(())
+    })
+}
+
 /// SHA-384 of the identity key, 48 bytes. The content of the QR code that the peer scans.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_identity_fingerprint(
@@ -380,17 +479,19 @@ pub unsafe extern "C" fn lp_identity_own_digits(
 }
 
 /// Checks a peer's identity key against the fingerprint pinned at an earlier exchange and writes the
-/// fingerprint to store. Without a pin (`has_pinned` false, `pinned` may then be null) the key is pinned
-/// now. Gives `KeyChanged` (14) if the key differs from the pin.
+/// fingerprint to store. Without a pin (`has_pinned` 0, `pinned` may then be null) the key is pinned
+/// now. `has_pinned` is 0 or 1, another value gives `InvalidConfig` (2). Gives `KeyChanged` (14) if the key
+/// differs from the pin.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_identity_check_pin(
-    has_pinned: bool,
+    has_pinned: u8,
     pinned: *const u8,
     peer_id: *const u8,
     peer_len: usize,
     fingerprint_out: *mut u8,
 ) -> i32 {
     run(|| unsafe {
+        let has_pinned = flag(has_pinned)?;
         required(&[fingerprint_out.cast_const().cast()])?;
         let pinned = if has_pinned {
             Some(*array::<48>(pinned)?)
@@ -428,9 +529,10 @@ struct Parties<'a> {
     peer_signed: SignedBundle,
 }
 
-/// The peer as `peer_kind` says it was checked. An unknown kind is `InvalidConfig`; a proof of the wrong
-/// length or not UTF-8, or a proof for an unverified peer, is `Malformed`. A proof that does not match the key
-/// is `KeyChanged`. Nothing falls back to unverified.
+/// The peer as `peer_kind` says it was checked. An unknown kind is `InvalidConfig`; a QR or pin proof that is
+/// not 48 bytes, a digits proof that is not UTF-8, or a proof for an unverified peer, is `Malformed`. A proof
+/// that does not match the key, and digits of the wrong length, are `KeyChanged`. Nothing falls back to
+/// unverified.
 unsafe fn peer(
     kind: u8,
     id: *const u8,
@@ -591,7 +693,7 @@ pub unsafe extern "C" fn lp_ake_respond(
     })
 }
 
-/// A, step 4. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, or
+/// A, steps 4 to 6. `key_out` receives the agreed key as a secret of the kind `LP_SECRET_KEY`, or
 /// `LP_SECRET_SERVER_EXCHANGE_KEY` for the purpose `LP_PURPOSE_SERVER`, `pair_id_out` the
 /// 16 bytes of the identifier of the pair.
 ///
@@ -614,10 +716,10 @@ pub unsafe extern "C" fn lp_ake_finish(
         if !matches!(state.0, Some(Side::Init(_))) {
             return Err(Error::Malformed);
         }
-        let Some(Side::Init(init)) = state.0.take() else {
+        let Some(Side::Init(init)) = take_erased(&mut state.0) else {
             return Err(Error::Malformed);
         };
-        let (key, pair_id, confirm) = ake::finish(*init, &resp)?;
+        let (key, pair_id, confirm) = ake::finish(unbox_erased(init), &resp)?;
         key_out.write(key_handle(key));
         ptr::copy_nonoverlapping(pair_id.as_ptr(), pair_id_out, 16);
         confirm_msg_out.write(buffer(confirm.as_bytes()));
@@ -625,7 +727,7 @@ pub unsafe extern "C" fn lp_ake_finish(
     })
 }
 
-/// B, step 5. `key_out`, `pair_id_out` and the use of the state as in `lp_ake_finish`.
+/// B, end of step 6. `key_out`, `pair_id_out` and the use of the state as in `lp_ake_finish`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_confirm(
     state: *mut lp_ake_state,
@@ -641,7 +743,7 @@ pub unsafe extern "C" fn lp_ake_confirm(
         if !matches!(state.0, Some(Side::Resp(_))) {
             return Err(Error::Malformed);
         }
-        let Some(Side::Resp(resp)) = state.0.take() else {
+        let Some(Side::Resp(resp)) = take_erased(&mut state.0) else {
             return Err(Error::Malformed);
         };
         let (key, pair_id) = ake::confirm(resp, &confirm)?;
@@ -654,7 +756,7 @@ pub unsafe extern "C" fn lp_ake_confirm(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_ake_state_free(state: *mut lp_ake_state) {
     if !state.is_null() {
-        drop(unsafe { Box::from_raw(state) });
+        unsafe { free_erased(state) };
     }
 }
 
@@ -749,9 +851,13 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
 /// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
 /// `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
-/// `previous` that never sent a batch, such as the asking chain, or one with another `side_m` or `slot_s`,
-/// and a key of purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). On an error, for example
-/// `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was.
+/// `previous` that is an asking chain, never sent a batch or has another `side_m` or `slot_s`, and a key of
+/// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). Each chain keeps its role: `lp_pet_responder_batch`
+/// refuses the asking chain, `lp_pet_initiator_batch` and `lp_pet_finish` the responding one, with
+/// `InvalidConfig` (2). On an error, for example
+/// `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was. A `previous` after its end, from
+/// an earlier renewal or its own end, gives `Expired` (11): run the new key exchange before the end of the
+/// chains.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chains(
     k_ab: *mut lp_secret,
@@ -855,32 +961,33 @@ pub unsafe extern "C" fn lp_pet_chain_import(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_chain_free(chain: *mut lp_chain) {
     if !chain.is_null() {
-        drop(unsafe { Box::from_raw(chain) });
+        unsafe { free_erased(chain) };
     }
 }
 
-/// B. `server_key` is B's server key of today. With `has_position` the batch holds the own sticky cell of
-/// `lat` and `lng`, without it a value that matches nothing. Upload on a fixed schedule, never because the
+/// B. `server_key` is B's server key of today. With `has_position` 1 the batch holds the own sticky cell of
+/// `lat` and `lng`, with 0 a value that matches nothing; another value gives `InvalidConfig` (2). Upload on a fixed schedule, never because the
 /// position changed. The call moves the chain to the next counter and erases the chain key of this run, so
 /// the batch cannot be created again: keep it until it is sent. `RunTampered` (16) on a tampered chain,
-/// `Expired` (11) after the end of the chain or with a key of another day, `TooSoon` (13) within the minimum
+/// `InvalidConfig` (2) for an asking chain, `Expired` (11) after the end of the chain or with a key of another day, `TooSoon` (13) within the minimum
 /// interval. On an error the chain stays as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_responder_batch(
     chain: *mut lp_chain,
     server_key: *const lp_secret,
-    has_position: bool,
+    has_position: u8,
     lat: f64,
     lng: f64,
     now_unix_s: u64,
     batch_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
+        let p = position(has_position, lat, lng)?;
         required(&[batch_out.cast()])?;
         let batch = pet::responder_batch(
             chain_key_mut(chain)?,
             self::server_key(server_key)?,
-            position(has_position, lat, lng),
+            p,
             now_unix_s,
         )?;
         batch_out.write(buffer(batch.as_bytes()));
@@ -888,26 +995,28 @@ pub unsafe extern "C" fn lp_pet_responder_batch(
     })
 }
 
-/// A. Advance the chain to B's counter first. `server_key` is A's server key of today. Without
-/// `has_position` the batch holds padding only and has the same size. A counter gives one batch: a second
+/// A. Advance the chain to B's counter first. `server_key` is A's server key of today. With `has_position`
+/// 0 the batch holds padding only and has the same size; `has_position` as in `lp_pet_responder_batch`. A counter gives one batch: a second
 /// call gives `StaleCounter` (8). The chain stays at this counter until `lp_pet_finish` has read the answer.
-/// `RunTampered` (16) and `Expired` (11) as in `lp_pet_responder_batch`.
+/// `InvalidConfig` (2) for a responding chain, `RunTampered` (16) and `Expired` (11) as in
+/// `lp_pet_responder_batch`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_initiator_batch(
     chain: *mut lp_chain,
     server_key: *const lp_secret,
-    has_position: bool,
+    has_position: u8,
     lat: f64,
     lng: f64,
     now_unix_s: u64,
     batch_out: *mut lp_buffer,
 ) -> i32 {
     run(|| unsafe {
+        let p = position(has_position, lat, lng)?;
         required(&[batch_out.cast()])?;
         let batch = pet::initiator_batch(
             chain_key_mut(chain)?,
             self::server_key(server_key)?,
-            position(has_position, lat, lng),
+            p,
             now_unix_s,
         )?;
         batch_out.write(buffer(batch.as_bytes()));
@@ -917,7 +1026,9 @@ pub unsafe extern "C" fn lp_pet_initiator_batch(
 
 /// Server: keeps a batch from B. `b_key` is the server key of the account that holds B's role, advanced to
 /// `at_unix_s`, the server's clock. `state` is empty before the first batch. `AuthFailed` (15) for a wrong
-/// tag, `Expired` (11) for a key day out of grace, `StaleCounter` (8) for a counter that is not larger.
+/// tag, `Expired` (11) for a key day that is neither today, nor yesterday within the grace, nor tomorrow within
+/// the last 300 s before midnight UTC (a device clock that runs ahead), `StaleCounter` (8) for a counter that is
+/// not larger.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_store(
     b_key: *const lp_secret,
@@ -940,8 +1051,9 @@ pub unsafe extern "C" fn lp_pet_server_store(
 
 /// Server: answers a batch from A and uses up the batch from B. `a_key` is the server key of A's account,
 /// advanced to `at_unix_s`; the state holds the `r_i` of B's batch from `lp_pet_server_store`. A batch from B
-/// that arrived more than `max_age_s` seconds before gives `Expired` (11). Save `state_out` before the answer goes out, and only if the stored state
-/// still has the revision of `state` (`lp_pet_server_revision`).
+/// that arrived more than `max_age_s` seconds before gives `Expired` (11); an answer also drops every other
+/// batch of B older than that. Save `state_out` before the answer goes out, and only if the stored state still
+/// has the revision of `state` (`lp_pet_server_revision`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_server_eval(
     a_key: *const lp_secret,
@@ -1004,8 +1116,8 @@ pub unsafe extern "C" fn lp_pet_server_pending(
 
 /// A: `close_out` is true if one of A's candidate cells equals B's cell. A result moves the chain to the next
 /// counter. A failed canary gives `RunTampered` (16), erases the chain key and marks the chain, so every later
-/// call fails the same way: store its export then too. `Malformed` (3) and `StaleCounter` (8) leave the chain
-/// as it was.
+/// call fails the same way: store its export then too. `InvalidConfig` (2) for a responding chain,
+/// `Malformed` (3) and `StaleCounter` (8) leave the chain as it was.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_pet_finish(
     chain: *mut lp_chain,
@@ -1019,6 +1131,189 @@ pub unsafe extern "C" fn lp_pet_finish(
         close_out.write(pet::finish(chain_key_mut(chain)?, &answer)?);
         Ok(())
     })
+}
+
+// client on a fixed schedule
+
+/// Makes a client from the two chains of `lp_pet_chains`, in the order it returns them, and a copy of the
+/// device's server key, which stays in `server_key`. The client keeps its own copy up to date. On success the
+/// chains move into the client: both handles are used up and must still be freed. The same handle twice, or
+/// chains that do not belong to one pair and settings or are swapped, give `Malformed` (3) or
+/// `InvalidConfig` (2), and a `server_key` handle that holds no server key gives `InvalidKey` (5); each
+/// leaves both handles as they were. An app that uploads uses the client; the chain functions stay exported
+/// for tests and other channels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_new(
+    respond: *mut lp_chain,
+    ask: *mut lp_chain,
+    server_key: *const lp_secret,
+    client_out: *mut *mut lp_client,
+) -> i32 {
+    run(|| unsafe {
+        required(&[client_out.cast()])?;
+        // One handle twice would give two mutable references to one chain below.
+        if ptr::eq(respond, ask) {
+            return Err(Error::Malformed);
+        }
+        let copy = |chain| ChainKey::from_bytes(&chain_key(chain)?.export());
+        let chains = (copy(respond)?, copy(ask)?);
+        let key = ServerKey::from_bytes(&self::server_key(server_key)?.export())?;
+        let client = Client::new(chains, key)?;
+        // Dropped in place, which erases them, only once the client exists.
+        drop(take_erased(&mut (*respond).0));
+        drop(take_erased(&mut (*ask).0));
+        client_out.write(handle(lp_client(client)));
+        Ok(())
+    })
+}
+
+/// The batches of the slot of `now_unix_s`: `responder_out` the batch in which this device responds,
+/// `initiator_out` the one in which it asks. Send both, every slot. `has_position` is 1 with a position in
+/// `lat` and `lng` and 0 without one, another value gives `InvalidConfig` (2); the batches have the same
+/// sizes either way. `candidates_dropped_out` is true if the position had more candidate cells than `K`:
+/// the asking batch then holds padding only and cannot match, but must be sent all the same.
+///
+/// The call is all or nothing: on an error the client stays as it was. Store `lp_pet_client_export` before
+/// the batches are sent. `RunTampered` (16) once a canary failed, `Expired` (11) after the end of the chains
+/// or after `lp_pet_client_renew`, also within the slot of the last batch, `TooSoon` (13) before
+/// `lp_pet_client_next_tick` (also for a second call in the same slot).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_tick(
+    client: *mut lp_client,
+    has_position: u8,
+    lat: f64,
+    lng: f64,
+    now_unix_s: u64,
+    responder_out: *mut lp_buffer,
+    initiator_out: *mut lp_buffer,
+    candidates_dropped_out: *mut bool,
+) -> i32 {
+    run(|| unsafe {
+        let p = position(has_position, lat, lng)?;
+        required(&[
+            responder_out.cast(),
+            initiator_out.cast(),
+            candidates_dropped_out.cast_const().cast(),
+        ])?;
+        let out = client_mut(client)?.tick(p, now_unix_s)?;
+        responder_out.write(buffer(out.responder.as_bytes()));
+        initiator_out.write(buffer(out.initiator.as_bytes()));
+        candidates_dropped_out.write(out.candidates_dropped);
+        Ok(())
+    })
+}
+
+/// Reads the server's answer to the own asking batch. `close_out` is true if one of the own candidate cells
+/// equals the peer's cell. Keep the result on the device: nothing the server or the network can see may
+/// depend on it. `RunTampered` (16) if a canary failed: the client refuses every later slot, also after an
+/// export and import. `StaleCounter` (8) for an answer of an earlier slot and `Malformed` (3) for one of
+/// another pair leave the client as it was.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_process(
+    client: *mut lp_client,
+    server_batch: *const u8,
+    len: usize,
+    close_out: *mut bool,
+) -> i32 {
+    run(|| unsafe {
+        required(&[close_out.cast()])?;
+        let answer = ServerBatch::from_bytes(bytes(server_batch, len)?)?;
+        let mut close = false;
+        client_mut(client)?.process(&answer, |c| close = c)?;
+        close_out.write(close);
+        Ok(())
+    })
+}
+
+/// Earliest Unix time at which `lp_pet_client_tick` gives the batches of the next slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_next_tick(
+    client: *const lp_client,
+    next_unix_s_out: *mut u64,
+) -> i32 {
+    run(|| unsafe {
+        required(&[next_unix_s_out.cast_const().cast()])?;
+        next_unix_s_out.write(client_ref(client)?.next_tick_unix_s());
+        Ok(())
+    })
+}
+
+/// `tampered_out` is true once a canary failed. The pair then needs a new key exchange.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_tampered(
+    client: *const lp_client,
+    tampered_out: *mut bool,
+) -> i32 {
+    run(|| unsafe {
+        required(&[tampered_out.cast()])?;
+        tampered_out.write(client_ref(client)?.tampered());
+        Ok(())
+    })
+}
+
+/// The client of the pair after a new key exchange. Takes the pair key out of `k_ab` as `lp_pet_chains`
+/// does, with the responding chain of `client` as `previous`, and copies the client's server key. The new
+/// client keeps the sticky cell and the time of the last batch. On success `client` is used up: every later
+/// `lp_pet_client_tick` on it gives `Expired` (11); free it and delete its stored export. A client after its
+/// end, renewed already or with ended chains, gives `Expired` (11): renew before the end. A client that
+/// never sent a batch, another `side_m` or `slot_s`, and the other errors of `lp_pet_chains` give their code
+/// and leave `client` and `k_ab` as they were; start a client that never sent a batch with
+/// `lp_pet_chains` and `lp_pet_client_new` instead.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_renew(
+    client: *mut lp_client,
+    k_ab: *mut lp_secret,
+    pair_id: *const u8,
+    config: *const lp_pet_config,
+    now_unix_s: u64,
+    client_out: *mut *mut lp_client,
+) -> i32 {
+    run(|| unsafe {
+        required(&[client_out.cast()])?;
+        let pair_id = *array(pair_id)?;
+        let config = pet_config(config)?;
+        let client = client_mut(client)?;
+        let renewed = take_key(k_ab, |k| client.renew(k, pair_id, &config, now_unix_s))?;
+        client_out.write(handle(lp_client(renewed)));
+        Ok(())
+    })
+}
+
+/// Exports the client for the device's key store: both chains and the server key, 309 or 349 bytes. It
+/// holds keys and the device's last cell: store it like a key, on the device only and excluded from backups.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_export(
+    client: *const lp_client,
+    client_bytes_out: *mut lp_buffer,
+) -> i32 {
+    run(|| unsafe {
+        required(&[client_bytes_out.cast()])?;
+        client_bytes_out.write(buffer(&client_ref(client)?.export()));
+        Ok(())
+    })
+}
+
+/// Loads an exported client. The checks of `lp_pet_client_new` apply and give `Malformed` (3).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_import(
+    client_bytes: *const u8,
+    client_len: usize,
+    client_out: *mut *mut lp_client,
+) -> i32 {
+    run(|| unsafe {
+        required(&[client_out.cast()])?;
+        let client = Client::from_bytes(bytes(client_bytes, client_len)?)?;
+        client_out.write(handle(lp_client(client)));
+        Ok(())
+    })
+}
+
+/// Erases and frees a client.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_pet_client_free(client: *mut lp_client) {
+    if !client.is_null() {
+        unsafe { free_erased(client) };
+    }
 }
 
 // binding a pair to its identities on the server
@@ -1153,7 +1448,8 @@ unsafe fn earlier<T>(
 /// to `at_unix_s`. The sender is the identity the account's exchange of purpose `LP_PURPOSE_SERVER`
 /// authenticated (`lp_pet_server_key_peer`).
 ///
-/// Without an earlier registration (`has_earlier` false) `bound_out` is false: store the registration and the
+/// `has_earlier` and `already_bound` are 0 or 1, another value gives `InvalidConfig` (2). Without an
+/// earlier registration (`has_earlier` 0) `bound_out` is false: store the registration and the
 /// sender's fingerprint under its `pair_id` (`lp_pet_registration_pair_id`). With the stored registration of
 /// that `pair_id` and that 48-byte fingerprint (`earlier_sender`), `bound_out` is true once the two senders differ and sent the same content; the other
 /// outputs then hold the `pair_id` and the fingerprints of initiator and responder, otherwise zeros. In
@@ -1168,17 +1464,18 @@ pub unsafe extern "C" fn lp_pet_server_register(
     registration: *const u8,
     registration_len: usize,
     at_unix_s: u64,
-    has_earlier: bool,
+    has_earlier: u8,
     earlier_registration: *const u8,
     earlier_len: usize,
     earlier_sender: *const u8,
-    already_bound: bool,
+    already_bound: u8,
     bound_out: *mut bool,
     pair_id_out: *mut u8,
     initiator_out: *mut u8,
     responder_out: *mut u8,
 ) -> i32 {
     run(|| unsafe {
+        let (has_earlier, already_bound) = (flag(has_earlier)?, flag(already_bound)?);
         required(&[
             bound_out.cast_const().cast(),
             pair_id_out.cast_const().cast(),
@@ -1217,17 +1514,18 @@ pub unsafe extern "C" fn lp_pet_server_claim(
     claim: *const u8,
     claim_len: usize,
     at_unix_s: u64,
-    has_earlier: bool,
+    has_earlier: u8,
     earlier_claim: *const u8,
     earlier_len: usize,
     earlier_sender: *const u8,
-    already_bound: bool,
+    already_bound: u8,
     bound_out: *mut bool,
     pair_id_out: *mut u8,
     initiator_out: *mut u8,
     responder_out: *mut u8,
 ) -> i32 {
     run(|| unsafe {
+        let (has_earlier, already_bound) = (flag(has_earlier)?, flag(already_bound)?);
         required(&[
             bound_out.cast_const().cast(),
             pair_id_out.cast_const().cast(),
@@ -1278,4 +1576,131 @@ pub unsafe extern "C" fn lp_release_verify(
             &identity_key(release_key, key_len)?,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helpers move a value that owns heap memory out exactly once, so Miri sees no double drop or leak.
+    #[test]
+    fn erased_moves_keep_the_value() {
+        let mut slot = Some(vec![7u8; 3]);
+        assert_eq!(take_erased(&mut slot), Some(vec![7; 3]));
+        assert_eq!(slot, None);
+        assert_eq!(take_erased(&mut slot), None);
+        assert_eq!(unbox_erased(Box::new(vec![1u8, 2])), vec![1, 2]);
+        unsafe { free_erased(Box::into_raw(Box::new(Some(vec![3u8; 4])))) };
+    }
+
+    /// A flag of the C ABI is 0 or 1. Any other byte is refused before a pointer is read, so a C caller
+    /// cannot hand in a `bool` that Rust would not accept.
+    #[test]
+    fn a_flag_other_than_0_or_1_is_refused() {
+        let null = ptr::null();
+        let mut buf = lp_buffer {
+            ptr: ptr::null_mut(),
+            len: 0,
+        };
+        let (mut out, mut flag) = ([0u8; 48], false);
+        let (mut id, mut first, mut second) = ([0u8; 16], [0u8; 48], [0u8; 48]);
+        unsafe {
+            assert_eq!(lp_identity_check_pin(2, null, null, 0, out.as_mut_ptr()), 2);
+            for batch in [lp_pet_responder_batch, lp_pet_initiator_batch] {
+                assert_eq!(
+                    batch(ptr::null_mut(), ptr::null(), 2, 0.0, 0.0, 0, &mut buf),
+                    2
+                );
+            }
+            for register in [lp_pet_server_register, lp_pet_server_claim] {
+                for (has_earlier, already_bound) in [(2, 0), (0, 2), (255, 1)] {
+                    let code = register(
+                        ptr::null(),
+                        null,
+                        0,
+                        0,
+                        has_earlier,
+                        null,
+                        0,
+                        null,
+                        already_bound,
+                        &mut flag,
+                        id.as_mut_ptr(),
+                        first.as_mut_ptr(),
+                        second.as_mut_ptr(),
+                    );
+                    assert_eq!(code, 2);
+                }
+            }
+            let mut client = ptr::null_mut();
+            assert_eq!(
+                lp_pet_client_tick(
+                    ptr::null_mut(),
+                    2,
+                    0.0,
+                    0.0,
+                    0,
+                    &mut buf,
+                    &mut buf,
+                    &mut flag
+                ),
+                2
+            );
+            assert_eq!(lp_pet_client_import(null, 0, &mut client), 3);
+        }
+        assert!(buf.ptr.is_null() && !flag);
+    }
+
+    /// The id of a signed bundle is the SHA-384 of the signed part, without the two signatures.
+    #[test]
+    fn the_bundle_id_leaves_out_the_signatures() {
+        let mut bundle = vec![0x11u8; SignedBundle::LEN];
+        bundle[..3].copy_from_slice(&[2, 1, 2]);
+        let mut id = [0u8; 48];
+        assert_eq!(
+            unsafe { lp_identity_bundle_id(bundle.as_ptr(), bundle.len(), id.as_mut_ptr()) },
+            0
+        );
+        assert_eq!(id, SignedBundle::from_bytes(&bundle).unwrap().id());
+        // Another signature, the same id.
+        *bundle.last_mut().unwrap() ^= 1;
+        let mut again = [0u8; 48];
+        unsafe { lp_identity_bundle_id(bundle.as_ptr(), bundle.len(), again.as_mut_ptr()) };
+        assert_eq!(again, id);
+        let mut untouched = [7u8; 48];
+        assert_eq!(
+            unsafe { lp_identity_bundle_id(bundle.as_ptr(), 10, untouched.as_mut_ptr()) },
+            3
+        );
+        assert_eq!(untouched, [7; 48]);
+        assert_eq!(
+            unsafe { lp_identity_bundle_id(bundle.as_ptr(), bundle.len(), ptr::null_mut()) },
+            3
+        );
+    }
+
+    /// A client cannot be made from one chain handle passed twice: that would give two mutable references
+    /// to one chain. Null handles are refused, and the chains stay in their handles on an error.
+    #[test]
+    fn a_client_needs_two_distinct_chains() {
+        let mut chain = lp_chain(None);
+        let key = lp_secret(Secret::Key(None));
+        let mut client = ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                lp_pet_client_new(&mut chain, &mut chain, &key, &mut client),
+                3
+            );
+            assert_eq!(
+                lp_pet_client_new(ptr::null_mut(), &mut chain, &key, &mut client),
+                3
+            );
+            let mut other = lp_chain(None);
+            assert_eq!(
+                lp_pet_client_new(&mut chain, &mut other, &key, ptr::null_mut()),
+                3
+            );
+        }
+        assert!(client.is_null());
+    }
 }

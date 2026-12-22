@@ -8,8 +8,8 @@
 #
 # The patch number of a release is the time of its commit, so only MAJOR and MINOR can tell a user about a
 # breaking change. This script fails if a commit since the last release is marked as breaking, with `!`
-# before the colon of its subject or with a `BREAKING CHANGE:` footer, and MAJOR.MINOR is still the one of
-# the last release. Raise the version in Cargo.toml first.
+# before the colon of its subject or with a `BREAKING CHANGE:` footer, and the version does not raise MAJOR,
+# or MINOR while MAJOR is 0, over the last release. Raise the version in Cargo.toml first.
 #
 # A commit can break the Rust API without such a mark. So cargo-semver-checks also compares the public API
 # of the crate with the one of the last release. It finds, for example, a changed number of parameters or a
@@ -31,8 +31,22 @@ if [ -z "$last" ] || [ "$last" = "v$version" ]; then
   exit 0
 fi
 base=${last#v}
-if [ "${base%.*}" != "${version%.*}" ]; then
+old_major=${base%%.*}
+old_minor=${base#*.}
+old_minor=${old_minor%%.*}
+new_major=${version%%.*}
+new_minor=${version#*.}
+new_minor=${new_minor%%.*}
+# A breaking change needs a higher major, or a higher minor while the major is 0 (README, "Versions"). Only
+# such a raise ends the check; a lower or an equal version, or a higher minor from 1.0 on, does not.
+if [ "$new_major" -gt "$old_major" ] ||
+  { [ "$new_major" -eq 0 ] && [ "$old_major" -eq 0 ] && [ "$new_minor" -gt "$old_minor" ]; }; then
   exit 0
+fi
+if [ "$new_major" -eq 0 ]; then
+  raise="MINOR"
+else
+  raise="MAJOR"
 fi
 
 # The tag sits one commit above the released commit, so the range holds every commit on main after it.
@@ -41,9 +55,9 @@ breaking=$(
   git log --format=%b "$last..HEAD" | grep -E '^BREAKING[ -]CHANGE: ' || true
 )
 if [ -n "$breaking" ]; then
-  echo "check-breaking.sh: breaking changes since $last, but the version is still ${version%.*}:" >&2
+  echo "check-breaking.sh: breaking changes since $last, but the version $new_major.$new_minor does not raise $raise:" >&2
   echo "$breaking" | sed 's/^/  /' >&2
-  echo "Raise MAJOR or MINOR in Cargo.toml." >&2
+  echo "Raise $raise in Cargo.toml." >&2
   exit 1
 fi
 

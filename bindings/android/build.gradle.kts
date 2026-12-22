@@ -23,6 +23,8 @@ android {
 
     defaultConfig {
         minSdk = 24
+        // Keep rules for the apps that shrink with R8: JNA and the generated binding load by reflection.
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     publishing {
@@ -36,8 +38,6 @@ android {
 val runtimeDependencies = listOf(
     // The generated Kotlin code calls the native library through JNA.
     "net.java.dev.jna:jna:5.19.1@aar",
-    // The generated code marks the parts that need a newer Android version with @RequiresApi.
-    "androidx.annotation:annotation:1.11.0",
 )
 
 dependencies {
