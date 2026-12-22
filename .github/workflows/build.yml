@@ -622,6 +622,10 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.405
+      - name: SDK selection
+        # The runner image also carries a newer SDK, which dotnet would pick and whose workload manifests
+        # conflict with the workload set below.
+        run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable --force
       # The workload set fixes the versions of the iOS and Mac Catalyst workloads. It belongs to the SDK above.
       - run: dotnet workload install ios maccatalyst --version 10.0.405.2
       - name: Pack
