@@ -168,7 +168,8 @@ pub(crate) fn encapsulate(key_bytes: &[u8]) -> Result<([u8; KEM_LEN], Zeroizing<
     let k_e = ecdh(&ephemeral, key.point.as_affine());
 
     // The crate takes a generator that cannot fail, so a failure of the operating system's generator in
-    // this call is a panic. The scalar above comes from the same source, with the error handled.
+    // this call is a panic; the C ABI catches it and returns `Internal`. The scalar above comes from the same
+    // source, with the error handled.
     let (c_m, k_m) = key.mlkem.encapsulate_with_rng(&mut UnwrapErr(SysRng));
     let k_m = Zeroizing::new(k_m);
 

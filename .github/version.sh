@@ -30,7 +30,9 @@ esac
 version="$base.$stamp$suffix"
 
 if [ "${1:-}" = --apply ]; then
-  sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+  # No sed -i: BSD sed on the macOS runners takes its argument as a backup suffix.
+  sed "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml > Cargo.toml.new
+  mv Cargo.toml.new Cargo.toml
   # Changes only the entries of the workspace packages in Cargo.lock.
   cargo update --workspace --quiet
 fi

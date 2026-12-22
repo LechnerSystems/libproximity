@@ -14,6 +14,8 @@ categories = ["cryptography", "science::geo"]
 default = []
 # Layer 3 (roadmap 0.3): hybrid key exchange, signatures, private equality test, release signatures.
 pairing = ["dep:ml-kem", "dep:ml-dsa", "dep:p384", "dep:sha3", "dep:hmac", "dep:sha2", "dep:zeroize", "dep:getrandom", "dep:subtle"]
+# The attack test suite (module `harness`), for tests against an application. Not needed in a release build.
+harness = []
 
 [dependencies]
 geoconvert = "=1.0.2"
@@ -26,6 +28,10 @@ sha2 = { version = "=0.11.3", optional = true, features = ["zeroize"] }
 zeroize = { version = "1.9.2", optional = true }
 getrandom = { version = "0.4.4", optional = true, features = ["sys_rng"] }
 subtle = { version = "=2.6.1", optional = true }
+
+[[test]]
+name = "harness_reference"
+required-features = ["harness"]
 
 [[example]]
 name = "release"

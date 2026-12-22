@@ -61,7 +61,7 @@ The core is a Rust crate with no network or database access. It only computes: t
 | `bands` | Server | Convert the distance between two cell centres into a coarse band |
 | `limits` | Server | Detect implausible movements and query series, return a decision |
 | `pairing` | Client, server | Signatures, authenticated hybrid key exchange, and private equality test after Narayanan et al. |
-| `harness` | Development, CI | Run attack scenarios against any location API |
+| `harness` | Development, CI | Run attack scenarios against any location API, behind the Cargo feature `harness` |
 
 The bindings for .NET, Kotlin, Swift, Node.js and WebAssembly wrap the same crate. The public interface uses only numbers, strings, byte arrays and opaque handles for secret keys, so every wrapper stays thin.
 
@@ -89,7 +89,7 @@ R is 6,378,137 m, the semi-major axis of WGS 84. The value holds for the sphere,
 
 ### Bands and order
 
-The application sets the band limits B. The library ships no default values. The lowest limit must not be smaller than the cell size.
+The application sets the band limits B. The library ships no default values. The lowest limit must not be smaller than the cell size. A limit should lie at least 1 % away from every multiple of the cell size. The distance is measured between cell centres on a sphere of radius R, while the grid is laid out in UTM metres, so the distance of two cells that touch is not exactly the cell size and differs with direction and latitude. At a limit equal to the cell size, the direct neighbours of a cell can therefore fall into band 0 or band 1 depending on the direction. With 10 km cells and a limit of 10,000 m, the cell 33UXP04 (Vienna) has its east neighbour at 9,984 m in band 0 and its north neighbour at 10,014 m in band 1.
 
 The library returns only the band. Within a band, the application must not sort by distance. The study shows for Grindr that sorting alone reveals the distance.
 
@@ -241,7 +241,7 @@ The paper shows the following properties for one instance of this protocol:
 - Someone who lies about their own location can try guesses. For this, the paper refers to the limited query rate. A batch gives A K guesses per run.
 - If a party crosses a cell boundary, a nearby peer can observe that and infer closeness to the boundary. According to the paper, this cannot be eliminated.
 
-The protocol needs no public-key cryptography. It needs only the PRF and arithmetic modulo p. According to the paper, the connection between client and server must use authenticated encryption. That is a duty of the application, because the library has no network code. TLS 1.3 per RFC 9846 with the hybrid group SecP384r1MLKEM1024 per RFC 10024 is recommended. The group cannot be enforced everywhere. In the browser, the application does not choose it. The hexagonal grid of layer 3 is independent of the MGRS grid of layer 1.
+The protocol needs no public-key cryptography. It needs only the PRF and arithmetic modulo p. According to the paper, the connection between client and server must use authenticated encryption. That is a duty of the application, because the library has no network code. TLS 1.3 per RFC 9846 with the hybrid group SecP384r1MLKEM1024 per RFC 10024 is recommended, although the IANA registry of TLS supported groups lists the group with "Recommended: N" (status of 2026-11-05). The group cannot be enforced everywhere. In the browser, the application does not choose it. The hexagonal grid of layer 3 is independent of the MGRS grid of layer 1.
 
 ### Sticky cells in layer 3
 
@@ -318,7 +318,7 @@ The server keeps one `PetServerState` per `pair_id` and direction. Each batch of
 - **Stale replica:** A replica that lags behind returns a state from before the last answer. The conditional write then fails, as long as it goes to the primary.
 - **Rollback or restore:** A database that is rolled back or restored from a backup brings answered batches back, and the revision cannot show that. After a restore the application retires every pair whose state could have changed since the backup: it discards the state, refuses further batches for that `pair_id`, and both parties run a new key exchange.
 
-The server also stores when each batch of B arrived and answers it only up to a maximum age `max_age_s` that the application sets. There is no default value. A peer therefore cannot test against an old position or save up batches: the state holds up to 32 open batches, and without the limit A could work through them later in one burst. With the client, `max_age_s` must be at least `2 · min_interval_s` (section The client). `server_store` computes the `r_i` of a batch with B's key of its day when the batch arrives and keeps them in the state until the answer. The answer therefore needs no day key, and `max_age_s` does not depend on `grace_s`. On success `server_eval` also drops every open batch of B that arrived more than `max_age_s` seconds ago, so the `r_i` of batches that can no longer be answered leave the state. A restored state also yields nothing once its batches are older than this age. The revision, the arrival time and the maximum age are the project's own definitions.
+The server also stores when each batch of B arrived and answers it only up to a maximum age `max_age_s` that the application sets. There is no default value. A peer therefore cannot test against an old position or save up batches: the state holds up to 32 open batches, and without the limit A could work through them later in one burst. With the client, `max_age_s` must be at least `2 · min_interval_s` (section The client). `server_store` computes the `r_i` of a batch with B's key of its day when the batch arrives and keeps them in the state until the answer. The answer therefore needs no day key, and `max_age_s` does not depend on `grace_s`. On success `server_eval` also drops every open batch of B that arrived more than `max_age_s` seconds ago, so the `r_i` of batches that can no longer be answered leave the state. A restored state also yields nothing once its batches are older than this age. The age is `at_unix_s` minus the arrival time, and it is 0 if the clock is earlier than the arrival time. If the server clock jumps back by t seconds, a batch therefore stays valid t seconds longer than `max_age_s`. The server refuses a clock that is far behind the newest time it has written; the reference server does so beyond 300 s (`ClockBehind`). The revision, the arrival time and the maximum age are the project's own definitions.
 
 ### Query budget
 
@@ -1023,7 +1023,7 @@ A changed message or storage format gets a new version byte. It also gets new do
 | `SignatureInvalid` | 9 | One of the two signatures is invalid |
 | `UnsupportedSuite` | 10 | Unknown suite byte |
 | `Expired` | 11 | The signed key is not yet valid or no longer valid, B's batch is older than the maximum age, a chain is used after its end, a batch's day is none of the current day, the previous day within the grace period, and the next day in the last 300 s before midnight UTC, or a server key moves more than 400 days |
-| `Internal` | 12 | A defect inside the library, such as a cell centre that cannot be converted. The C ABI returns it when a function panics |
+| `Internal` | 12 | A defect inside the library, such as a cell centre that cannot be converted. The C ABI returns it when a function panics, including the panic of an ML-KEM encapsulation when the operating system delivers no random values (section Random numbers) |
 | `TooSoon` | 13 | A chain gives a second batch within its minimum interval, or the client is called before `Client::next_tick_unix_s` |
 | `KeyChanged` | 14 | A peer's identity key differs from the pinned fingerprint, or a scanned fingerprint or typed digits do not match the key |
 | `AuthFailed` | 15 | The tag of a batch, registration or claim does not match the sender's key, a sender that the registration or claim does not name, or a `pair_id` that is already bound |

@@ -30,11 +30,13 @@
 //! `pairing`) the private proximity test. The programs in `examples/` show both as an application uses
 //! them: `nearby.rs` for layers 1 and 2, `pairing.rs` for layer 3.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod bands;
 mod error;
 pub mod grid;
+#[cfg(feature = "harness")]
 pub mod harness;
 pub mod limits;
 #[cfg(feature = "pairing")]

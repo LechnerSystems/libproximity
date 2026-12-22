@@ -10,6 +10,8 @@
 //!
 //! Run it only against your own systems or with the operator's permission, and only with your own
 //! test accounts.
+//!
+//! The module sits behind the Cargo feature `harness`, so an application does not ship it.
 
 use crate::Error;
 use crate::grid::{Cell, EARTH_RADIUS_M, Grid, LatLng, destination, haversine_m};

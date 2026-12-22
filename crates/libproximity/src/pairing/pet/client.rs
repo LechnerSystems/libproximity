@@ -154,6 +154,8 @@ impl Client {
     /// The client of the pair after a new key exchange: [`super::chains`] with the new pair key and the chain
     /// in which this client responds as `previous`, and this client's server key. The new client keeps the
     /// sticky cell and the time of the last batch, so its schedule goes on without a gap or an extra batch.
+    /// `k_ab` must come from a new key exchange with the same peer; the library cannot check that (see
+    /// [`super::chains`]).
     ///
     /// On success this client is used up: its responding chain ends at `now_unix_s` and every later
     /// [`Client::tick`] fails with `Expired`. Drop it and delete its stored export. On an error it stays as it

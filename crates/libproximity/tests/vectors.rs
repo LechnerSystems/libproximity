@@ -248,17 +248,25 @@ impl Json {
     }
 }
 
-fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/v2")
+/// The vectors, or `None` in the packaged crate, which does not ship them. In the Git checkout a missing
+/// directory still fails the tests.
+fn dir() -> Option<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join("test-vectors/v2");
+    if !dir.exists() && !root.join(".git").exists() {
+        eprintln!("test-vectors/v2 not found outside the repository, skipped");
+        return None;
+    }
+    Some(dir)
 }
 
-fn load(name: &str) -> Json {
-    let bytes = std::fs::read(dir().join(name)).unwrap();
+fn load(name: &str) -> Option<Json> {
+    let bytes = std::fs::read(dir()?.join(name)).unwrap();
     let mut parser = Parser { s: &bytes, at: 0 };
     let json = parser.value();
     parser.ws();
     assert_eq!(parser.at, bytes.len(), "{name}: trailing bytes");
-    json
+    Some(json)
 }
 
 /// The server key from the export of `k_C` (format version 4: purpose `Server`, unverified, initiator) with
@@ -297,7 +305,8 @@ fn asking_chain(v: &Json, start: &str) -> ChainKey {
 
 #[test]
 fn every_file_is_checked() {
-    let mut names: Vec<String> = std::fs::read_dir(dir())
+    let Some(dir) = dir() else { return };
+    let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -307,7 +316,7 @@ fn every_file_is_checked() {
 
 #[test]
 fn chain() {
-    let v = load("chain.json");
+    let Some(v) = load("chain.json") else { return };
     v.fields(&[
         "description",
         "k_ab",
@@ -350,7 +359,9 @@ fn chain() {
 
 #[test]
 fn server_key_ratchet() {
-    let v = load("server_key.json");
+    let Some(v) = load("server_key.json") else {
+        return;
+    };
     v.fields(&[
         "description",
         "k_c",
@@ -476,7 +487,9 @@ fn server_and_finish(v: &Json, from_b: &ResponderBatch, question: &InitiatorBatc
 
 #[test]
 fn batch_run() {
-    let v = load("batch_run.json");
+    let Some(v) = load("batch_run.json") else {
+        return;
+    };
     let mut fields = RUN_FIELDS.to_vec();
     fields.extend([
         "salt",
@@ -520,7 +533,9 @@ fn batch_run() {
 
 #[test]
 fn position_run() {
-    let v = load("position_run.json");
+    let Some(v) = load("position_run.json") else {
+        return;
+    };
     let mut fields = RUN_FIELDS.to_vec();
     fields.extend([
         "responder_position",
@@ -617,7 +632,7 @@ fn sha3(parts: &[&[u8]]) -> [u8; 32] {
 
 #[test]
 fn ake_and_registration() {
-    let v = load("ake.json");
+    let Some(v) = load("ake.json") else { return };
     v.fields(&[
         "description",
         "kdf",
@@ -699,7 +714,9 @@ fn ecdsa_verifies(id: &identity::IdentityKey, input: &[u8], signature: &[u8]) {
 
 #[test]
 fn signatures() {
-    let v = load("signatures.json");
+    let Some(v) = load("signatures.json") else {
+        return;
+    };
     v.fields(&["description", "identity_secret", "bundle", "release"]);
     let secret = IdentitySecret::from_bytes(&v["identity_secret"].hex()).unwrap();
     let id = secret.public_key().unwrap();
@@ -761,7 +778,9 @@ fn signatures() {
 
 #[test]
 fn layer_2_formats() {
-    let v = load("formats.json");
+    let Some(v) = load("formats.json") else {
+        return;
+    };
     v.fields(&["description", "sticky_cell", "limit_state"]);
     let s = v["sticky_cell"].fields(&[
         "precision_m",

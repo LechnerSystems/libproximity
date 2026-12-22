@@ -205,7 +205,8 @@ impl core::fmt::Debug for ChainKey {
     }
 }
 
-/// Starts one chain per direction and consumes the pair key. Returns the chain in which this side responds
+/// Starts one chain per direction and consumes the pair key, which cannot be cloned, so no copy of it is left
+/// behind. Returns the chain in which this side responds
 /// and the one in which it asks. The role comes from the key ([`PairKey::initiator`]): the initiator responds
 /// in direction `0x00` and asks in `0x01`, the other side the other way round. Each chain keeps its role:
 /// [`responder_batch`] refuses the asking chain, [`initiator_batch`] and [`finish`] the responding one, with
@@ -222,6 +223,10 @@ impl core::fmt::Debug for ChainKey {
 /// cell without the margin and without the minimum interval, and a peer that forces new key exchanges could
 /// see the cell flip at a border each time. A time or slot after `now_unix_s`, from a clock that jumped
 /// ahead, is cut back to `now_unix_s`, so a new key exchange heals such a jump.
+///
+/// `previous` must come from the same pair, with the same peer. The library cannot check that: each key
+/// exchange gives a new `pair_id`, and a chain keeps no identity of its peer. A chain of another pair would
+/// hand that pair's sticky cell and time of the last batch to this one.
 ///
 /// On success `previous` is used up: it ends at `now_unix_s`, and every later call on it fails with
 /// `Expired`, so the peer gets one budget per pair and not one per chain. Delete its stored export too; an

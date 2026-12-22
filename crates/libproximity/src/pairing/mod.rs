@@ -66,8 +66,14 @@ const TYPE_PAIR_KEY: u8 = 0x19;
 /// A 256-bit symmetric key: the pair key `k_AB` or the key `k_C` a client shares with the server. The key
 /// carries its [`Purpose`](ake::Purpose): [`pet::chains`] takes only a `Peer` key and
 /// [`pet::ServerKey::new`] only a `Server` key, so the key the server knows never becomes a pair key.
-/// Erased when dropped. It leaves the library only through [`PairKey::export`]. A clone is erased on its own.
-#[derive(Clone)]
+/// Erased when dropped. It leaves the library only through [`PairKey::export`]. It cannot be cloned, so
+/// [`pet::chains`] and [`pet::ServerKey::new`], which consume it, leave no copy behind:
+///
+/// ```compile_fail
+/// fn copy(key: &libproximity::pairing::PairKey) -> libproximity::pairing::PairKey {
+///     key.clone()
+/// }
+/// ```
 pub struct PairKey {
     key: Zeroizing<[u8; 32]>,
     purpose: ake::Purpose,

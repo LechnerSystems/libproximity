@@ -34,7 +34,7 @@ and does not need layer 1.
 | 1 | `grid`, `bands` | MGRS cells of 10 km or 1 km, distance between cell centres, distance bands |
 | 2 | `limits` | Speed rule with lockout, cells per hour, query budget per target, Sybil signal |
 | 3 | `pairing` | Hybrid key exchange (P-384 and ML-KEM-1024), hybrid signatures (ECDSA and ML-DSA-87), private equality test |
-| | `harness` | Attack test suite that an app runs against its own location API |
+| | `harness` | Attack test suite that an app runs against its own location API, behind the Cargo feature `harness` |
 
 Layer 3 and the release signature sit behind the Cargo feature `pairing`.
 
@@ -242,6 +242,10 @@ let band = bands.between(&a, &b)?; // band.index == 1
 
 The app stores only `a.reference()`, here `33UXP04`. Errors are `libproximity::Error`.
 
+Keep every band limit at least 1 % away from a multiple of the cell size. With 10 km cells a limit of exactly
+10,000 m puts the direct neighbours of a cell into band 0 or band 1 depending on the direction: from `33UXP04`
+the east neighbour is 9,984 m away and the north neighbour 10,014 m.
+
 ### C#
 
 ```csharp
@@ -341,8 +345,8 @@ The smoke tests call every function of their language, layers 2 and 3 included:
 ([tests/consumers](tests/consumers)) and runs a call. On `main` and in a release it does the same with the NuGet,
 npm and Android packages on each platform.
 
-To run the attack test suite against your own API, implement `harness::Adapter` in a small Rust program and
-call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
+To run the attack test suite against your own API, enable the Cargo feature `harness`, implement
+`harness::Adapter` in a small Rust program and call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
 sample application that passes and a leaky one that fails. Run the suite only against your own systems or
 with the operator's permission.
 
@@ -402,7 +406,7 @@ manager checks it: compare the installed package file with `SHA384SUMS` by hand.
 | `examples/reference-server` | Server for layer 3 on SQLite, with the schema for PostgreSQL (not tested) |
 | `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
 | `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
-| `test-vectors` | Inputs and expected bytes of every layer 3 format, checked by `crates/libproximity/tests/vectors.rs` |
+| `test-vectors` | Inputs and expected bytes of the layer 3 formats for chains, the key exchange messages, batches, server state and signatures, plus the layer 2 formats they depend on, checked by `crates/libproximity/tests/vectors.rs`. `ConfirmMsg`, `SecretBundle` and `PairKey` have no vector of their own |
 | `PROOFS.md` | Security arguments for the parts of the design that are the project's own |
 
 ## Building and testing

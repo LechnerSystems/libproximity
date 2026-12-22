@@ -38,13 +38,13 @@ macro_rules! signed_request {
             /// Length of the encoded message in bytes.
             pub const LEN: usize = $len;
 
-            /// Reads and checks an encoded message. The tag is checked by the server, which has the key.
+            /// Reads an encoded message and checks its header and length. The server checks the tag first and
+            /// the identity keys and messages after it, so a message without a valid tag never costs it the
+            /// parsing of the keys.
             pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
                 Reader::header_of_version(bytes, FORMAT_VERSION, Some(SUITE), $msg_type)?;
                 let array: [u8; $len] = bytes.try_into().map_err(|_| Error::Malformed)?;
-                let message = Self(Box::new(array));
-                message.validate()?;
-                Ok(message)
+                Ok(Self(Box::new(array)))
             }
 
             /// The encoded message.
@@ -85,13 +85,14 @@ macro_rules! signed_request {
                 &self.0[HEADER_LEN..$len - TRAILER_LEN]
             }
 
-            fn check_tag(&self, key: &ServerKey, at_unix_s: u64) -> Result<(), Error> {
+            /// The tag, then the content.
+            fn check(&self, key: &ServerKey, at_unix_s: u64) -> Result<(), Error> {
                 let day_key = key.day_key(self.day(), at_unix_s)?;
                 let (body, received) = self.0.split_at($len - TAG_LEN);
                 if !bool::from(tag(&day_key, body)[..].ct_eq(received)) {
                     return Err(Error::AuthFailed);
                 }
-                Ok(())
+                self.validate()
             }
         }
 
@@ -135,22 +136,17 @@ impl PairRegistration {
     }
 
     /// Identifier of the pair, computed from the transcript as the clients compute it. The server looks up an
-    /// earlier registration with it.
+    /// earlier registration with it. It hashes the bytes as they are, so it needs no parsed key.
     pub fn pair_id(&self) -> PairId {
         let init_at = HEADER_LEN + 2 * IdentityKey::LEN;
         let resp_at = init_at + InitMsg::LEN;
-        // The identity keys were checked when the registration was read or built.
-        let id = |bytes: &[u8]| IdentityKey::from_bytes(bytes).ok();
-        match (id(self.initiator()), id(self.responder())) {
-            (Some(a), Some(b)) => ake::pair_id(&ake::transcript(
-                Purpose::Peer,
-                &a,
-                &b,
-                &self.0[init_at..resp_at],
-                &self.0[resp_at..resp_at + RESP_BODY_LEN],
-            )),
-            _ => PairId::default(),
-        }
+        ake::pair_id(&ake::transcript(
+            Purpose::Peer,
+            self.initiator(),
+            self.responder(),
+            &self.0[init_at..resp_at],
+            &self.0[resp_at..resp_at + RESP_BODY_LEN],
+        ))
     }
 }
 
@@ -296,7 +292,7 @@ pub fn server_register(
     earlier: Option<(&PairRegistration, &[u8; 48])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>, Error> {
-    reg.check_tag(key, at_unix_s)?;
+    reg.check(key, at_unix_s)?;
     bind(
         reg.pair_id(),
         (reg.content(), reg.initiator(), reg.responder()),
@@ -315,7 +311,7 @@ pub fn server_claim(
     earlier: Option<(&PairClaim, &[u8; 48])>,
     already_bound: bool,
 ) -> Result<Option<PairBinding>, Error> {
-    claim.check_tag(key, at_unix_s)?;
+    claim.check(key, at_unix_s)?;
     bind(
         claim.pair_id(),
         (claim.content(), claim.initiator(), claim.responder()),

@@ -5,7 +5,7 @@
 
 use super::super::ake::{self, Purpose};
 use super::super::identity::{self, IdentityKey, Peer};
-use super::super::{hex, kem};
+use super::super::{HEADER_LEN, hex, kem};
 use super::cells::{K_LARGE, K_SMALL};
 use super::*;
 use crate::grid::destination;
@@ -1873,6 +1873,50 @@ fn a_pair_binds_once_both_identities_registered() {
         PairRegistration::from_bytes(&old),
         Err(Error::UnsupportedVersion)
     );
+}
+
+/// The server checks the tag before it parses the identity keys and messages, so a message from someone
+/// without a server key costs it one HMAC.
+#[test]
+fn the_tag_is_checked_before_the_keys() {
+    let (alice, bob) = (party(), party());
+    let (ka, _) = keys();
+    let (init, resp, pair_id) = exchange(&alice, &bob);
+    let alice_key = PairKey::from_channel([0x13; 32], true);
+    let messages = [
+        registration(&ka, &alice.id, &bob.id, &init, &resp)
+            .as_bytes()
+            .to_vec(),
+        claim(&ka, &alice.id, &bob.id, &alice_key, &pair_id)
+            .as_bytes()
+            .to_vec(),
+    ];
+    let server = |bytes: &[u8]| match bytes[2] {
+        0x15 => server_register(
+            &bound(0x44, &alice.id),
+            &PairRegistration::from_bytes(bytes).unwrap(),
+            AT,
+            None,
+            false,
+        ),
+        _ => server_claim(
+            &bound(0x44, &alice.id),
+            &PairClaim::from_bytes(bytes).unwrap(),
+            AT,
+            None,
+            false,
+        ),
+    };
+    for mut bytes in messages {
+        // An invalid curve point in the initiator's identity key, under the old tag.
+        bytes[2 * HEADER_LEN] = 0x05;
+        assert_eq!(server(&bytes), Err(Error::AuthFailed));
+        // Under a valid tag the key is refused.
+        let at = bytes.len() - TAG_LEN;
+        let t = tag(ka.current(), &bytes[..at]);
+        bytes[at..].copy_from_slice(&t[..]);
+        assert_eq!(server(&bytes), Err(Error::InvalidKey));
+    }
 }
 
 #[test]

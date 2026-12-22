@@ -131,9 +131,10 @@ unsafe fn server_key<'a>(handle: *const lp_secret) -> Result<&'a ServerKey, Erro
     }
 }
 
-/// Hands a clone of the key in `handle` to `f` and empties the handle only if `f` succeeds, so a failed call
-/// leaves the key where it was. The clone avoids the plain `[u8; 32]` copy that an export would leave on the
-/// stack. A handle whose key was already taken is `Malformed`.
+/// Hands a copy of the key in `handle` to `f` and empties the handle only if `f` succeeds, so a failed call
+/// leaves the key where it was. `PairKey` cannot be cloned, so the copy goes through its export, which erases
+/// its heap buffer; reading it back may leave the 32 key bytes on the stack. A handle whose key was already
+/// taken is `Malformed`.
 unsafe fn take_key<T>(
     handle: *mut lp_secret,
     f: impl FnOnce(PairKey) -> Result<T, Error>,
@@ -143,7 +144,9 @@ unsafe fn take_key<T>(
         Some(_) => return Err(Error::InvalidKey),
         None => return Err(Error::Malformed),
     };
-    let out = f(slot.as_ref().ok_or(Error::Malformed)?.clone())?;
+    let out = f(PairKey::from_bytes(
+        &slot.as_ref().ok_or(Error::Malformed)?.export(),
+    )?)?;
     // Drops the key in place, which erases it. `Option::take` would move it out and leave the bytes behind.
     *slot = None;
     Ok(out)

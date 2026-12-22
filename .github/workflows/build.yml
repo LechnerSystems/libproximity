@@ -72,6 +72,8 @@ jobs:
         run: cargo test --workspace --exclude libproximity-node --exclude libproximity-wasm --all-features --locked
       - name: Tests without layer 3
         run: cargo test -p libproximity --locked
+      - name: Attack test suite without layer 3
+        run: cargo test -p libproximity --features harness --test harness_reference --locked
       - name: No secret left in freed memory (release build)
         # The optimizer changes which copies stay in memory, so the check runs in both profiles.
         run: cargo test --release -p libproximity-ffi --test residue --locked
@@ -241,6 +243,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - run: rustup target add "$TARGET"
       # Zig links against any glibc version and for both processor types, so Linux needs no second runner
       # and no container with an old distribution.
@@ -320,6 +325,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo install wasm-pack --locked --version 0.15.1
       # wasm-pack would download a wasm-bindgen and a wasm-opt of its own choice. With --mode no-install it uses
@@ -370,6 +378,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - name: Toolchain
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
@@ -459,6 +470,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Release version
+        # Writes the version into Cargo.toml and Cargo.lock before anything is built or hashed.
+        run: sh .github/version.sh --apply
       - name: Static libraries
         run: |
           targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-ios-macabi x86_64-apple-ios-macabi aarch64-apple-darwin x86_64-apple-darwin"
