@@ -437,7 +437,7 @@ The time of the last batch and the last cell are local to the chain and not part
 - Before the library encapsulates to a foreign ML-KEM key, it checks the key per FIPS 203, section 7.2. Before each decapsulation it checks the ciphertext per section 7.3. If a check fails, the call aborts with an error.
 - The library fully validates every received P-384 point per SP 800-56A, section 5.6.2.3.3. RFC 9846 and RFC 10024 require this check for TLS.
 - Random values need a generator with at least 256 bits of security. FIPS 203 requires this for ML-KEM-1024 and FIPS 204 for ML-DSA-87. libproximity takes them from the generator of the operating system, see section Random numbers.
-- Intermediate values are deleted as soon as they are no longer needed (FIPS 203, section 3.3). The hash states that hold key material erase themselves when dropped. Two copies stay on the stack because the crates do not erase them: `hmac` 0.13 leaves the padded key block it builds when a key is set, and `ml-kem` 0.3.7 takes its seed by value. Neither copy is on the heap.
+- Intermediate values are deleted as soon as they are no longer needed (FIPS 203, section 3.3). The hash states that hold key material erase themselves when dropped, except in the parallel sampling of `ml-kem` described here. Some copies stay on the stack because the crates do not erase them: `hmac` 0.13 leaves the padded key block it builds when a key is set, and `ml-kem` 0.3.8 takes its seed by value. On x86-64 processors with AVX2 or AVX-512 and on AArch64 processors with the SHA-3 instructions, `ml-kem` 0.3.8 also samples its noise with several SHAKE256 states at once and does not erase them. They hold the secret seed of the noise in a key generation and the encryption randomness in an encapsulation or decapsulation. None of these copies is on the heap.
 - ML-KEM does not report a wrong ciphertext as an error. FIPS 203 forbids outputting the internal rejection signal in any form. Whether both sides have the same key only shows in the key confirmation.
 - According to FIPS 204, the context of an ML-DSA signature may be at most 255 bytes long. libproximity sets it to `libproximity/v2/bundle` for signed KEM keys and to `libproximity/v2/release` for the release signature. ECDSA has no context parameter. It signs `len(context) ‖ context ‖ message`, with the length as one byte, so no two pairs of context and message give the same input.
 
@@ -499,7 +499,7 @@ The table shows Rust crates for each scheme and what their documentation says ab
 
 | Scheme | Crate | Status according to the documentation |
 | --- | --- | --- |
-| ML-KEM-1024 | `ml-kem` 0.3.7 | FIPS 203 final, never independently audited. |
+| ML-KEM-1024 | `ml-kem` 0.3.8 | FIPS 203 final, never independently audited. |
 | ECDH and ECDSA on P-384 | `p384` 0.14.0 | Features `ecdh` and `ecdsa`. Never independently audited. One arithmetic core comes from the formally verified fiat-crypto. |
 | ML-DSA-87 | `ml-dsa` 0.1.3 | FIPS 204 final, never independently audited. The documentation does not mention the context or the "hedged" variant. |
 | SHA-2, SHA-3 and HMAC | `sha2` 0.11.3, `sha3` 0.12.0, `hmac` 0.13.0 | No statement about audits |
