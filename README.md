@@ -1,6 +1,7 @@
 # libproximity
 
 [![Continuous Integration](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml/badge.svg)](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml)
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](LICENSE)
 
 libproximity reduces what a location feature gives away. Layers 1 and 2 run on the server with positions in
 the clear and reveal a fixed cell (10 km or 1 km) to anyone who may query. Layer 3 tells two paired people
