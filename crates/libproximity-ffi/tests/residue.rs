@@ -13,6 +13,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use proximity::*;
 
@@ -25,6 +26,12 @@ unsafe impl Sync for Needle {}
 static NEEDLE: Needle = Needle(UnsafeCell::new([0; NEEDLE_LEN]));
 static ARMED: AtomicBool = AtomicBool::new(false);
 static HITS: AtomicUsize = AtomicUsize::new(0);
+/// The scanner has one needle, so the tests run one after the other.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Scan;
 
@@ -110,6 +117,7 @@ unsafe fn side() -> Side {
 
 #[test]
 fn no_secret_left_in_freed_memory() {
+    let _serial = serial();
     unsafe {
         // k_AB taken by lp_pet_chains, then the emptied handle freed.
         let k_ab = [0x5a_u8; 32];
@@ -277,10 +285,44 @@ fn no_secret_left_in_freed_memory() {
     }
 }
 
+/// The exports of the bridge, which the bindings call, erase their copy of the secret when it is dropped.
+#[test]
+fn no_secret_left_by_a_bridge_export() {
+    let _serial = serial();
+    let mut bytes = [0x6b_u8; 32];
+    let needle = bytes;
+    let mut key = bridge::Secret::from_channel(&mut bytes, true).unwrap();
+    arm(&needle);
+    let export = key.export().unwrap();
+    assert_eq!(export[5..5 + NEEDLE_LEN], needle);
+    drop(export);
+    assert_eq!(disarm(), 0, "the pair key left behind by Secret::export");
+
+    let config = bridge::PetConfig {
+        side_m: 4000,
+        radius_m: 1000,
+        margin_m: 500,
+        slot_s: 60,
+        canaries: 7,
+        not_after_unix_s: NOW + 86400,
+        min_interval_s: 300,
+        allow_unverified: 1,
+    };
+    let (respond, _) = bridge::pet_chains(&mut key, &[1; 16], &config, NOW, None).unwrap();
+    let export = respond.export().unwrap();
+    // The chain key is the last field of the export.
+    let chain_key = export[export.len() - NEEDLE_LEN..].to_vec();
+    drop(export);
+    arm(&chain_key);
+    drop(respond.export().unwrap());
+    assert_eq!(disarm(), 0, "the chain key left behind by Chain::export");
+}
+
 /// The chain key inside a client: moved in by `lp_pet_client_new`, copied by a tick, an export and an import,
 /// erased by `lp_pet_client_free`.
 #[test]
 fn no_chain_key_left_by_a_client() {
+    let _serial = serial();
     unsafe {
         let mut key = ptr::null_mut();
         assert_eq!(lp_secret_from_channel([0x3c; 32].as_ptr(), 1, &mut key), 0);

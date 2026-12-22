@@ -34,7 +34,7 @@ struct Account {
 fn main() -> Result<(), Error> {
     let grid = Grid::default(); // 10 km squares
     // Upper limits of the bands in metres. The app shows the band, never a distance.
-    let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?;
+    let bands = Bands::new(&[12_000, 25_000, 50_000, 100_000])?;
     // There are no default thresholds. Every field must be set, the values here are only an example.
     let policy = LimitPolicy::new(LimitConfig {
         max_speed_m_s: Some(70),

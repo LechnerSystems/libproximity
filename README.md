@@ -70,6 +70,9 @@ work. No cryptography removes either, so the app decides who may see whom:
 - Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
   the same messages in every slot, with or without a position and with or without a match. After a new key
   exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
+- An export of a secret, a chain or a client is a copy outside the library. In Kotlin, Swift and JavaScript the
+  library cannot erase it: overwrite the returned array or `Buffer` with zeros (`fill(0)` in JavaScript) once it
+  is stored, and do not keep it.
 - Show a match as "nearby", never as "less than the radius away". It concerns where the other person was at
   their last batch, which can be up to `max_age_s` old. In most places a match can mean up to about the
   radius plus twice the margin plus twice the side length, or 2.7 side lengths for cells of 20 km, which
@@ -172,6 +175,9 @@ dependencies {
 }
 ```
 
+Give the exact version, not a dynamic one such as `0.1.+` or a range. Gradle and Maven count a version with
+the suffix `-pre` as part of such a range, so it could resolve to a prerelease.
+
 The native libraries of the AAR come from NDK 30.0.16248370. The 64-bit libraries are aligned to 16 KB pages.
 The AAR works from API 24 on and ships R8 keep rules for JNA and the generated binding
 ([consumer-rules.pro](bindings/android/consumer-rules.pro)), so an app that shrinks with R8 needs none of its own.
@@ -236,7 +242,7 @@ let grid = Grid::default(); // 10 km squares, Grid::mgrs(1000) for 1 km
 let a = grid.snap(LatLng { lat: 48.2082, lng: 16.3738 })?;
 let b = grid.snap(LatLng { lat: 48.1920, lng: 16.3150 })?;
 
-let bands = Bands::new(&[10_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
+let bands = Bands::new(&[12_000, 25_000, 50_000, 100_000])?; // limits in metres, chosen by the app
 let band = bands.between(&a, &b)?; // band.index == 1
 ```
 
@@ -244,7 +250,7 @@ The app stores only `a.reference()`, here `33UXP04`. Errors are `libproximity::E
 
 Keep every band limit at least 1 % away from a multiple of the cell size. With 10 km cells a limit of exactly
 10,000 m puts the direct neighbours of a cell into band 0 or band 1 depending on the direction: from `33UXP04`
-the east neighbour is 9,984 m away and the north neighbour 10,014 m.
+the east neighbour is 9,984 m away and the north neighbour 10,014 m. The examples use 12,000 m for this reason.
 
 ### C#
 
@@ -255,7 +261,7 @@ var grid = Grid.Default();
 var a = grid.Snap(48.2082, 16.3738);
 var b = grid.Snap(48.1920, 16.3150);
 
-var bands = new Bands(10000, 25000, 50000, 100000);
+var bands = new Bands(12000, 25000, 50000, 100000);
 var band = bands.Between(a, b); // band.Index == 1
 ```
 
@@ -269,7 +275,7 @@ import at.lechnersystems.libproximity.*
 
 val a = gridSnap(48.2082, 16.3738) // "33UXP04", 10 km squares by default
 val b = gridSnap(48.1920, 16.3150)
-val band = bandsBetween(listOf(10_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
+val band = bandsBetween(listOf(12_000u, 25_000u, 50_000u, 100_000u), a, b) // 1
 ```
 
 Errors throw a subclass of `ProximityException`, for example `ProximityException.InvalidCoordinate`. The
@@ -282,7 +288,7 @@ import LibProximity
 
 let a = try gridSnap(lat: 48.2082, lng: 16.3738) // "33UXP04", 10 km squares by default
 let b = try gridSnap(lat: 48.1920, lng: 16.3150)
-let band = try bandsBetween(limitsM: [10_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
+let band = try bandsBetween(limitsM: [12_000, 25_000, 50_000, 100_000], cellRefA: a, cellRefB: b) // 1
 ```
 
 Errors throw `ProximityError`, for example `ProximityError.InvalidCoordinate`. The case names the error; it
@@ -295,7 +301,7 @@ const lp = require('@lechnersystems/libproximity');
 
 const a = lp.gridSnap(48.2082, 16.3738); // '33UXP04', 10 km squares by default
 const b = lp.gridSnap(48.1920, 16.3150);
-const band = lp.bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+const band = lp.bandsBetween([12000, 25000, 50000, 100000], a, b); // 1
 ```
 
 ### Browser
@@ -306,7 +312,7 @@ import init, { gridSnap, bandsBetween } from '@lechnersystems/libproximity-wasm'
 await init(); // loads the WebAssembly module, once before the first call
 const a = gridSnap(48.2082, 16.3738);
 const b = gridSnap(48.1920, 16.3150);
-const band = bandsBetween([10000, 25000, 50000, 100000], a, b); // 1
+const band = bandsBetween([12000, 25000, 50000, 100000], a, b); // 1
 ```
 
 In both JavaScript packages an error of the library is an `Error` whose property `code` is the number of the
@@ -326,7 +332,7 @@ The C#, Kotlin, Swift and Node.js bindings return the pair key and pair id of a 
 #include "libproximity.h"
 
 lp_buffer a = {0}, b = {0};
-const uint32_t limits[] = {10000, 25000, 50000, 100000};
+const uint32_t limits[] = {12000, 25000, 50000, 100000};
 uint8_t band = 0;
 if (lp_grid_snap(10000, 48.2082, 16.3738, &a) == 0 && lp_grid_snap(10000, 48.1920, 16.3150, &b) == 0) {
     /* a.ptr holds the NUL-terminated reference "33UXP04" */
@@ -348,7 +354,9 @@ npm and Android packages on each platform.
 
 To run the attack test suite against your own API, enable the Cargo feature `harness`, implement
 `harness::Adapter` in a small Rust program and call `harness::main`. [tests/harness_reference.rs](crates/libproximity/tests/harness_reference.rs) holds a
-sample application that passes and a leaky one that fails. Run the suite only against your own systems or
+sample application that passes and a leaky one that fails. Before each scenario the suite checks that a move of
+the test account shows in the answers; a scenario whose control fails is reported as inconclusive and counts as
+failed. Run the suite only against your own systems or
 with the operator's permission.
 
 ## Versions
@@ -356,12 +364,14 @@ with the operator's permission.
 A version is `MAJOR.MINOR.YYDDDhhmm`, for example `0.1.263450827`. The patch number is the time of the
 released commit in UTC: two digits of the year, the day of the year, hour and minute. A prerelease carries
 the suffix `-pre`, for example `0.1.263450827-pre`. Package managers do not install it by default, and npm
-publishes it under the dist-tag `next`.
+publishes it under the dist-tag `next`. The time stamp counts minutes, so two commits of the same minute get the
+same version, and only one of them can be released or prereleased.
 
 A breaking change raises the minor while the major is 0, and the major after that. Breaking are a changed
 public API in any language, a changed C ABI, and a changed message or storage format. A patch number never
 carries a breaking change, so accept updates of the patch number only: for example `~0.1.263450827` in npm,
-`[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift.
+`[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift. In Gradle and Maven, pin the exact version (see
+[Android](#android)).
 
 A changed message or storage format also gets a new version byte. It also gets new domain labels whenever
 the derivation of a key or value changes; a format that only adds or moves fields keeps its labels.

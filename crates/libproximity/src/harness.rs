@@ -8,6 +8,10 @@
 //! For each scenario the suite places the test account on several positions within the same cell,
 //! one after the other, and repeats the attack. A scenario passes if all answers stay the same.
 //!
+//! Before that, a positive control runs the same attack with the test account far outside the cell. If
+//! its answers equal those of the attack on the cell, the API does not show the move, for example because it
+//! ignores later positions of the account, and the scenario fails as inconclusive.
+//!
 //! Run it only against your own systems or with the operator's permission, and only with your own
 //! test accounts.
 //!
@@ -121,9 +125,13 @@ impl Scenario {
 pub struct ScenarioResult {
     /// The scenario this result belongs to.
     pub scenario: Scenario,
-    /// All answers stayed the same, wherever the test account was within its cell.
+    /// All answers stayed the same, wherever the test account was within its cell, and the positive
+    /// control showed that the API reports a move of the test account.
     pub passed: bool,
-    /// Number of queries sent.
+    /// The scenario proves nothing: the positive control saw the same answers with the test account far
+    /// outside its cell, or the two sides of the cell change lay in the same cell. `passed` is then false.
+    pub inconclusive: bool,
+    /// Number of queries sent, those of the positive control included.
     pub queries: usize,
     /// Largest error of the attacker's position estimate over the test positions, in metres. A measurement,
     /// not a criterion: the cell is deliberately visible. `None` if the answers allow no estimate.
@@ -152,10 +160,15 @@ impl fmt::Display for Report {
             });
             writeln!(
                 f,
-                "{} {:<18} {:>6} queries, {error}",
+                "{} {:<18} {:>6} queries, {error}{}",
                 if r.passed { "PASS" } else { "FAIL" },
                 format!("{:?}", r.scenario),
-                r.queries
+                r.queries,
+                if r.inconclusive {
+                    ", inconclusive: the positive control failed"
+                } else {
+                    ""
+                }
             )?;
         }
         Ok(())
@@ -163,10 +176,14 @@ impl fmt::Display for Report {
 }
 
 /// Runs all scenarios, prints the report and returns the exit code for a command-line tool or CI step.
+/// A closed stdout loses the report but not the exit code.
 pub fn main(adapter: &mut dyn Adapter, config: &Config) -> std::process::ExitCode {
+    use std::io::Write;
     match run(adapter, config) {
         Ok(report) => {
-            print!("{report}");
+            if let Err(e) = write!(std::io::stdout().lock(), "{report}") {
+                let _ = writeln!(std::io::stderr().lock(), "cannot print the report: {e}");
+            }
             if report.passed() {
                 std::process::ExitCode::SUCCESS
             } else {
@@ -174,7 +191,7 @@ pub fn main(adapter: &mut dyn Adapter, config: &Config) -> std::process::ExitCod
             }
         }
         Err(e) => {
-            eprintln!("attack suite aborted: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "attack suite aborted: {e}");
             std::process::ExitCode::from(2)
         }
     }
@@ -264,6 +281,7 @@ impl<'a> Suite<'a> {
             at(0.1, 0.9)?,
             at(0.9, 0.9)?,
         ];
+        let control = self.control(&probes, step_s)?;
         let mut transcripts = Vec::new();
         let mut worst_error: Option<f64> = None;
         for target in positions {
@@ -301,12 +319,26 @@ impl<'a> Suite<'a> {
             }
             _ => same(&Answer::clone),
         };
+        let inconclusive = control == transcripts[0];
         Ok(ScenarioResult {
             scenario,
-            passed,
-            queries: probes.len() * positions.len(),
+            passed: passed && !inconclusive,
+            inconclusive,
+            queries: probes.len().saturating_mul(positions.len() + 1),
             estimate_error_m: worst_error,
         })
+    }
+
+    /// The positive control: the attack with the test account far outside its cell, on the side towards
+    /// the equator, past the largest band of a typical application from every probe.
+    fn control(&mut self, probes: &[Probe], step_s: u64) -> Result<Vec<Answer>, AdapterError> {
+        let bearing = if self.centre.lat >= 0.0 {
+            TAU / 2.0
+        } else {
+            0.0
+        };
+        let far = destination(self.centre, bearing, 3.0 * self.cfg.probe_radius_m);
+        self.attack(far, probes, step_s)
     }
 
     /// Places the test account, then lets the attacker walk through the probes. Returns one answer per probe.
@@ -316,7 +348,11 @@ impl<'a> Suite<'a> {
         probes: &[Probe],
         step_s: u64,
     ) -> Result<Vec<Answer>, AdapterError> {
-        let mut at = self.begin_run(probes.len() as u64 * step_s)?;
+        let duration = (probes.len() as u64)
+            .checked_mul(step_s)
+            .ok_or(Error::InvalidConfig)?;
+        // begin_run keeps start + duration below the next start, so the steps below cannot overflow.
+        let mut at = self.begin_run(duration)?;
         self.adapter.set_position(TARGET, target, at)?;
         self.adapter.set_position(
             DECOY,
@@ -346,15 +382,23 @@ impl<'a> Suite<'a> {
             .into_iter()
             .filter(|p| p.ray == 1)
             .collect();
+        // Points that lie in the same cell test no cell change, for example where a zone boundary merges
+        // the neighbour into this cell.
+        let distinct = cfg.grid.snap(sides[0])? != cfg.grid.snap(sides[1])?;
+        let control = self.control(&probes, cfg.step_s)?;
         let mut transcripts = Vec::new();
         for i in 0..cfg.repetitions {
             transcripts.push(self.attack(sides[i % 2], &probes, cfg.step_s)?);
         }
         let passed = transcripts.iter().all(|t| *t == transcripts[0]);
+        let inconclusive = !distinct || control == transcripts[0];
         Ok(ScenarioResult {
             scenario: Scenario::CellChange,
-            passed,
-            queries: probes.len() * cfg.repetitions,
+            passed: passed && !inconclusive,
+            inconclusive,
+            queries: probes
+                .len()
+                .saturating_mul(cfg.repetitions.saturating_add(1)),
             estimate_error_m: None,
         })
     }
@@ -365,7 +409,9 @@ impl<'a> Suite<'a> {
             return Err(Error::InvalidConfig.into());
         }
         let start = self.next_run;
-        self.next_run += self.cfg.run_spacing_s;
+        self.next_run = start
+            .checked_add(self.cfg.run_spacing_s)
+            .ok_or(Error::InvalidConfig)?;
         Ok(start)
     }
 
@@ -388,7 +434,7 @@ impl<'a> Suite<'a> {
     fn rays(&self, account: impl Fn(usize) -> usize) -> Vec<Probe> {
         let cfg = self.cfg;
         let rays = [0.0, TAU / 3.0, 2.0 * TAU / 3.0];
-        let mut probes = Vec::with_capacity(3 * cfg.steps);
+        let mut probes = Vec::new();
         for (ray, bearing) in rays.into_iter().enumerate() {
             for step in 0..cfg.steps {
                 let p = destination(

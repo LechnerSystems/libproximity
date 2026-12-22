@@ -7,8 +7,16 @@
 
 use core::ptr::null_mut;
 
+use zeroize::Zeroizing;
+
 use super::{Result, check, empty, fixed, take, take_text};
 use crate::*;
+
+/// `take` for a buffer that holds a secret. The copy is erased when it is dropped; a binding that must hand
+/// out a plain copy makes it from this one at the last moment.
+fn take_secret(buf: lp_buffer) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(take(buf))
+}
 
 pub use crate::lp_pet_config as PetConfig;
 pub use crate::{
@@ -55,11 +63,11 @@ impl Secret {
         Ok(Secret(secret))
     }
 
-    /// The bytes of the secret, to keep it across restarts. Store them like a key.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    /// The bytes of the secret, to keep it across restarts. Store them like a key. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = empty();
         check(unsafe { lp_secret_export(self.0, &mut out) })?;
-        Ok(take(out))
+        Ok(take_secret(out))
     }
 
     /// Server key: moves it to the UTC day of `now_unix_s`. `grace_s` is 0 on a client.
@@ -382,10 +390,11 @@ impl Chain {
         Ok(Chain(chain))
     }
 
-    pub fn export(&self) -> Result<Vec<u8>> {
+    /// Holds the chain key and B's last cell. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = empty();
         check(unsafe { lp_pet_chain_export(self.0, &mut out) })?;
-        Ok(take(out))
+        Ok(take_secret(out))
     }
 
     pub fn advance(&mut self, to_ctr: u64) -> Result<()> {
@@ -517,11 +526,11 @@ impl Client {
         Ok(Client(client))
     }
 
-    /// Store it like a key, on the device only.
-    pub fn export(&self) -> Result<Vec<u8>> {
+    /// Store it like a key, on the device only. Erased when dropped.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = empty();
         check(unsafe { lp_pet_client_export(self.0, &mut out) })?;
-        Ok(take(out))
+        Ok(take_secret(out))
     }
 
     /// The batches of the slot of `now_unix_s`. `position` is the own latitude and longitude or `None`.
@@ -877,13 +886,21 @@ mod tests {
 
     /// The export of a key: version 4, type 0x19, purpose, unverified, the initiator's role, the key filled
     /// with `byte`, and for a `Server` key (purpose 2) the fingerprint of its peer, here `0x5a` bytes.
-    fn key_export(purpose: u8, byte: u8) -> Vec<u8> {
+    fn key_export(purpose: u8, byte: u8) -> Zeroizing<Vec<u8>> {
         let mut out = vec![byte; 37];
         out[..5].copy_from_slice(&[4, 0x19, purpose, 0, 1]);
         if purpose == 2 {
             out.extend([0x5a; 48]);
         }
-        out
+        Zeroizing::new(out)
+    }
+
+    /// The exports of secrets reach the bindings in memory that is erased when dropped.
+    #[test]
+    fn exports_of_secrets_are_erased_on_drop() {
+        let _: fn(&Secret) -> Result<Zeroizing<Vec<u8>>> = Secret::export;
+        let _: fn(&Chain) -> Result<Zeroizing<Vec<u8>>> = Chain::export;
+        let _: fn(&Client) -> Result<Zeroizing<Vec<u8>>> = Client::export;
     }
 
     /// The server key from `k_C` filled with `byte`, bound to the identity with the fingerprint `peer`.

@@ -4,4 +4,13 @@
          and fails the build, so the SDK must not query Git. -->
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
   </PropertyGroup>
+  <!-- Paths of the build machine stay out of the assemblies and symbols built in CI. No Source Link: it reads
+       the commit through the Git queries that are turned off above. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+  <!-- Without the Git queries the SDK finds no source root to map, so name the repository root here. -->
+  <ItemGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <SourceRoot Include="$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..'))" />
+  </ItemGroup>
 </Project>

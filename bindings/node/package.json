@@ -15,7 +15,10 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "*.node"
+    "*.node",
+    "LICENSE",
+    "README.md",
+    "THIRD-PARTY-NOTICES"
   ],
   "engines": {
     "node": ">=22"

@@ -219,6 +219,80 @@ fn exact_distances_fail_and_locate_the_target() {
     assert!(!report.passed());
 }
 
+/// The reference application with a stale cache: it keeps the first position of the target and ignores
+/// every later one, so all attacks see the same answers.
+struct StaleTarget {
+    app: SampleApp,
+    target_set: bool,
+}
+
+impl Adapter for StaleTarget {
+    fn set_position(&mut self, account: usize, p: LatLng, at: u64) -> Result<(), AdapterError> {
+        if account == TARGET {
+            if self.target_set {
+                return Ok(());
+            }
+            self.target_set = true;
+        }
+        self.app.set_position(account, p, at)
+    }
+
+    fn query(&mut self, account: usize, at: u64) -> Result<Answer, AdapterError> {
+        self.app.query(account, at)
+    }
+}
+
+#[test]
+fn ignored_target_updates_fail_the_control() {
+    let mut app = StaleTarget {
+        app: SampleApp::new(),
+        target_set: false,
+    };
+    let report = harness::run(&mut app, &config()).unwrap();
+    println!("{report}");
+    assert!(!report.passed(), "{report}");
+    assert!(
+        report.results.iter().all(|r| !r.passed && r.inconclusive),
+        "{report}"
+    );
+}
+
+/// 33UYP14 lies at the east edge of zone 33, whose clipped square merges into it: both sides of the
+/// cell change fall into the same cell, so the scenario tests nothing.
+#[test]
+fn a_cell_change_within_one_cell_is_inconclusive() {
+    let cfg = Config {
+        base: LatLng {
+            lat: 48.2,
+            lng: 17.85,
+        },
+        ..config()
+    };
+    let report = harness::run(&mut SampleApp::new(), &cfg).unwrap();
+    let cell_change = report
+        .results
+        .iter()
+        .find(|r| r.scenario == Scenario::CellChange)
+        .unwrap();
+    assert!(!cell_change.passed && cell_change.inconclusive, "{report}");
+}
+
+#[test]
+fn times_that_overflow_are_rejected() {
+    for cfg in [
+        Config {
+            step_s: u64::MAX,
+            ..config()
+        },
+        Config {
+            start_unix_s: u64::MAX - 1,
+            ..config()
+        },
+    ] {
+        assert!(harness::run(&mut LeakyApp::default(), &cfg).is_err());
+    }
+}
+
 #[test]
 fn attack_longer_than_the_spacing_is_rejected() {
     let cfg = Config {

@@ -507,9 +507,12 @@ impl Secret {
         Ok(secret(bridge::Secret::from_channel(&mut bytes, drew_key)?))
     }
 
-    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    /// The bytes of the secret, to keep it across restarts. Store them like a key. The library erases its
+    /// buffer, but uniffi copies the bytes through transfer buffers it frees without erasing, and the
+    /// returned `ByteArray` or `Data` stays in memory until the runtime reuses it: overwrite the array with
+    /// zeros once it is stored, and do not keep it.
     pub fn export(&self) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).export()?)
+        Ok(lock(&self.0).export()?.to_vec())
     }
 
     /// Server key: moves it to the UTC day of `now_unix_s`. `grace_s` is the time after midnight for which the
@@ -702,10 +705,11 @@ impl Chain {
         Ok(Arc::new(Chain(Mutex::new(bridge::Chain::import(&bytes)?))))
     }
 
-    /// Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes like
-    /// a key, on the device only.
+    /// Exports the chain so a device can keep it across restarts. It holds the chain key and B's last cell:
+    /// store the bytes like a key, on the device only. As with `Secret::export`, overwrite the returned array
+    /// with zeros once it is stored.
     pub fn export(&self) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).export()?)
+        Ok(lock(&self.0).export()?.to_vec())
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
@@ -822,9 +826,10 @@ impl Client {
     }
 
     /// Both chains and the server key. It holds keys and the last cell: store it like a key, on the device
-    /// only and excluded from backups.
+    /// only and excluded from backups. As with `Secret::export`, overwrite the returned array with zeros once
+    /// it is stored.
     pub fn export(&self) -> Result<Vec<u8>> {
-        Ok(lock(&self.0).export()?)
+        Ok(lock(&self.0).export()?.to_vec())
     }
 
     /// The batches of the slot of `now_unix_s`, with or without a position. All or nothing: on an error the

@@ -106,6 +106,10 @@ jobs:
         run: |
           # The crate file carries the release version, which this writes into Cargo.toml and Cargo.lock.
           sh .github/version.sh --apply
+          # cargo package only takes files from the crate folder. THIRD-PARTY-NOTICES is generated, not committed,
+          # so a dependency update needs no second commit.
+          python3 .github/third-party-notices.py
+          cp LICENSE THIRD-PARTY-NOTICES crates/libproximity/
           cargo package -p libproximity --locked --allow-dirty
           mkdir "$RUNNER_TEMP/crate"
           cp target/package/libproximity-*.crate "$RUNNER_TEMP/crate/"
@@ -349,7 +353,13 @@ jobs:
           wasm-pack build bindings/wasm --mode no-install --target nodejs --release --out-dir "$RUNNER_TEMP/wasm-node"
           node bindings/js-smoke.cjs "$RUNNER_TEMP/wasm-node/libproximity_wasm.js"
       - name: Package
-        run: wasm-pack build bindings/wasm --mode no-install --target web --release --scope lechnersystems --out-dir pkg
+        run: |
+          wasm-pack build bindings/wasm --mode no-install --target web --release --scope lechnersystems --out-dir pkg
+          # wasm-pack takes README and LICENSE only from the crate folder. npm packs README and LICENSE in any case,
+          # THIRD-PARTY-NOTICES only when "files" names it.
+          python3 .github/third-party-notices.py
+          cp LICENSE README.md THIRD-PARTY-NOTICES bindings/wasm/pkg/
+          python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["files"].append("THIRD-PARTY-NOTICES"); open(p, "w").write(json.dumps(d, indent=2) + "\n")' bindings/wasm/pkg/package.json
       - id: hash
         run: echo "sha384=$(sh .github/tree-hash.sh bindings/wasm/pkg)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -394,6 +404,13 @@ jobs:
           cargo build --locked -p libproximity-uniffi
           cargo run --locked -p libproximity-uniffi --features cli --bin uniffi-bindgen -- \
             generate target/debug/libproximity_uniffi.so --language kotlin --no-format --out-dir bindings/android/src/main/kotlin
+      - name: License files of the AAR
+        # Java resources end up in classes.jar of the AAR. A folder of their own keeps them from colliding with the
+        # META-INF/LICENSE of other libraries in an app.
+        run: |
+          python3 .github/third-party-notices.py
+          mkdir -p bindings/android/src/main/resources/META-INF/libproximity
+          cp LICENSE THIRD-PARTY-NOTICES bindings/android/src/main/resources/META-INF/libproximity/
       - name: Native libraries of the NuGet package
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o "$RUNNER_TEMP/ffi" build --release --locked -p libproximity-ffi
@@ -487,9 +504,11 @@ jobs:
       - name: XCFramework
         run: |
           out="$RUNNER_TEMP/xcframework"
-          mkdir -p "$out/headers" "$out/ios-sim" "$out/catalyst" "$out/macos" dist
-          cp "$RUNNER_TEMP/swift/LibProximityFFI.h" "$out/headers/"
-          cp "$RUNNER_TEMP/swift/LibProximityFFI.modulemap" "$out/headers/module.modulemap"
+          # Header and module map in a folder named after the module: Xcode copies the headers of every
+          # XCFramework into one include folder, where a module.modulemap at the top would collide with others.
+          mkdir -p "$out/headers/LibProximityFFI" "$out/ios-sim" "$out/catalyst" "$out/macos" dist
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.h" "$out/headers/LibProximityFFI/"
+          cp "$RUNNER_TEMP/swift/LibProximityFFI.modulemap" "$out/headers/LibProximityFFI/module.modulemap"
           lipo -create target/aarch64-apple-ios-sim/release/libproximity_uniffi.a target/x86_64-apple-ios/release/libproximity_uniffi.a \
             -output "$out/ios-sim/libproximity_uniffi.a"
           lipo -create target/aarch64-apple-ios-macabi/release/libproximity_uniffi.a target/x86_64-apple-ios-macabi/release/libproximity_uniffi.a \
@@ -631,6 +650,8 @@ jobs:
       - name: Pack
         run: |
           version=$(sh .github/version.sh)
+          # Packed into the package by LibProximity.csproj.
+          python3 .github/third-party-notices.py
           # One part of an assembly version has 16 bits, too few for the time stamp. So the assemblies of all
           # releases of one minor version share an assembly version, and only the package version counts up.
           dotnet pack bindings/dotnet/LibProximity -c Release -p:IncludeIos=true -p:NativeDir="$GITHUB_WORKSPACE/natives" \
@@ -744,6 +765,8 @@ jobs:
           for artifact in "$RUNNER_TEMP"/in/*; do
             cp "$artifact"/* bindings/node/
           done
+          # The consumer test needs no notices; npm pack leaves out a listed file that is missing.
+          cp LICENSE README.md bindings/node/
           # --ignore-scripts: the package has no install scripts, and none may run here.
           (cd bindings/node && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack")
           mkdir "$RUNNER_TEMP/app"

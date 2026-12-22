@@ -225,10 +225,13 @@ impl Secret {
         Ok(js(env, bridge::Secret::from_channel(&mut bytes, drew_key))?.into())
     }
 
-    /// The bytes of the secret, to keep it across restarts. Store them like a key.
+    /// The bytes of the secret, to keep it across restarts. Store them like a key. The library erases its
+    /// own copies, but the garbage collector frees the returned `Buffer` without erasing it: call
+    /// `fill(0)` on it once it is stored, and do not keep it. A runtime that allows no external buffers,
+    /// such as Electron, gets a copy, and the bytes it was copied from are freed without being erased.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
-        Ok(js(env, self.get().export())?.into())
+        Ok(js(env, self.get().export())?.to_vec().into())
     }
 
     /// Server key: moves it to the UTC day of `nowUnixS`. `graceS` is the time after midnight for which the
@@ -792,11 +795,12 @@ impl Chain {
         Ok(js(env, bridge::Chain::import(bytes))?.into())
     }
 
-    /// Exports the chain so a device can keep it across restarts. It holds B's last cell: store the bytes
-    /// like a key, on the device only.
+    /// Exports the chain so a device can keep it across restarts. It holds the chain key and B's last cell:
+    /// store the bytes like a key, on the device only. As with `Secret.export`, call `fill(0)` on the
+    /// `Buffer` once it is stored.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
-        Ok(js(env, self.0.borrow().export())?.into())
+        Ok(js(env, self.0.borrow().export())?.to_vec().into())
     }
 
     /// Advances the chain to a larger counter and erases the old chain keys. A step to the current counter
@@ -906,10 +910,11 @@ impl Client {
     }
 
     /// Both chains and the server key. It holds keys and the last cell: store it like a key, on the device
-    /// only and excluded from backups.
+    /// only and excluded from backups. As with `Secret.export`, call `fill(0)` on the `Buffer` once it is
+    /// stored.
     #[napi]
     pub fn export(&self, env: &Env) -> Result<Buffer> {
-        Ok(js(env, self.0.export())?.into())
+        Ok(js(env, self.0.export())?.to_vec().into())
     }
 
     /// The batches of the slot of `nowUnixS`, with or without a position (`null`). All or nothing: on an
