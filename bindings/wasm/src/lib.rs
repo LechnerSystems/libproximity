@@ -161,7 +161,8 @@ pub fn abi_version() -> Result<u32> {
     js(bridge::abi_version())
 }
 
-/// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out.
+/// Snaps a position to its cell. `precisionM` is 1000 or 10000 and 10000 if left out. wasm-bindgen passes
+/// `null` for an optional parameter as left out, like `undefined`.
 #[wasm_bindgen(js_name = gridSnap)]
 pub fn grid_snap(
     #[wasm_bindgen(unchecked_param_type = "number")] lat: &JsValue,

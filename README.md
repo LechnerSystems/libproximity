@@ -314,7 +314,8 @@ error model. An argument that the runtime cannot convert at all, for example a s
 `Uint8Array` belongs, throws an error of the runtime without that number. Counters and times are
 `BigInt`. The typings of the Node.js package declare regular enums, not `const enum`, so they also work with
 `isolatedModules`. In the browser package a numeric parameter, or a `LimitConfig` field that is set, that is not
-a number (`null`, a string) throws `InvalidConfig` (code 2) and does not read as 0.
+a number (`null`, a string) throws `InvalidConfig` (code 2) and does not read as 0. The optional `precisionM` of
+`gridSnap` takes its default when it is left out, as `undefined` or `null`.
 
 The C#, Kotlin, Swift and Node.js bindings return the pair key and pair id of a finished key exchange as an
 `AkePair`.

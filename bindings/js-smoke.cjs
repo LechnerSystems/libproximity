@@ -66,8 +66,8 @@ if (typeof lp.identityGenerate !== 'function') {
     // The same holds for plain numeric parameters: null does not read as 0 and "10000" not as 10000.
     assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, '10000')), 2);
     assert.equal(code(() => lp.gridSnap(null, 16.3738)), 2);
-    // An optional parameter: null is refused, undefined takes the default.
-    assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, null)), 2);
+    // An optional parameter left out, as undefined or null, takes the default.
+    assert.equal(lp.gridSnap(48.2082, 16.3738, null), vienna);
     assert.equal(lp.gridSnap(48.2082, 16.3738, undefined), vienna);
     assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, null, 1700000000n, 600)), 2);
     assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, 1700000000n, '600')), 2);
