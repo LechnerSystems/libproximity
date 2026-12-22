@@ -152,7 +152,7 @@ fn run(b: u64, set: &[u32], counter: u64) -> Result<bool, Error> {
         DAY,
         b,
         CANARY,
-        [5; 16],
+        *random()?,
     )?;
     let state = server_store(&kb, &PetServerState::default(), &from_b, AT)?;
     let mut a_chain = a_chain_at(counter);
@@ -416,7 +416,8 @@ fn server_state_serializes_without_regrowth_and_blindings_compare() {
 #[test]
 fn an_answer_without_an_own_batch_is_refused() {
     let (ka, kb) = keys();
-    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let salt = *random().unwrap();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, salt).unwrap();
     let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
     let question = ask(&mut chain_at(1), ka.current(), DAY, &[8]).unwrap();
     let (answer, _) = server_eval(&ka, &state, &question, AT, MAX_AGE).unwrap();
@@ -1611,11 +1612,6 @@ fn formats_have_known_answers() {
             PEER_HEX
         ))
     );
-    let k_r = r_key(kb.current());
-    assert_eq!(
-        blinding(&k_r, &b_chain.header(), 0, &[5; 16]),
-        3_763_716_911
-    );
 
     let mut a_chain = a_chain_at(2);
     let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
@@ -1627,6 +1623,11 @@ fn formats_have_known_answers() {
              f09ff2001aa30aa200768e4fa0008875c93f0fff076f2b32ba8b1c2eb252f5d585cfe4\
              9cd4810ad72e4bfac0db01edba2f79"
         )
+    );
+    let k_r = r_key(kb.current());
+    assert_eq!(
+        blinding(&k_r, &from_b.0.header, 0, &from_b.0.salt.unwrap()),
+        3_763_716_911
     );
     // The padding is random; here the k-th entry that is not a canary gets PAD_BASE + k, as in
     // test-vectors/v2/batch_run.json.
