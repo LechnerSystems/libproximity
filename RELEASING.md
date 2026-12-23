@@ -11,8 +11,9 @@ for the review of the environment `release`. That job is the only one that sees 
 keys. It runs no build and no Rust toolchain: it gets the release files, and `Cargo.toml` and `Cargo.lock` with
 the release version, from the job `Package` and the signing program from the job `Signing tool`, checks their
 hashes, signs the checksums, and creates the signed release commit and tag. The job `Release` then publishes
-the GitHub release, NuGet and npm, and the job `Maven package` publishes the AAR with a token that can
-write packages and nothing else.
+the GitHub release and the NuGet and npm packages in GitHub Packages, and the job `Maven package` publishes the
+AAR with a token that can write packages and nothing else. The jobs `npmjs.com`, `nuget.org` and `crates.io`
+publish to those registries (see "Public registries").
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
@@ -44,10 +45,10 @@ the other languages or the formats.
 ## What the workflow does
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, signs
-them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages. The tag points to
-one commit on top of `main` that adds the Swift package (`Package.swift`, the generated Swift code and the
-`.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for users who depend on the tag
-through git. After the release, a second job publishes the API documentation to GitHub Pages.
+them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages, npmjs.com, nuget.org
+and crates.io. The tag points to one commit on top of `main` that adds the Swift package (`Package.swift`, the
+generated Swift code and the `.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for
+users who depend on the tag through git. After the release, a second job publishes the API documentation to GitHub Pages.
 
 Every job that builds an artifact reports its SHA-384 (`.github/tree-hash.sh`), and the job that uses it
 checks it. A release build restores no cache of earlier runs: `build.yml` gets `release: true` from
@@ -57,6 +58,52 @@ If a publish step fails, choose "Re-run failed jobs" on that run. The release jo
 first attempt built and skip what is already published. The Maven job asks the registry for the POM of the
 version first and publishes only if it gets no 200. A new run of `Continuous Deployment` for the same
 commit stops when its Swift binary differs from the one in the tag. In that case release a newer commit.
+
+## Public registries
+
+npmjs.com, nuget.org and crates.io accept the packages through trusted publishing: they check that the upload
+comes from `cd.yml` of this repository and from the environment `registries`, and issue a token that expires
+soon after. No publishing token is stored. A version published there cannot be replaced.
+
+Set it up once:
+
+1. Create the environment `registries` in the repository settings. Under "Deployment branches and tags", allow
+   only the branch `main`. Otherwise a changed `cd.yml` on another branch could publish.
+2. nuget.org: under "Trusted Publishing", add a policy with the owner `LechnerSystems`, the repository
+   `libproximity`, the workflow file `cd.yml` and the environment `registries`. Its scope must allow new packages.
+   Store the nuget.org user name, not the email address, as the variable `NUGET_USER` of the environment.
+3. npmjs.com: create the organization `lechnersystems`.
+4. Start a prerelease. The jobs `npmjs.com` and `crates.io` fail this time, because both registries accept a
+   trusted publisher only for a package that exists. Publish this version by hand as described below.
+5. On npmjs.com (for both packages) and on crates.io, add the trusted publisher with the values of step 2. On
+   npmjs.com, also allow `npm publish`. A new npm configuration expires if it publishes nothing within two days,
+   so add it shortly before the next release.
+6. After the first release through the workflow, forbid tokens in the npm packages ("Require two-factor
+   authentication and disallow tokens") and delete the crates.io token of step 4.
+
+To publish the first npm version, download both `.tgz` files from the GitHub release, check them against
+`SHA384SUMS`, and run for each:
+
+```sh
+npm login
+npm publish ./<file>.tgz --registry https://registry.npmjs.org --access public --tag next
+```
+
+To publish the first crate version, use a fresh clone with LF line endings, on the commit of `main` the prerelease
+was built from. `cmp` must report no difference to the `.crate` file of the GitHub release:
+
+```sh
+export PRERELEASE=true
+version=$(sh .github/version.sh --apply)
+python3 .github/third-party-notices.py
+cp LICENSE THIRD-PARTY-NOTICES crates/libproximity/
+cargo package -p libproximity --locked --allow-dirty
+cmp "target/package/libproximity-$version.crate" "<folder>/libproximity-$version.crate"
+cargo login
+cargo publish -p libproximity --locked --allow-dirty
+```
+
+`cargo login` asks for a crates.io token. Create one with the scope `publish-new` and a short expiry.
 
 ## Reproducible builds
 
