@@ -538,7 +538,6 @@ jobs:
           swift test --package-path "$RUNNER_TEMP/consumer"
       - name: Swift consumer builds for the iOS simulator
         # Links the iOS simulator slice (arm64 and x86_64) of the XCFramework. A simulator run is not needed for that.
-        if: inputs.release || github.ref == 'refs/heads/main'
         working-directory: ${{ runner.temp }}/consumer
         # The scheme name is not written down anywhere in the package (Xcode makes one per package, named after it or
         # "<name>-Package"), so ask xcodebuild for it instead of guessing.
@@ -667,12 +666,10 @@ jobs:
           if-no-files-found: error
 
   # The jobs below install the packages built above into small projects of their own, the way an app does, and
-  # call the library. They need runners that are slow or scarce, so they run on main and in a release, not on pull
-  # requests. A failure stops a release, because cd.yml waits for this workflow.
+  # call the library. A failure stops a release, because cd.yml waits for this workflow.
   consume-nuget:
     name: NuGet consumer ${{ matrix.rid }}
     needs: nuget
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -718,7 +715,6 @@ jobs:
   consume-node:
     name: Node.js consumer ${{ matrix.name }} (Node.js ${{ matrix.node }})
     needs: [native, apple]
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -787,7 +783,6 @@ jobs:
   consume-android:
     name: Android consumer
     needs: android
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
