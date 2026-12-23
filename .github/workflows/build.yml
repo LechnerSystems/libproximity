@@ -462,6 +462,19 @@ jobs:
           cache-disabled: ${{ inputs.release }}
       - name: AAR builds
         run: gradle -p bindings/android assembleRelease -PlibVersion=0.0.0
+      - name: Files for Maven
+        # The files cd.yml publishes next to the AAR, with the POM elements Maven Central requires.
+        run: |
+          gradle -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar prebuiltJavadocJar \
+            -PlibVersion=0.0.0 -PprebuiltAar="$GITHUB_WORKSPACE/bindings/android/build/outputs/aar/libproximity-release.aar"
+          cat bindings/android/build/publications/release/pom-default.xml
+          for element in name description url licenses developers scm dependencies; do
+            grep -F "<$element>" bindings/android/build/publications/release/pom-default.xml > /dev/null
+          done
+          for kind in sources javadoc; do
+            set -- $(find bindings/android/build -type f -name "*-$kind.jar")
+            [ $# -eq 1 ]
+          done
       # Only for the job "Android consumer". The release builds its own AAR from the hashed sources (cd.yml).
       - id: aar
         name: Hash of the AAR
