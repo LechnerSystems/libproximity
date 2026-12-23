@@ -129,27 +129,7 @@ dotnet add package LibProximity --version <version>
 
 ### Android
 
-GitHub Packages asks for a token, also for public packages. Create a personal access token (classic) with the
-scope `read:packages` and put it in the environment variable `GITHUB_TOKEN`. Do not write the token into a file
-of your project. In `settings.gradle.kts`:
-
-```kotlin
-dependencyResolutionManagement {
-    repositories {
-        google()
-        mavenCentral()
-        maven {
-            url = uri("https://maven.pkg.github.com/lechnersystems/libproximity")
-            credentials {
-                username = System.getenv("GITHUB_ACTOR")
-                password = System.getenv("GITHUB_TOKEN")
-            }
-        }
-    }
-}
-```
-
-Set `GITHUB_ACTOR` to your GitHub user name. In the `build.gradle.kts` of the app module:
+The package is on Maven Central. In the `build.gradle.kts` of the app module:
 
 ```kotlin
 dependencies {

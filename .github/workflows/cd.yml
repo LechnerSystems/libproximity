@@ -203,17 +203,19 @@ jobs:
           cp apple/LibProximityFFI.xcframework.zip apple/LibProximity.swift dist/
           gradle --no-daemon -p bindings/android assembleRelease -PlibVersion="$VERSION"
           cp bindings/android/build/outputs/aar/libproximity-release.aar "dist/libproximity-$VERSION.aar"
-          # The POM and the sources JAR as the job "Maven package" publishes them next to this AAR. That job
-          # builds both again and compares them with these files. Gradle 9 builds archives reproducibly.
-          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar \
+          # The POM and the sources and Javadoc JARs as the job "Maven package" publishes them next to this AAR.
+          # That job builds them again and compares them with these files. Gradle 9 builds archives reproducibly.
+          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar prebuiltJavadocJar \
             -PlibVersion="$VERSION" -PprebuiltAar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
           cp bindings/android/build/publications/release/pom-default.xml "dist/libproximity-$VERSION.pom"
-          set -- $(find bindings/android/build -type f -name '*-sources.jar')
-          if [ $# -ne 1 ]; then
-            echo "::error::Expected one sources JAR, got: $*"
-            exit 1
-          fi
-          cp "$1" "dist/libproximity-$VERSION-sources.jar"
+          for kind in sources javadoc; do
+            set -- $(find bindings/android/build -type f -name "*-$kind.jar")
+            if [ $# -ne 1 ]; then
+              echo "::error::Expected one $kind JAR, got: $*"
+              exit 1
+            fi
+            cp "$1" "dist/libproximity-$VERSION-$kind.jar"
+          done
           cp LICENSE README.md THIRD-PARTY-NOTICES bindings/node/
           (cd bindings/node && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../dist)
           (cd bindings/wasm/pkg && npm version "$VERSION" --no-git-tag-version --allow-same-version && npm pack --pack-destination ../../../dist)
@@ -637,6 +639,111 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish -p libproximity --locked --allow-dirty --no-verify
 
+  # Maven Central has no trusted publishing, so this job holds a user token and an OpenPGP key. It runs neither
+  # Gradle nor an action besides checkout and download, so no code of others gets near them.
+  maven-central:
+    name: Maven Central
+    needs: [package, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: registries
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version
+        run: |
+          version=$(sh .github/version.sh)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check the files
+        env:
+          SUMS_SHA384: ${{ needs.package.outputs.sums-sha384 }}
+        run: |
+          if [ -z "$SUMS_SHA384" ]; then
+            echo "::error::The job Package did not report the hash of SHA384SUMS."
+            exit 1
+          fi
+          printf '%s  %s\n' "$SUMS_SHA384" dist/SHA384SUMS | sha384sum --check --strict
+          sh .github/check-dist.sh dist
+      - name: Bundle
+        id: bundle
+        env:
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+        run: |
+          path="at/lechner-systems/libproximity/$VERSION"
+          status=$(curl --silent --location --output /dev/null --write-out '%{http_code}' \
+            "https://repo1.maven.org/maven2/$path/libproximity-$VERSION.pom" || true)
+          if [ "$status" = 200 ]; then
+            echo "at.lechner-systems:libproximity:$VERSION is already published."
+            exit 0
+          fi
+          if [ -z "$MAVEN_GPG_KEY" ]; then
+            echo "::error::The secret MAVEN_GPG_KEY is missing (RELEASING.md, Public registries)."
+            exit 1
+          fi
+          mkdir -p "bundle/$path"
+          for file in ".aar" ".pom" "-sources.jar" "-javadoc.jar"; do
+            cp "dist/libproximity-$VERSION$file" "bundle/$path/"
+          done
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$MAVEN_GPG_KEY" | gpg --batch --quiet --import
+          for file in "bundle/$path"/*; do
+            gpg --batch --armor --detach-sign "$file"
+            gpg --batch --verify "$file.asc" "$file"
+            md5sum "$file" | cut -d ' ' -f 1 > "$file.md5"
+            sha1sum "$file" | cut -d ' ' -f 1 > "$file.sha1"
+          done
+          tar -czf bundle.tar.gz -C bundle at
+          tar -tzf bundle.tar.gz
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      # AUTOMATIC publishes the bundle once it passed the validation. The job waits for the result, because a
+      # rejected bundle is reported only there.
+      - name: Publish
+        if: steps.bundle.outputs.ready == 'true'
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: |
+          if [ -z "$MAVEN_CENTRAL_USERNAME" ] || [ -z "$MAVEN_CENTRAL_PASSWORD" ]; then
+            echo "::error::The secrets MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD are missing (RELEASING.md, Public registries)."
+            exit 1
+          fi
+          api=https://central.sonatype.com/api/v1/publisher
+          token=$(printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | base64 -w 0)
+          # The token goes to curl on standard input, not on its command line.
+          post() {
+            printf 'header = "Authorization: Bearer %s"\n' "$token" |
+              curl --config - --silent --show-error --fail-with-body --request POST "$@"
+          }
+          id=$(post --form bundle=@bundle.tar.gz "$api/upload?name=libproximity-$VERSION&publishingType=AUTOMATIC") || {
+            echo "::error::Maven Central refused the upload: $id"
+            exit 1
+          }
+          echo "Deployment $id"
+          for _ in $(seq 1 90); do
+            answer=$(post "$api/status?id=$id" || true)
+            state=$(printf '%s' "$answer" | jq -r '.deploymentState // empty' 2> /dev/null || true)
+            echo "State: ${state:-no answer}"
+            case $state in
+              PUBLISHED) exit 0 ;;
+              FAILED)
+                echo "::error::Maven Central rejected the bundle."
+                printf '%s' "$answer" | jq .errors
+                exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::Not published after 45 minutes. Look at https://central.sonatype.com/publishing/deployments before a re-run."
+          exit 1
+
   # A job of its own, because Gradle and its plugins run here: they get a token that publishes packages, but
   # none that writes the repository, creates releases or signs provenance.
   maven:
@@ -684,22 +791,24 @@ jobs:
           gradle-version: 9.9.3
           cache-disabled: true
       # Publishes the AAR from dist, the file checked against the signed SHA384SUMS, instead of building it again
-      # on this runner. The POM and the sources JAR that Gradle uploads are built here and must equal the signed
-      # copies in dist.
+      # on this runner. The POM and the sources and Javadoc JARs that Gradle uploads are built here and must equal
+      # the signed copies in dist.
       - name: Maven package
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           aar="$GITHUB_WORKSPACE/dist/libproximity-$VERSION.aar"
-          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar \
+          gradle --no-daemon -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar prebuiltJavadocJar \
             -PlibVersion="$VERSION" -PprebuiltAar="$aar"
           cmp bindings/android/build/publications/release/pom-default.xml "dist/libproximity-$VERSION.pom"
-          set -- $(find bindings/android/build -type f -name '*-sources.jar')
-          if [ $# -ne 1 ]; then
-            echo "::error::Expected one sources JAR, got: $*"
-            exit 1
-          fi
-          cmp "$1" "dist/libproximity-$VERSION-sources.jar"
+          for kind in sources javadoc; do
+            set -- $(find bindings/android/build -type f -name "*-$kind.jar")
+            if [ $# -ne 1 ]; then
+              echo "::error::Expected one $kind JAR, got: $*"
+              exit 1
+            fi
+            cmp "$1" "dist/libproximity-$VERSION-$kind.jar"
+          done
           pom="https://maven.pkg.github.com/lechnersystems/libproximity/at/lechner-systems/libproximity/$VERSION/libproximity-$VERSION.pom"
           # The credentials go to curl on standard input, not on its command line.
           status=$(printf 'user = "%s:%s"\n' "$GITHUB_ACTOR" "$GITHUB_TOKEN" |

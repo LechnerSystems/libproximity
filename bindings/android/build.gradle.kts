@@ -51,12 +51,45 @@ val prebuiltSourcesJar = tasks.register<Jar>("prebuiltSourcesJar") {
     from("src/main/kotlin")
 }
 
+// Maven Central requires a Javadoc JAR and accepts a placeholder with a README. The Kotlin code is generated
+// and documented there.
+val prebuiltJavadocJar = tasks.register<Jar>("prebuiltJavadocJar") {
+    archiveClassifier.set("javadoc")
+    from("../../README.md")
+}
+
 publishing {
     publications {
         register<MavenPublication>("release") {
             groupId = "at.lechner-systems"
             artifactId = "libproximity"
             version = providers.gradleProperty("libVersion").get()
+            // Maven Central rejects a POM without these.
+            pom {
+                name.set("libproximity")
+                description.set(
+                    "Location and proximity features that resist tracking: fixed grid, distance bands, limits, " +
+                        "private proximity test",
+                )
+                url.set("https://github.com/LechnerSystems/libproximity")
+                licenses {
+                    license {
+                        name.set("Mozilla Public License, version 2.0")
+                        url.set("https://mozilla.org/MPL/2.0/")
+                    }
+                }
+                developers {
+                    developer {
+                        name.set("Julian Lechner")
+                        url.set("https://github.com/FrauJulian")
+                    }
+                }
+                scm {
+                    connection.set("scm:git:https://github.com/LechnerSystems/libproximity.git")
+                    developerConnection.set("scm:git:https://github.com/LechnerSystems/libproximity.git")
+                    url.set("https://github.com/LechnerSystems/libproximity")
+                }
+            }
             if (prebuiltAar == null) {
                 afterEvaluate {
                     from(components["release"])
@@ -66,6 +99,7 @@ publishing {
                     extension = "aar"
                 }
                 artifact(prebuiltSourcesJar)
+                artifact(prebuiltJavadocJar)
                 pom {
                     packaging = "aar"
                     withXml {

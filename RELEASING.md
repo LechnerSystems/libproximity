@@ -12,8 +12,8 @@ keys. It runs no build and no Rust toolchain: it gets the release files, and `Ca
 the release version, from the job `Package` and the signing program from the job `Signing tool`, checks their
 hashes, signs the checksums, and creates the signed release commit and tag. The job `Release` then publishes
 the GitHub release and the NuGet and npm packages in GitHub Packages, and the job `Maven package` publishes the
-AAR with a token that can write packages and nothing else. The jobs `npmjs.com`, `nuget.org` and `crates.io`
-publish to those registries (see "Public registries").
+AAR with a token that can write packages and nothing else. The jobs `npmjs.com`, `nuget.org`, `crates.io` and
+`Maven Central` publish to those registries (see "Public registries").
 
 `PreRelease` is preselected. A prerelease gets the version `MAJOR.MINOR.YYDDDhhmm-pre` in every package and
 in its tag, so NuGet, npm, Cargo and Swift Package Manager do not install it by default. Its GitHub release is
@@ -45,8 +45,8 @@ the other languages or the formats.
 ## What the workflow does
 
 The workflow builds all packages, writes the SHA-384 checksums of the package files to `SHA384SUMS`, signs
-them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages, npmjs.com, nuget.org
-and crates.io. The tag points to one commit on top of `main` that adds the Swift package (`Package.swift`, the
+them, creates the tag `v<version>` and the GitHub release, and publishes to GitHub Packages, npmjs.com, nuget.org,
+crates.io and Maven Central. The tag points to one commit on top of `main` that adds the Swift package (`Package.swift`, the
 generated Swift code and the `.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for
 users who depend on the tag through git. After the release, a second job publishes the API documentation to GitHub Pages.
 
@@ -63,7 +63,8 @@ commit stops when its Swift binary differs from the one in the tag. In that case
 
 npmjs.com, nuget.org and crates.io accept the packages through trusted publishing: they check that the upload
 comes from `cd.yml` of this repository and from the environment `registries`, and issue a token that expires
-soon after. No publishing token is stored. A version published there cannot be replaced.
+soon after. No publishing token is stored for them. Maven Central has no trusted publishing and needs stored
+secrets, see "Maven Central" below. A version published in any of these registries cannot be replaced.
 
 Set it up once:
 
@@ -105,6 +106,33 @@ cargo publish -p libproximity --locked --allow-dirty
 
 `cargo login` asks for a crates.io token. Create one with the scope `publish-new` and a short expiry.
 
+### Maven Central
+
+The job `Maven Central` signs the AAR, the POM and the sources and Javadoc JARs with an OpenPGP key and uploads
+them. It publishes without a further question once they pass the validation, prereleases too. The first
+version needs no upload by hand. Set it up once:
+
+1. Sign in at https://central.sonatype.com and add the namespace `at.lechner-systems`. Add the verification key
+   shown there as a TXT record of the domain `lechner-systems.at`, wait until DNS returns it, and only then
+   click "Verify Namespace".
+2. Generate a key only for this purpose. Do not reuse the key of `security-key.asc`.
+
+   ```sh
+   gpg --batch --passphrase '' --quick-generate-key "libproximity releases <email>" rsa4096 sign 2y
+   gpg --keyserver keyserver.ubuntu.com --send-keys <fingerprint>
+   ```
+
+   The name and the email become public. The key has no passphrase, because a passphrase would lie next to it in
+   the same environment.
+3. Store the output of `gpg --armor --export-secret-keys <fingerprint>` as the secret `MAVEN_GPG_KEY` of the
+   environment `registries`, and keep a copy where the copy of `release-key.secret` is.
+4. Generate a user token on the account page of central.sonatype.com. Store its two parts as the secrets
+   `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD` of the same environment.
+
+Extend the key before it expires (`gpg --quick-set-expire <fingerprint> 2y`), send it to the key server again and
+replace the secret. If the token or the key may be compromised, revoke the token on the account page, or revoke
+the key and send the revocation to the key server, and store a new one.
+
 ## Reproducible builds
 
 The job "Reproducible build" of every CI run builds the C library for Linux twice, in two different
@@ -126,7 +154,7 @@ It does not see the pins below. Raise them by hand and run a prerelease afterwar
 | Pin | Where |
 | --- | --- |
 | Nightly compiler `NIGHTLY` | `build.yml`, `fuzz.yml` |
-| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26` | all workflows |
+| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26`, `macos-26-intel` | all workflows |
 | .NET SDK `10.0.405` and workload set `10.0.405.2` | `build.yml`, `cd.yml`; the workload set must match the SDK band |
 | Node.js `24.24.0` | `build.yml`, `cd.yml` |
 | Java (Temurin) `17.0.21` | `build.yml`, `cd.yml` |

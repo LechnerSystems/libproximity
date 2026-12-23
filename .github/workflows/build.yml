@@ -462,6 +462,19 @@ jobs:
           cache-disabled: ${{ inputs.release }}
       - name: AAR builds
         run: gradle -p bindings/android assembleRelease -PlibVersion=0.0.0
+      - name: Files for Maven
+        # The files cd.yml publishes next to the AAR, with the POM elements Maven Central requires.
+        run: |
+          gradle -p bindings/android generatePomFileForReleasePublication prebuiltSourcesJar prebuiltJavadocJar \
+            -PlibVersion=0.0.0 -PprebuiltAar="$GITHUB_WORKSPACE/bindings/android/build/outputs/aar/libproximity-release.aar"
+          cat bindings/android/build/publications/release/pom-default.xml
+          for element in name description url licenses developers scm dependencies; do
+            grep -F "<$element>" bindings/android/build/publications/release/pom-default.xml > /dev/null
+          done
+          for kind in sources javadoc; do
+            set -- $(find bindings/android/build -type f -name "*-$kind.jar")
+            [ $# -eq 1 ]
+          done
       # Only for the job "Android consumer". The release builds its own AAR from the hashed sources (cd.yml).
       - id: aar
         name: Hash of the AAR
@@ -478,7 +491,8 @@ jobs:
 
   apple:
     name: iOS, Mac Catalyst and macOS
-    runs-on: macos-26
+    # Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. Only tests that need arm64 use them.
+    runs-on: macos-26-intel
     outputs:
       apple: ${{ steps.hash.outputs.apple }}
       natives-apple: ${{ steps.hash.outputs.natives-apple }}
@@ -538,7 +552,6 @@ jobs:
           swift test --package-path "$RUNNER_TEMP/consumer"
       - name: Swift consumer builds for the iOS simulator
         # Links the iOS simulator slice (arm64 and x86_64) of the XCFramework. A simulator run is not needed for that.
-        if: inputs.release || github.ref == 'refs/heads/main'
         working-directory: ${{ runner.temp }}/consumer
         # The scheme name is not written down anywhere in the package (Xcode makes one per package, named after it or
         # "<name>-Package"), so ask xcodebuild for it instead of guessing.
@@ -605,7 +618,7 @@ jobs:
     name: NuGet package
     needs: [native, android, apple]
     # macOS, because the iOS and Mac Catalyst target frameworks of the package only build there.
-    runs-on: macos-26
+    runs-on: macos-26-intel
     outputs:
       nuget: ${{ steps.hash.outputs.sha384 }}
     steps:
@@ -667,12 +680,10 @@ jobs:
           if-no-files-found: error
 
   # The jobs below install the packages built above into small projects of their own, the way an app does, and
-  # call the library. They need runners that are slow or scarce, so they run on main and in a release, not on pull
-  # requests. A failure stops a release, because cd.yml waits for this workflow.
+  # call the library. A failure stops a release, because cd.yml waits for this workflow.
   consume-nuget:
     name: NuGet consumer ${{ matrix.rid }}
     needs: nuget
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -712,13 +723,11 @@ jobs:
           dotnet run --no-restore -p:LibProximityVersion="$version"
 
   # The npm package as the release packs it: the addons of all platforms in one tarball (see cd.yml), checked
-  # against the hashes of the jobs that built them. Installed into an empty folder on each platform. The macOS
-  # x64 addon runs under Rosetta on the arm64 runner. There is no Linux arm64 runner in the matrix of the job
-  # "native", so that addon is not loaded here.
+  # against the hashes of the jobs that built them. Installed into an empty folder on each platform. There is
+  # no Linux arm64 runner in the matrix of the job "native", so that addon is not loaded here.
   consume-node:
     name: Node.js consumer ${{ matrix.name }} (Node.js ${{ matrix.node }})
     needs: [native, apple]
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -728,8 +737,8 @@ jobs:
           - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 24.24.0 }
           - { os: windows-2025, arch: x64, name: win-x64, node: 22.24.0 }
           - { os: windows-2025, arch: x64, name: win-x64, node: 24.24.0 }
-          - { os: macos-26, arch: x64, name: macos-x64, node: 22.24.0 }
-          - { os: macos-26, arch: x64, name: macos-x64, node: 24.24.0 }
+          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 22.24.0 }
+          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 24.24.0 }
           - { os: macos-26, arch: arm64, name: macos-arm64, node: 22.24.0 }
           - { os: macos-26, arch: arm64, name: macos-arm64, node: 24.24.0 }
     steps:
@@ -787,8 +796,8 @@ jobs:
   consume-android:
     name: Android consumer
     needs: android
-    if: inputs.release || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
