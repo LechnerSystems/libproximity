@@ -10,7 +10,8 @@ set -eu
 
 adb install -r "$1"
 adb logcat -c
-adb shell am start -W -n at.lechnersystems.consumer/.MainActivity
+# Without -W: it waits until the activity is drawn, and this one finishes in onCreate.
+adb shell am start -n at.lechnersystems.consumer/.MainActivity
 for _ in $(seq 1 30); do
   if adb logcat -d -s LPConsumer:E | grep -q LP_FAIL; then
     adb logcat -d -s LPConsumer:E
