@@ -478,7 +478,8 @@ jobs:
 
   apple:
     name: iOS, Mac Catalyst and macOS
-    runs-on: macos-26
+    # Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. Only tests that need arm64 use them.
+    runs-on: macos-26-intel
     outputs:
       apple: ${{ steps.hash.outputs.apple }}
       natives-apple: ${{ steps.hash.outputs.natives-apple }}
@@ -604,7 +605,7 @@ jobs:
     name: NuGet package
     needs: [native, android, apple]
     # macOS, because the iOS and Mac Catalyst target frameworks of the package only build there.
-    runs-on: macos-26
+    runs-on: macos-26-intel
     outputs:
       nuget: ${{ steps.hash.outputs.sha384 }}
     steps:
@@ -709,9 +710,8 @@ jobs:
           dotnet run --no-restore -p:LibProximityVersion="$version"
 
   # The npm package as the release packs it: the addons of all platforms in one tarball (see cd.yml), checked
-  # against the hashes of the jobs that built them. Installed into an empty folder on each platform. The macOS
-  # x64 addon runs under Rosetta on the arm64 runner. There is no Linux arm64 runner in the matrix of the job
-  # "native", so that addon is not loaded here.
+  # against the hashes of the jobs that built them. Installed into an empty folder on each platform. There is
+  # no Linux arm64 runner in the matrix of the job "native", so that addon is not loaded here.
   consume-node:
     name: Node.js consumer ${{ matrix.name }} (Node.js ${{ matrix.node }})
     needs: [native, apple]
@@ -724,8 +724,8 @@ jobs:
           - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 24.24.0 }
           - { os: windows-2025, arch: x64, name: win-x64, node: 22.24.0 }
           - { os: windows-2025, arch: x64, name: win-x64, node: 24.24.0 }
-          - { os: macos-26, arch: x64, name: macos-x64, node: 22.24.0 }
-          - { os: macos-26, arch: x64, name: macos-x64, node: 24.24.0 }
+          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 22.24.0 }
+          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 24.24.0 }
           - { os: macos-26, arch: arm64, name: macos-arm64, node: 22.24.0 }
           - { os: macos-26, arch: arm64, name: macos-arm64, node: 24.24.0 }
     steps:
