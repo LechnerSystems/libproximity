@@ -126,7 +126,7 @@ It does not see the pins below. Raise them by hand and run a prerelease afterwar
 | Pin | Where |
 | --- | --- |
 | Nightly compiler `NIGHTLY` | `build.yml`, `fuzz.yml` |
-| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26` | all workflows |
+| Runner images `ubuntu-24.04`, `windows-2025`, `macos-26`, `macos-26-intel` | all workflows |
 | .NET SDK `10.0.405` and workload set `10.0.405.2` | `build.yml`, `cd.yml`; the workload set must match the SDK band |
 | Node.js `24.24.0` | `build.yml`, `cd.yml` |
 | Java (Temurin) `17.0.21` | `build.yml`, `cd.yml` |
