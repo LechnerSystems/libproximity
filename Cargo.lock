@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "geoconvert",
  "getrandom",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity-ffi"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "csbindgen",
  "libproximity",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity-node"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "libproximity-ffi",
  "napi",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity-reference-server"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "libproximity",
  "rusqlite",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity-uniffi"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "libproximity-ffi",
  "uniffi",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "libproximity-wasm"
-version = "0.1.0"
+version = "0.1.263601230"
 dependencies = [
  "js-sys",
  "libproximity-ffi",

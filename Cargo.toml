@@ -8,7 +8,7 @@ default-members = ["crates/libproximity", "crates/libproximity-ffi", "bindings/u
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.263601230"
 edition = "2024"
 rust-version = "1.90"
 license = "MPL-2.0"
