@@ -98,8 +98,8 @@ Each release is built from one commit, and all its packages carry the same versi
 below with the version of a [release](https://github.com/LechnerSystems/libproximity/releases), for example
 `0.1.263450827`.
 
-The crate is on crates.io, the .NET package on nuget.org and the npm packages on npmjs.com. The Android package
-is only in GitHub Packages, which asks for a token on every install (see [Android](#android)).
+The crate is on crates.io, the .NET package on nuget.org, the npm packages on npmjs.com and the Android package
+on Maven Central.
 
 | Platform | Package | Requires |
 | --- | --- | --- |

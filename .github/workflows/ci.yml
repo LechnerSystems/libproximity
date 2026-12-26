@@ -15,3 +15,6 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    with:
+      # Every job runs for every change. Pushes to main build as the release does.
+      fast: ${{ github.event_name == 'pull_request' }}

@@ -9,6 +9,8 @@
 # higher major or minor, and the job "Breaking changes" stops the release without one
 # (.github/check-breaking.sh).
 #
+# The run stops at once if Continuous Integration is not green for the commit on main.
+#
 # All packages come from the commit the workflow runs on. The tag v<version> points to one commit on top
 # of it that adds the Swift package and release version: Package.swift, the generated Swift code, the
 # .xcframework, Cargo.toml, Cargo.lock and the generated THIRD-PARTY-NOTICES.
@@ -44,7 +46,32 @@ env:
   PRERELEASE: ${{ inputs.release_type == 'PreRelease' }}
 
 jobs:
+  # Runs before everything else. The run counts only if it is the push run of this commit on main: a pull request
+  # tests another commit and builds with the input "fast".
+  ci:
+    name: Continuous Integration is green
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Result of the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The newest run comes first. A re-run keeps its entry, which then holds the result of the last attempt.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=1" \
+            --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"')
+          echo "${run:-no run}"
+          case $run in
+            "completed success "*) ;;
+            *)
+              echo "::error::Continuous Integration is not green for $GITHUB_SHA on main: ${run:-no run}. Wait for it or re-run its failed jobs, then start the release again."
+              exit 1 ;;
+          esac
+
   build:
+    needs: ci
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/build.yml
     with:
@@ -56,6 +83,7 @@ jobs:
   # signed, or the signing tool.
   check:
     name: Breaking changes
+    needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -78,6 +106,7 @@ jobs:
   # the downloaded binary against it.
   signer:
     name: Signing tool
+    needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

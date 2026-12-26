@@ -5,7 +5,11 @@ counts as breaking, and "Verifying a release" how users check a release.
 
 ## Starting a release
 
-To release the newest commit of `main`, start the workflow `Continuous Deployment` on `main`, choose
+Wait until `Continuous Integration` is green for the newest commit of `main`. The release run checks this first and
+stops if that run failed, was cancelled, is still running or is missing. If only a runner was missing, choose
+"Re-run failed jobs" on the CI run.
+
+To release that commit, start the workflow `Continuous Deployment` on `main`, choose
 `PreRelease` or `Release` as the release type, and approve the job `Release signature and tag` when it waits
 for the review of the environment `release`. That job is the only one that sees the release and commit-signing
 keys. It runs no build and no Rust toolchain: it gets the release files, and `Cargo.toml` and `Cargo.lock` with
