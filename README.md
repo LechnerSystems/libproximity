@@ -331,6 +331,11 @@ carries a breaking change, so accept updates of the patch number only: for examp
 `[0.1.263450827,0.2)` in NuGet, or `.upToNextMinor` in Swift. In Gradle and Maven, pin the exact version (see
 [Android](#android)).
 
+A new function, type or constant that leaves the existing ones as they are is not a breaking change, in the C
+ABI as in every other language. `LP_ABI_VERSION` still rises with it. The packages carry the matching library;
+if you ship the C library yourself, take header and library from the same release, because a binding refuses a
+library with another `LP_ABI_VERSION`.
+
 A changed message or storage format also gets a new version byte. It also gets new domain labels whenever
 the derivation of a key or value changes; a format that only adds or moves fields keeps its labels.
 
