@@ -160,8 +160,8 @@ impl Client {
     /// On success this client is used up: its responding chain ends at `now_unix_s` and every later
     /// [`Client::tick`] fails with `Expired`. Drop it and delete its stored export. On an error it stays as it
     /// was. Fails with the errors of [`super::chains`], among them `InvalidConfig` for a client that never
-    /// sent a batch (start the new one with [`Client::new`] then) or for another `side_m` or `slot_s`, and
-    /// `Expired` for a client after its end: one that was renewed already or whose chains ended. Renew before
+    /// sent a batch (start the new one with [`Client::new`] then) or for another `side_m` or `slot_s`,
+    /// `InvalidConfig` for an unverified `k_ab` after a verified one, and `Expired` for a client after its end: one that was renewed already or whose chains ended. Renew before
     /// the end to keep the sticky cell.
     pub fn renew(
         &mut self,

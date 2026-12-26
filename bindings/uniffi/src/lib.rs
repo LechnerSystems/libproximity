@@ -324,7 +324,8 @@ pub struct AkePair {
 /// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `pet_max_candidates` is recommended. The
 /// chains give no batch after `not_after_unix_s`, at most 30 days after the start, and B sends at most one
 /// batch every `min_interval_s` seconds, a whole multiple of `slot_s`. `allow_unverified` lets chains start from
-/// a key whose peer was not verified; it is local and need not match.
+/// a key whose peer was not verified; it is local and need not match. Use one
+/// `side_m` for every pair of the application: peers who see a person in cells of different sizes can intersect them.
 #[derive(Clone, uniffi::Record)]
 pub struct PetConfig {
     pub side_m: u32,
@@ -670,7 +671,8 @@ pub fn pet_max_candidates(config: PetConfig) -> Result<u8> {
 /// `pair_id` has 16 bytes and comes from the key
 /// exchange. `previous` is the old responding chain after a new key exchange of the pair: the new one keeps
 /// its sticky cell and the time of its last batch, and the old one is used up and fails with `Expired` from
-/// then on. On an error the pair key stays in its object and `previous` as it was.
+/// then on. A verified `previous` with an unverified `pair_key` gives `InvalidConfig`, also with
+/// `allow_unverified`. On an error the pair key stays in its object and `previous` as it was.
 #[uniffi::export]
 pub fn pet_chains(
     pair_key: Arc<Secret>,
@@ -863,7 +865,7 @@ impl Client {
 
     /// The client after a new key exchange. Takes the pair key out of `pair_key`; the new client keeps the
     /// sticky cell and the time of the last batch. On success this client is used up and fails with
-    /// `Expired`; delete its stored export. On an error it and the pair key stay as they were.
+    /// `Expired`; delete its stored export. An unverified key after a verified one gives `InvalidConfig`. On an error it and the pair key stay as they were.
     pub fn renew(
         &self,
         pair_key: Arc<Secret>,

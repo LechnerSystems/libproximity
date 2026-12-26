@@ -453,6 +453,48 @@ fn unverified_peers_need_permission() {
     assert!(super::chains(verified, PAIR, &strict, AT, None).is_ok());
 }
 
+/// A renewal cannot turn a verified pair into an unverified one, not even with `allow_unverified`: a server
+/// that swaps the key at the renewal would otherwise read the pair from then on.
+#[test]
+fn a_renewal_keeps_the_verification() {
+    let kb = keys().1;
+    let key = |verified| {
+        PairKey::from_exchange(
+            Zeroizing::new([0x12; 32]),
+            Purpose::Peer,
+            verified,
+            true,
+            [0x5a; 48],
+        )
+    };
+    let sent = |verified| {
+        let mut chain = super::chains(key(verified), PAIR, &CONFIG, AT, None)
+            .unwrap()
+            .0;
+        chain.advance(1).unwrap();
+        responder_batch(&mut chain, &kb, Some(VIENNA), AT).unwrap();
+        chain
+    };
+    const { assert!(CONFIG.allow_unverified) };
+
+    let mut old = sent(true);
+    let before = old.export();
+    assert_eq!(
+        super::chains(key(false), PAIR, &CONFIG, AT, Some(&mut old)).map(drop),
+        Err(Error::InvalidConfig)
+    );
+    assert_eq!(old.export(), before);
+    let (new, _) = super::chains(key(true), PAIR, &CONFIG, AT, Some(&mut old)).unwrap();
+    assert!(new.peer_verified());
+
+    // An unverified pair may stay unverified or become verified.
+    for verified in [false, true] {
+        let (new, _) =
+            super::chains(key(verified), PAIR, &CONFIG, AT, Some(&mut sent(false))).unwrap();
+        assert_eq!(new.peer_verified(), verified);
+    }
+}
+
 #[test]
 fn keys_are_used_only_for_their_purpose() {
     let k_c = PairKey::from_exchange(

@@ -16,7 +16,7 @@ device and stores all data itself.
 
 The API documentation of the latest release or prerelease is at https://lechnersystems.github.io/libproximity/.
 
-The code has had no external audit. Do not use layer 3 in production before one.
+The code has had no external audit. Consider that before you rely on layer 3.
 
 ## Which layers you need
 
@@ -68,6 +68,10 @@ work. No cryptography removes either, so the app decides who may see whom:
 - Start the chains with an end at most 30 days ahead. Run a new key exchange before a chain ends: a chain or
   client after its end gives `Expired` and cannot pass its sticky cell on. Delete the old chains only after the
   new exchange is confirmed.
+- Use one `side_m` for every pair of the app. Peers who see the same person in cells of different sizes can
+  intersect them and get an area smaller than one cell. The library sees one pair at a time and cannot check it.
+- Renew a verified pair with `Peer::verified_by_pin`. A new key whose peer was not verified gives `InvalidConfig`
+  when the old chain was verified, also with `allow_unverified`.
 - Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
   the same messages in every slot, with or without a position and with or without a match. After a new key
   exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
