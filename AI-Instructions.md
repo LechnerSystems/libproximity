@@ -138,7 +138,8 @@ license and notices. Do not reproduce code or text of others from memory.
 
 ## CI and supply chain
 
-- `ci.yml` runs on pushes and pull requests and calls `build.yml`. `cd.yml` releases and is started by
+- `ci.yml` runs on pushes and pull requests and calls `build.yml`. For pull requests it sets `fast`: the Apple
+  job builds without LTO, and the Node.js consumer tests run on one Node.js version. `cd.yml` releases and is started by
   hand on `main`. `fuzz.yml` fuzzes for an hour every week.
 - `cla.yml` runs `.github/check-cla.sh` on `pull_request`: every commit author needs a row in
   `CLA-SIGNATURES.md`. It runs the script of the base branch and must never check out or run code of the pull

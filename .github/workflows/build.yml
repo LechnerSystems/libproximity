@@ -13,6 +13,10 @@ on:
         description: Build for a release, without restoring or saving any cache of other runs
         type: boolean
         default: false
+      fast:
+        description: For pull requests. Apple libraries without LTO, Node.js consumer tests on one Node.js version
+        type: boolean
+        default: false
     # SHA-384 of each artifact the job "Package" of cd.yml uses (.github/tree-hash.sh). That job checks them, so
     # an artifact cannot be swapped between the jobs.
     outputs:
@@ -497,6 +501,10 @@ jobs:
       apple: ${{ steps.hash.outputs.apple }}
       natives-apple: ${{ steps.hash.outputs.natives-apple }}
       node-apple: ${{ steps.node-hash.outputs.node-apple }}
+    env:
+      # LTO is most of the build time of the seven targets. The values for a full build are those of Cargo.toml.
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'off' || 'true' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '16' || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -726,21 +734,18 @@ jobs:
   # against the hashes of the jobs that built them. Installed into an empty folder on each platform. There is
   # no Linux arm64 runner in the matrix of the job "native", so that addon is not loaded here.
   consume-node:
-    name: Node.js consumer ${{ matrix.name }} (Node.js ${{ matrix.node }})
+    name: Node.js consumer ${{ matrix.platform.name }} (Node.js ${{ matrix.node }})
     needs: [native, apple]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 22.24.0 }
-          - { os: ubuntu-24.04, arch: x64, name: linux-x64, node: 24.24.0 }
-          - { os: windows-2025, arch: x64, name: win-x64, node: 22.24.0 }
-          - { os: windows-2025, arch: x64, name: win-x64, node: 24.24.0 }
-          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 22.24.0 }
-          - { os: macos-26-intel, arch: x64, name: macos-x64, node: 24.24.0 }
-          - { os: macos-26, arch: arm64, name: macos-arm64, node: 22.24.0 }
-          - { os: macos-26, arch: arm64, name: macos-arm64, node: 24.24.0 }
+        platform:
+          - { os: ubuntu-24.04, arch: x64, name: linux-x64 }
+          - { os: windows-2025, arch: x64, name: win-x64 }
+          - { os: macos-26-intel, arch: x64, name: macos-x64 }
+          - { os: macos-26, arch: arm64, name: macos-arm64 }
+        node: ${{ fromJSON(inputs.fast && '["24.24.0"]' || '["22.24.0", "24.24.0"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -768,7 +773,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-          architecture: ${{ matrix.arch }}
+          architecture: ${{ matrix.platform.arch }}
       - name: Pack as the release does and install
         run: |
           for artifact in "$RUNNER_TEMP"/in/*; do
