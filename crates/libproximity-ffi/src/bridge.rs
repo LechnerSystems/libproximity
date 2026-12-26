@@ -309,10 +309,10 @@ mod tests {
 
         let (lat, lng) = cell_center(&vienna).unwrap();
         assert!((lat - 48.249511414).abs() < 1e-8 && (lng - 16.414441404).abs() < 1e-8);
-        assert_eq!(
-            grid_snap_center(10_000, 48.2082, 16.3738),
-            Ok((vienna.clone(), lat, lng))
-        );
+        // Not compared bit by bit: Miri varies the last digits of `sin` and similar functions from call to call.
+        let (cell_ref, snap_lat, snap_lng) = grid_snap_center(10_000, 48.2082, 16.3738).unwrap();
+        assert_eq!(cell_ref, vienna);
+        assert!((snap_lat - lat).abs() < 1e-8 && (snap_lng - lng).abs() < 1e-8);
         assert_eq!(grid_snap_center(500, 48.2082, 16.3738), Err(2));
         assert_eq!(grid_snap_center(10_000, 91.0, 0.0), Err(1));
         let [sw, se, ne, nw] = cell_corners(&vienna).unwrap();
