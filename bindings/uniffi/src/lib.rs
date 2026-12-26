@@ -82,6 +82,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A point in degrees, WGS 84.
+#[derive(uniffi::Record)]
+pub struct LatLng {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+impl From<(f64, f64)> for LatLng {
+    fn from((lat, lng): (f64, f64)) -> Self {
+        LatLng { lat, lng }
+    }
+}
+
+/// A cell from `grid_snap_center` with the latitude and longitude of its centre.
+#[derive(uniffi::Record)]
+pub struct CellCenter {
+    pub cell_ref: String,
+    pub lat: f64,
+    pub lng: f64,
+}
+
 /// A cell from `grid_snap_sticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
 /// `limits_check_move`.
 #[derive(uniffi::Record)]
@@ -418,6 +439,27 @@ pub fn abi_version() -> Result<u32> {
 #[uniffi::export(default(precision_m = 10000))]
 pub fn grid_snap(lat: f64, lng: f64, precision_m: u32) -> Result<String> {
     Ok(bridge::grid_snap(precision_m, lat, lng)?)
+}
+
+/// Like `grid_snap`, and also returns the centre of the cell as `cell_center` does.
+#[uniffi::export(default(precision_m = 10000))]
+pub fn grid_snap_center(lat: f64, lng: f64, precision_m: u32) -> Result<CellCenter> {
+    let (cell_ref, lat, lng) = bridge::grid_snap_center(precision_m, lat, lng)?;
+    Ok(CellCenter { cell_ref, lat, lng })
+}
+
+/// Centre of a cell, for example for a pin on a map. It is the same for everyone in the cell and not the
+/// position of a person, who can be up to 2.5 cell sizes away at a zone boundary. Show it as approximate.
+#[uniffi::export]
+pub fn cell_center(cell_ref: String) -> Result<LatLng> {
+    Ok(bridge::cell_center(&cell_ref)?.into())
+}
+
+/// Corners of the square of a cell: south-west, south-east, north-east, north-west. At a zone boundary a
+/// position of the cell can lie outside of the square.
+#[uniffi::export]
+pub fn cell_corners(cell_ref: String) -> Result<Vec<LatLng>> {
+    Ok(bridge::cell_corners(&cell_ref)?.map(LatLng::from).into())
 }
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored
@@ -1057,6 +1099,23 @@ mod tests {
             Err(ProximityError::InvalidCoordinate)
         );
         assert_eq!(grid_snap(48.2082, 16.3738, 10_000).unwrap(), "33UXP04");
+    }
+
+    #[test]
+    fn a_cell_has_a_centre_and_corners() {
+        let center = cell_center("33UXP04".into()).unwrap();
+        assert!((center.lat - 48.249511414).abs() < 1e-8);
+        assert!((center.lng - 16.414441404).abs() < 1e-8);
+        let snapped = grid_snap_center(48.2082, 16.3738, 10_000).unwrap();
+        assert_eq!(snapped.cell_ref, "33UXP04");
+        assert_eq!((snapped.lat, snapped.lng), (center.lat, center.lng));
+        let corners = cell_corners("33UXP04".into()).unwrap();
+        assert_eq!(corners.len(), 4);
+        assert!(corners[0].lat < center.lat && corners[2].lng > center.lng);
+        assert!(matches!(
+            cell_center("Vienna".into()),
+            Err(ProximityError::Malformed)
+        ));
     }
 
     /// The same secret as server key and pair key must not lock its mutex twice.

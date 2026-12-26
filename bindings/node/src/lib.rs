@@ -63,6 +63,27 @@ fn signed(env: &Env, value: &BigInt) -> Result<i64> {
     }
 }
 
+/// A point in degrees, WGS 84.
+#[napi(object)]
+pub struct LatLng {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+impl From<(f64, f64)> for LatLng {
+    fn from((lat, lng): (f64, f64)) -> Self {
+        LatLng { lat, lng }
+    }
+}
+
+/// A cell from `gridSnapCenter` with the latitude and longitude of its centre.
+#[napi(object)]
+pub struct CellCenter {
+    pub cell_ref: String,
+    pub lat: f64,
+    pub lng: f64,
+}
+
 /// A cell from `gridSnapSticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
 /// `limitsCheckMove`.
 #[napi(object)]
@@ -473,6 +494,35 @@ pub fn abi_version(env: &Env) -> Result<u32> {
 pub fn grid_snap(env: &Env, lat: f64, lng: f64, precision_m: Option<f64>) -> Result<String> {
     let precision_m = whole(env, precision_m.unwrap_or(10_000.0))?;
     js(env, bridge::grid_snap(precision_m, lat, lng))
+}
+
+/// Like `gridSnap`, and also returns the centre of the cell as `cellCenter` does.
+#[napi]
+pub fn grid_snap_center(
+    env: &Env,
+    lat: f64,
+    lng: f64,
+    precision_m: Option<f64>,
+) -> Result<CellCenter> {
+    let precision_m = whole(env, precision_m.unwrap_or(10_000.0))?;
+    let (cell_ref, lat, lng) = js(env, bridge::grid_snap_center(precision_m, lat, lng))?;
+    Ok(CellCenter { cell_ref, lat, lng })
+}
+
+/// Centre of a cell, for example for a pin on a map. It is the same for everyone in the cell and not the
+/// position of a person, who can be up to 2.5 cell sizes away at a zone boundary. Show it as approximate.
+#[napi]
+pub fn cell_center(env: &Env, cell_ref: String) -> Result<LatLng> {
+    Ok(js(env, bridge::cell_center(&cell_ref))?.into())
+}
+
+/// Corners of the square of a cell: south-west, south-east, north-east, north-west. At a zone boundary a
+/// position of the cell can lie outside of the square.
+#[napi]
+pub fn cell_corners(env: &Env, cell_ref: String) -> Result<Vec<LatLng>> {
+    Ok(js(env, bridge::cell_corners(&cell_ref))?
+        .map(LatLng::from)
+        .into())
 }
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored

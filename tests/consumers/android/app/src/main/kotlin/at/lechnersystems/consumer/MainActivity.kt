@@ -8,6 +8,7 @@ package at.lechnersystems.consumer
 import android.app.Activity
 import android.os.Bundle
 import android.util.Log
+import at.lechnersystems.libproximity.cellCenter
 import at.lechnersystems.libproximity.gridSnap
 import at.lechnersystems.libproximity.identityGenerate
 import at.lechnersystems.libproximity.identityOwnDigits
@@ -18,6 +19,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         try {
             check(gridSnap(48.2082, 16.3738) == "33UXP04") { "layer 1" }
+            check(cellCenter("33UXP04").lat in 48.2495..48.2496) { "cell centre" }
             val pair = identityGenerate()
             check(identityOwnDigits(pair.publicKey).length == 30) { "layer 3" }
             Log.i(TAG, "LP_OK")

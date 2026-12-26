@@ -115,6 +115,37 @@ pub fn grid_snap(precision_m: u32, lat: f64, lng: f64) -> Result<String> {
     Ok(take_text(out))
 }
 
+/// Returns the reference of the cell and its centre as latitude and longitude.
+pub fn grid_snap_center(precision_m: u32, lat: f64, lng: f64) -> Result<(String, f64, f64)> {
+    let (mut out, mut center_lat, mut center_lng) = (empty(), 0.0, 0.0);
+    check(unsafe {
+        lp_grid_snap_center(
+            precision_m,
+            lat,
+            lng,
+            &mut out,
+            &mut center_lat,
+            &mut center_lng,
+        )
+    })?;
+    Ok((take_text(out), center_lat, center_lng))
+}
+
+/// Latitude and longitude of the centre of a cell.
+pub fn cell_center(cell_ref: &str) -> Result<(f64, f64)> {
+    let (cell_ref, mut lat, mut lng) = (text(cell_ref)?, 0.0, 0.0);
+    check(unsafe { lp_cell_center(cell_ref.as_ptr(), &mut lat, &mut lng) })?;
+    Ok((lat, lng))
+}
+
+/// Latitude and longitude of the corners of a cell: south-west, south-east, north-east, north-west.
+pub fn cell_corners(cell_ref: &str) -> Result<[(f64, f64); 4]> {
+    let (cell_ref, mut out) = (text(cell_ref)?, [0.0; 8]);
+    check(unsafe { lp_cell_corners(cell_ref.as_ptr(), out.as_mut_ptr()) })?;
+    let [a, b, c, d, e, f, g, h] = out;
+    Ok([(a, b), (c, d), (e, f), (g, h)])
+}
+
 /// Returns the bytes to store and pass to `limits_check_move`, and the reference of their cell. `prev` is
 /// empty for the first position.
 pub fn grid_snap_sticky(
@@ -275,6 +306,22 @@ mod tests {
         assert_eq!(vienna, "33UXP04");
         assert_eq!(grid_snap(500, 48.2082, 16.3738), Err(2));
         assert_eq!(grid_snap(10_000, 91.0, 0.0), Err(1));
+
+        let (lat, lng) = cell_center(&vienna).unwrap();
+        assert!((lat - 48.249511414).abs() < 1e-8 && (lng - 16.414441404).abs() < 1e-8);
+        // Not compared bit by bit: Miri varies the last digits of `sin` and similar functions from call to call.
+        let (cell_ref, snap_lat, snap_lng) = grid_snap_center(10_000, 48.2082, 16.3738).unwrap();
+        assert_eq!(cell_ref, vienna);
+        assert!((snap_lat - lat).abs() < 1e-8 && (snap_lng - lng).abs() < 1e-8);
+        assert_eq!(grid_snap_center(500, 48.2082, 16.3738), Err(2));
+        assert_eq!(grid_snap_center(10_000, 91.0, 0.0), Err(1));
+        let [sw, se, ne, nw] = cell_corners(&vienna).unwrap();
+        assert!((sw.0 - 48.205348408).abs() < 1e-8 && (sw.1 - 16.345926960).abs() < 1e-8);
+        assert!(se.1 > lng && ne.0 > lat && ne.1 > lng && nw.0 > lat && nw.1 < lng);
+        for bad in ["", "33UXP0", "33UXP04\0", "Vienna"] {
+            assert_eq!(cell_center(bad), Err(3));
+            assert_eq!(cell_corners(bad), Err(3));
+        }
 
         let (at_vienna, cell_ref) =
             grid_snap_sticky(10_000, &[], 48.2082, 16.3738, 200, 1_700_000_000, 600).unwrap();

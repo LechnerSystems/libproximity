@@ -51,13 +51,22 @@ extern "C" {
 
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 
-#define LP_ABI_VERSION 1
+#define LP_ABI_VERSION 2
 
 int32_t lp_abi_version(uint32_t *version_out);
 
 /* grid and bands */
 
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
+/* centre of a cell in degrees, WGS 84. The same for everyone in the cell and not the position of a person, who
+   can be up to 2.5 cell sizes away at a zone boundary. Show it on a map as approximate. */
+int32_t lp_cell_center(const char *cell_ref, double *lat_out, double *lng_out);
+/* corners of the square of a cell in degrees, WGS 84: SW, SE, NE, NW, each as latitude and longitude. At a zone
+   boundary a position of the cell can lie outside of the square. */
+int32_t lp_cell_corners(const char *cell_ref, double lat_lng_out[8]);
+/* lp_grid_snap and lp_cell_center in one call */
+int32_t lp_grid_snap_center(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out,
+                            double *center_lat_out, double *center_lng_out);
 /* prev: sticky_out of the previous call, empty for the first position. Store sticky_out and pass it to
    lp_limits_check_move. sticky_out (format version 2) holds the cell, its slot and the interval_s the slot was
    counted in. A cell holds until the end of the slot in which it was decided, measured in the interval stored

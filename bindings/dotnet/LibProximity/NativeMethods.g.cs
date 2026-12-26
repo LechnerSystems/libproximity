@@ -35,6 +35,27 @@ namespace LibProximity
         internal static extern int lp_grid_snap(uint precision_m, double lat, double lng, lp_buffer* cell_ref_out);
 
         /// <summary>
+        ///  Like [`lp_grid_snap`], and also writes the centre of the cell as [`lp_cell_center`] does.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_grid_snap_center", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_grid_snap_center(uint precision_m, double lat, double lng, lp_buffer* cell_ref_out, double* center_lat_out, double* center_lng_out);
+
+        /// <summary>
+        ///  Centre of a cell in degrees, WGS 84. It is the same for everyone in the cell and not the position of a
+        ///  person, who can be up to 2.5 cell sizes away at a zone boundary. Show it on a map as approximate.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_cell_center", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_cell_center(byte* cell_ref, double* lat_out, double* lng_out);
+
+        /// <summary>
+        ///  Corners of the square of a cell in degrees, WGS 84: south-west, south-east, north-east, north-west, each
+        ///  as latitude and longitude. `lat_lng_out` has room for 8 numbers. At a zone boundary a position of the
+        ///  cell can lie outside of the square.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "lp_cell_corners", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lp_cell_corners(byte* cell_ref, double* lat_lng_out);
+
+        /// <summary>
         ///  Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
         ///  `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
         ///  `lp_limits_check_move`. `sticky_out` (format version 2) holds the cell, its slot and the `interval_s` the

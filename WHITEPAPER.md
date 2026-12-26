@@ -551,6 +551,8 @@ StickyCell::to_bytes(&self) -> Vec<u8>, StickyCell::from_bytes(bytes: &[u8]) -> 
 Cell::reference(&self) -> String        // e.g. "18SUJ2306", the only thing the app stores
 Cell::from_reference(reference: &str) -> Result<Cell, Error>   // only a reference that snap returns, a clipped square is Malformed
 Cell::center(&self) -> GridPoint        // zone, easting, northing in metres
+Cell::center_latlng(&self) -> Result<LatLng, Error>   // centre in degrees, WGS 84, not the position of a person
+Cell::corners(&self) -> Result<[LatLng; 4], Error>    // SW, SE, NE, NW in degrees, WGS 84
 
 // bands: no default values
 Bands::new(upper_limits_m: &[u32]) -> Result<Bands, Error>
@@ -677,10 +679,19 @@ No handle is thread-safe: a handle must not be used by two threads at the same t
 ```c
 typedef struct { uint8_t *ptr; size_t len; } lp_buffer;
 
-#define LP_ABI_VERSION 1
+#define LP_ABI_VERSION 2
 
 int32_t lp_abi_version(uint32_t *version_out);
 int32_t lp_grid_snap(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out);   /* default of the bindings: 10000 */
+/* centre of a cell in degrees, WGS 84. The same for everyone in the cell and not the position of a person, who
+   can be up to 2.5 cell sizes away at a zone boundary. Show it on a map as approximate. */
+int32_t lp_cell_center(const char *cell_ref, double *lat_out, double *lng_out);
+/* corners of the square of a cell in degrees, WGS 84: SW, SE, NE, NW, each as latitude and longitude. At a zone
+   boundary a position of the cell can lie outside of the square. */
+int32_t lp_cell_corners(const char *cell_ref, double lat_lng_out[8]);
+/* lp_grid_snap and lp_cell_center in one call */
+int32_t lp_grid_snap_center(uint32_t precision_m, double lat, double lng, lp_buffer *cell_ref_out,
+                            double *center_lat_out, double *center_lng_out);
 int32_t lp_grid_snap_sticky(uint32_t precision_m, const uint8_t *prev, size_t prev_len, double lat, double lng,   /* prev: a StickyCell, empty for the first position */
                             uint32_t margin_m, uint64_t at_unix_s, uint32_t interval_s, lp_buffer *sticky_out, lp_buffer *cell_ref_out);
 /* band_out equal to n means: beyond the largest limit. limits_m is aligned for uint32_t, else Malformed (3);

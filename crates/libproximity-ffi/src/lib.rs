@@ -160,6 +160,63 @@ pub unsafe extern "C" fn lp_grid_snap(
     })
 }
 
+/// Like [`lp_grid_snap`], and also writes the centre of the cell as [`lp_cell_center`] does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_grid_snap_center(
+    precision_m: u32,
+    lat: f64,
+    lng: f64,
+    cell_ref_out: *mut lp_buffer,
+    center_lat_out: *mut f64,
+    center_lng_out: *mut f64,
+) -> i32 {
+    run(|| unsafe {
+        required(&[
+            cell_ref_out.cast(),
+            center_lat_out.cast(),
+            center_lng_out.cast(),
+        ])?;
+        let cell = Grid::mgrs(precision_m)?.snap(LatLng { lat, lng })?;
+        let center = cell.center_latlng()?;
+        cell_ref_out.write(text_buffer(&cell.reference()));
+        center_lat_out.write(center.lat);
+        center_lng_out.write(center.lng);
+        Ok(())
+    })
+}
+
+/// Centre of a cell in degrees, WGS 84. It is the same for everyone in the cell and not the position of a
+/// person, who can be up to 2.5 cell sizes away at a zone boundary. Show it on a map as approximate.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_cell_center(
+    cell_ref: *const c_char,
+    lat_out: *mut f64,
+    lng_out: *mut f64,
+) -> i32 {
+    run(|| unsafe {
+        required(&[lat_out.cast(), lng_out.cast()])?;
+        let center = cell(cell_ref)?.center_latlng()?;
+        lat_out.write(center.lat);
+        lng_out.write(center.lng);
+        Ok(())
+    })
+}
+
+/// Corners of the square of a cell in degrees, WGS 84: south-west, south-east, north-east, north-west, each
+/// as latitude and longitude. `lat_lng_out` has room for 8 numbers. At a zone boundary a position of the
+/// cell can lie outside of the square.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_cell_corners(cell_ref: *const c_char, lat_lng_out: *mut f64) -> i32 {
+    run(|| unsafe {
+        required(&[lat_lng_out.cast()])?;
+        let [sw, se, ne, nw] = cell(cell_ref)?.corners()?;
+        lat_lng_out.cast::<[f64; 8]>().write([
+            sw.lat, sw.lng, se.lat, se.lng, ne.lat, ne.lng, nw.lat, nw.lng,
+        ]);
+        Ok(())
+    })
+}
+
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the
 /// `sticky_out` of the previous call, empty for the first position. Store `sticky_out` and pass it to
 /// `lp_limits_check_move`. `sticky_out` (format version 2) holds the cell, its slot and the `interval_s` the
@@ -307,7 +364,7 @@ pub unsafe extern "C" fn lp_buffer_free(buf: lp_buffer) {
 
 /// Version of this C ABI. It is raised by one with every change of a function, a type or a constant of the
 /// header, so a binding can refuse a library it was not built for.
-pub const LP_ABI_VERSION: u32 = 1;
+pub const LP_ABI_VERSION: u32 = 2;
 
 /// Writes [`LP_ABI_VERSION`]. A binding calls it once at load and compares the value with the version it was
 /// built for.
@@ -384,6 +441,27 @@ mod tests {
             0
         );
         assert_eq!(band, 0);
+    }
+
+    #[test]
+    fn a_failed_cell_call_writes_no_output() {
+        let (mut lat, mut lng, mut corners) = (9.0, 9.0, [9.0; 8]);
+        let vienna = c"33UXP04".as_ptr();
+        unsafe {
+            assert_eq!(lp_cell_center(c"33UXP".as_ptr(), &mut lat, &mut lng), 3);
+            assert_eq!(lp_cell_center(ptr::null(), &mut lat, &mut lng), 3);
+            assert_eq!(lp_cell_center(vienna, &mut lat, ptr::null_mut()), 3);
+            assert_eq!(lp_cell_corners(ptr::null(), corners.as_mut_ptr()), 3);
+            assert_eq!(lp_cell_corners(vienna, ptr::null_mut()), 3);
+            let mut cell_ref = buffer(&[]);
+            assert_eq!(
+                lp_grid_snap_center(10_000, 48.2, 16.3, &mut cell_ref, &mut lat, ptr::null_mut()),
+                3
+            );
+            assert_eq!(cell_ref.len, 0);
+            lp_buffer_free(cell_ref);
+        }
+        assert_eq!((lat, lng, corners), (9.0, 9.0, [9.0; 8]));
     }
 
     #[test]

@@ -114,6 +114,29 @@ fn limit_config(config: &LimitConfig) -> Result<bridge::LimitConfig> {
     })
 }
 
+/// A point in degrees, WGS 84.
+#[wasm_bindgen]
+#[derive(Clone, Copy)]
+pub struct LatLng {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+impl From<(f64, f64)> for LatLng {
+    fn from((lat, lng): (f64, f64)) -> Self {
+        LatLng { lat, lng }
+    }
+}
+
+/// A cell from `gridSnapCenter` with the latitude and longitude of its centre.
+#[wasm_bindgen(getter_with_clone)]
+pub struct CellCenter {
+    #[wasm_bindgen(js_name = cellRef)]
+    pub cell_ref: String,
+    pub lat: f64,
+    pub lng: f64,
+}
+
 /// A cell from `gridSnapSticky`. Store `bytes`, pass them as `prev` with the next position and as `to` to
 /// `limitsCheckMove`.
 #[wasm_bindgen(getter_with_clone)]
@@ -175,6 +198,36 @@ pub fn grid_snap(
         coordinate(lat)?,
         coordinate(lng)?,
     ))
+}
+
+/// Like `gridSnap`, and also returns the centre of the cell as `cellCenter` does.
+#[wasm_bindgen(js_name = gridSnapCenter)]
+pub fn grid_snap_center(
+    #[wasm_bindgen(unchecked_param_type = "number")] lat: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] lng: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "number")] precision_m: Option<JsValue>,
+) -> Result<CellCenter> {
+    let precision_m = precision_m.as_ref().map_or(Ok(10_000), whole)?;
+    let (cell_ref, lat, lng) = js(bridge::grid_snap_center(
+        precision_m,
+        coordinate(lat)?,
+        coordinate(lng)?,
+    ))?;
+    Ok(CellCenter { cell_ref, lat, lng })
+}
+
+/// Centre of a cell, for example for a pin on a map. It is the same for everyone in the cell and not the
+/// position of a person, who can be up to 2.5 cell sizes away at a zone boundary. Show it as approximate.
+#[wasm_bindgen(js_name = cellCenter)]
+pub fn cell_center(cell_ref: &str) -> Result<LatLng> {
+    Ok(js(bridge::cell_center(cell_ref))?.into())
+}
+
+/// Corners of the square of a cell: south-west, south-east, north-east, north-west. At a zone boundary a
+/// position of the cell can lie outside of the square.
+#[wasm_bindgen(js_name = cellCorners)]
+pub fn cell_corners(cell_ref: &str) -> Result<Vec<LatLng>> {
+    Ok(js(bridge::cell_corners(cell_ref))?.map(LatLng::from).into())
 }
 
 /// Snaps a position, but changes the cell only in a new time slot and beyond the margin. `prev` is the stored

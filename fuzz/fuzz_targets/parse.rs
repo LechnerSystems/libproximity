@@ -78,6 +78,8 @@ fuzz_target!(|data: &[u8]| {
                 let reference = cell.reference();
                 let again = Cell::from_reference(&reference).expect("a reference of a cell parses");
                 assert_eq!(again.reference(), reference);
+                cell.center_latlng().expect("a cell has a centre");
+                cell.corners().expect("a cell has corners");
             }
         }
     }

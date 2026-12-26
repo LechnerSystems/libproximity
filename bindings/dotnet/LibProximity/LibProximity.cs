@@ -40,7 +40,42 @@ public sealed class LibProximityException(ErrorCode code) : Exception($"libproxi
 }
 
 /// <summary>A cell of the grid. The reference, for example <c>33UXP04</c>, is the only thing the app stores.</summary>
-public readonly record struct Cell(string Reference);
+public readonly record struct Cell(string Reference)
+{
+    /// <summary>The centre of the cell, for example for a pin on a map. It is the same for everyone in the cell and
+    /// not the position of a person, who can be up to 2.5 cell sizes away at a zone boundary. Show it as
+    /// approximate.</summary>
+    /// <exception cref="LibProximityException"><see cref="ErrorCode.Malformed"/> for a reference that is not a cell.</exception>
+    public unsafe LatLng Center()
+    {
+        double lat;
+        double lng;
+        fixed (byte* reference = Native.Text(this))
+        {
+            Native.Check(NativeMethods.lp_cell_center(reference, &lat, &lng));
+        }
+        return new LatLng(lat, lng);
+    }
+
+    /// <summary>The corners of the square of the cell: south-west, south-east, north-east, north-west. At a zone
+    /// boundary a position of the cell can lie outside of the square.</summary>
+    /// <exception cref="LibProximityException"><see cref="ErrorCode.Malformed"/> for a reference that is not a cell.</exception>
+    public unsafe LatLng[] Corners()
+    {
+        double* c = stackalloc double[8];
+        fixed (byte* reference = Native.Text(this))
+        {
+            Native.Check(NativeMethods.lp_cell_corners(reference, c));
+        }
+        return [new(c[0], c[1]), new(c[2], c[3]), new(c[4], c[5]), new(c[6], c[7])];
+    }
+}
+
+/// <summary>A point in degrees, WGS 84.</summary>
+public readonly record struct LatLng(double Lat, double Lng);
+
+/// <summary>A cell from <see cref="Grid.SnapCenter"/> with its centre, see <see cref="LibProximity.Cell.Center"/>.</summary>
+public readonly record struct CellCenter(Cell Cell, LatLng Center);
 
 /// <summary>A cell from <see cref="Grid.SnapSticky"/> with its time slot. Store <see cref="Bytes"/>, pass them as the
 /// previous cell of the next position and to <see cref="Limits.CheckMove"/>.</summary>
@@ -75,6 +110,16 @@ public sealed class Grid
         lp_buffer cell;
         Native.Check(NativeMethods.lp_grid_snap(_precisionM, lat, lng, &cell));
         return new Cell(Native.TakeText(cell));
+    }
+
+    /// <summary>Snaps a position to its cell and also returns the centre of the cell.</summary>
+    public unsafe CellCenter SnapCenter(double lat, double lng)
+    {
+        lp_buffer cell;
+        double centerLat;
+        double centerLng;
+        Native.Check(NativeMethods.lp_grid_snap_center(_precisionM, lat, lng, &cell, &centerLat, &centerLng));
+        return new CellCenter(new Cell(Native.TakeText(cell)), new LatLng(centerLat, centerLng));
     }
 
     /// <summary>Snaps a position, but changes the cell only in a new time slot and beyond the margin.
@@ -1126,7 +1171,7 @@ public static unsafe class Abi
     /// <summary>The version of the C ABI this wrapper was built for. If the library reports another, or has no
     /// <c>lp_abi_version</c>, every call into it throws a <see cref="TypeInitializationException"/> whose inner
     /// exception carries <see cref="ErrorCode.UnsupportedVersion"/>.</summary>
-    public const uint Version = 1;
+    public const uint Version = 2;
 
     /// <summary>Set once the loaded library passed the version check, which runs before the first call into it. The
     /// smoke test reads it to show that the check ran.</summary>
