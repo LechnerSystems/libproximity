@@ -41,6 +41,14 @@ var bands = new Bands(10000, 25000, 50000, 100000);
 Expect(a.Reference == "33UXP04", "cell reference");
 Expect(bands.Between(a, a) == new Band(0, 10000), "same cell");
 Expect(bands.Between(a, b) == new Band(4, null), "beyond the largest limit");
+var center = a.Center();
+Expect(Math.Abs(center.Lat - 48.249511414) < 1e-8 && Math.Abs(center.Lng - 16.414441404) < 1e-8, "cell centre");
+var corners = a.Corners();
+Expect(corners.Length == 4 && corners[0].Lat < center.Lat && corners[0].Lng < center.Lng
+    && corners[2].Lat > center.Lat && corners[2].Lng > center.Lng, "cell corners");
+Expect(grid.SnapCenter(48.2082, 16.3738) == new CellCenter(a, center), "cell with its centre");
+Expect(Code(() => new Cell("Vienna").Center()) == ErrorCode.Malformed, "centre of a bad reference");
+Expect(Code(() => new Cell("Vienna").Corners()) == ErrorCode.Malformed, "corners of a bad reference");
 Expect(Code(() => Grid.Mgrs(500)) == ErrorCode.InvalidConfig, "grid size");
 Expect(Code(() => grid.Snap(91, 0)) == ErrorCode.InvalidCoordinate, "latitude");
 Expect(Code(() => new Bands().Between(a, b)) == ErrorCode.InvalidConfig, "no limits");

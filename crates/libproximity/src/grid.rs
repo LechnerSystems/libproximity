@@ -368,9 +368,31 @@ impl Cell {
         self.precision_m
     }
 
-    /// Centre as latitude and longitude in degrees.
-    pub(crate) fn center_latlng(&self) -> Result<LatLng, Error> {
+    /// Centre as latitude and longitude in degrees, for example for a pin on a map.
+    ///
+    /// It says no more than the reference: everyone in the cell gets the same point. It is not the position
+    /// of a person, who can be up to 2.5 cell sizes away where squares are merged at a zone boundary. A map
+    /// should show it as approximate, because the point can lie on the home of someone else.
+    ///
+    /// Fails with `Internal` only for a defect in the library.
+    pub fn center_latlng(&self) -> Result<LatLng, Error> {
         self.point(0.5, 0.5)
+    }
+
+    /// Corners of the square in degrees: south-west, south-east, north-east, north-west.
+    ///
+    /// The square is the one the reference names. Where squares are merged at a zone boundary, a position of
+    /// the cell can lie outside of it. The edges are straight in UTM, not on every map, and north is the
+    /// north of the grid.
+    ///
+    /// Fails with `Internal` only for a defect in the library.
+    pub fn corners(&self) -> Result<[LatLng; 4], Error> {
+        Ok([
+            self.point(0.0, 0.0)?,
+            self.point(1.0, 0.0)?,
+            self.point(1.0, 1.0)?,
+            self.point(0.0, 1.0)?,
+        ])
     }
 
     /// Point of the square, given as fractions of its edge east and north of the south-west corner.
@@ -574,6 +596,29 @@ mod tests {
     }
 
     /// A square that a zone boundary clips never comes out of [`Grid::snap`], so its reference names no cell.
+    /// Expected values from PROJ 9 (EPSG:32633 to EPSG:4326), not from `geoconvert`.
+    #[test]
+    fn center_and_corners_in_degrees() {
+        let cell = Cell::from_reference("33UXP04").unwrap();
+        let near = |p: LatLng, lat: f64, lng: f64| {
+            assert!((p.lat - lat).abs() < 1e-8, "{p:?}");
+            assert!((p.lng - lng).abs() < 1e-8, "{p:?}");
+        };
+        near(cell.center_latlng().unwrap(), 48.249511414, 16.414441404);
+        let [sw, se, ne, nw] = cell.corners().unwrap();
+        near(sw, 48.205348408, 16.345926960);
+        near(se, 48.203694189, 16.480475134);
+        near(ne, 48.293632025, 16.483073845);
+        near(nw, 48.295291445, 16.348289679);
+        // The centre depends on the cell alone, not on the position in it.
+        let grid = Grid::default();
+        for p in [ll(48.2082, 16.3738), ll(48.29, 16.47)] {
+            assert_eq!(grid.snap(p).unwrap().center_latlng(), cell.center_latlng());
+        }
+        assert_eq!(Cell::broken().center_latlng(), Err(Error::Internal));
+        assert_eq!(Cell::broken().corners(), Err(Error::Internal));
+    }
+
     #[test]
     fn a_clipped_square_is_not_a_cell() {
         for g in [Grid::default(), Grid::mgrs(1_000).unwrap()] {

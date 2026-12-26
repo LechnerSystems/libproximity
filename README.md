@@ -191,6 +191,22 @@ so these two neighbouring cells lie in band 1 (up to 25 km).
 Errors follow the error model (WHITEPAPER.md, "Error model"). Rust, C, C# and JavaScript give its number,
 the same in every language; Kotlin and Swift give the error by name only, without the number.
 
+### Showing a cell on a map
+
+Every language gives the centre of a cell for a pin and its corners for an area, from the reference alone:
+
+| Language | Centre | Corners (SW, SE, NE, NW) | Snap and centre in one call |
+| --- | --- | --- | --- |
+| Rust | `cell.center_latlng()` | `cell.corners()` | |
+| C# | `cell.Center()` | `cell.Corners()` | `grid.SnapCenter(lat, lng)` |
+| Kotlin, Swift, Node.js, browser | `cellCenter` | `cellCorners` | `gridSnapCenter` |
+| C | `lp_cell_center` | `lp_cell_corners` | `lp_grid_snap_center` |
+
+For `33UXP04` the centre is 48.24951, 16.41444. It is the same for everyone in the cell and says no more than the
+reference. It is not the position of a person: with 10 km cells the person is usually kilometres away, and up to
+2.5 cell sizes where squares are merged at a zone boundary, also outside of the drawn square. Show it as an
+approximate area. A plain pin can point at the home of someone who has nothing to do with it.
+
 ### Rust
 
 ```rust
@@ -205,6 +221,9 @@ let band = bands.between(&a, &b)?; // band.index == 1
 ```
 
 The app stores only `a.reference()`, here `33UXP04`. Errors are `libproximity::Error`.
+
+`a.center_latlng()` gives the centre of the cell in degrees and `a.corners()` its corners, see
+[Showing a cell on a map](#showing-a-cell-on-a-map).
 
 Keep every band limit at least 1 % away from a multiple of the cell size. With 10 km cells a limit of exactly
 10,000 m puts the direct neighbours of a cell into band 0 or band 1 depending on the direction: from `33UXP04`

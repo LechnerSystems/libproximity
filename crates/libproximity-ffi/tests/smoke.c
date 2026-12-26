@@ -51,6 +51,15 @@ int main(void) {
     uint8_t band = 0;
     if (lp_bands_between(limits, 4, (const char *)a.ptr, (const char *)b.ptr, &band) != 0 || band != 4) return 3;
     if (lp_grid_snap(10000, 91.0, 0.0, &a) != 1) return 4;
+    double lat = 0, lng = 0, snap_lat = 0, snap_lng = 0, corners[8] = {0};
+    lp_buffer c = {0};
+    if (lp_cell_center((const char *)a.ptr, &lat, &lng) != 0) return 5;
+    if (lat < 48.2495 || lat > 48.2496 || lng < 16.4144 || lng > 16.4145) return 6;
+    if (lp_cell_corners((const char *)a.ptr, corners) != 0 || corners[0] >= lat || corners[1] >= lng
+        || corners[4] <= lat || corners[5] <= lng) return 7;
+    if (lp_grid_snap_center(10000, 48.2082, 16.3738, &c, &snap_lat, &snap_lng) != 0
+        || strcmp((const char *)c.ptr, "33UXP04") != 0 || snap_lat != lat || snap_lng != lng) return 8;
+    lp_buffer_free(c);
     lp_buffer_free(a);
     lp_buffer_free(b);
 

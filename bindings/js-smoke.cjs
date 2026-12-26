@@ -20,7 +20,7 @@ const code = (fn) => {
 };
 
 // The version of the C ABI, in both packages.
-assert.equal(lp.abiVersion(), 1);
+assert.equal(lp.abiVersion(), 2);
 
 // Layer 1
 const vienna = lp.gridSnap(48.2082, 16.3738);
@@ -28,6 +28,18 @@ const graz = lp.gridSnap(47.0707, 15.4395, 10000);
 assert.equal(vienna, '33UXP04');
 assert.equal(lp.bandsBetween([10000, 25000, 50000, 100000], vienna, graz), 4);
 assert.equal(code(() => lp.gridSnap(91, 0)), 1);
+const center = lp.cellCenter(vienna);
+assert.ok(Math.abs(center.lat - 48.249511414) < 1e-8 && Math.abs(center.lng - 16.414441404) < 1e-8);
+const corners = lp.cellCorners(vienna);
+assert.equal(corners.length, 4);
+assert.ok(corners[0].lat < center.lat && corners[0].lng < center.lng);
+assert.ok(corners[2].lat > center.lat && corners[2].lng > center.lng);
+const snapped = lp.gridSnapCenter(48.2082, 16.3738);
+assert.deepEqual([snapped.cellRef, snapped.lat, snapped.lng], [vienna, center.lat, center.lng]);
+assert.equal(lp.gridSnapCenter(48.2082, 16.3738, 1000).cellRef.length, 9);
+assert.equal(code(() => lp.gridSnapCenter(91, 0)), 1);
+assert.equal(code(() => lp.cellCenter('Vienna')), 3);
+assert.equal(code(() => lp.cellCorners('Vienna')), 3);
 assert.equal(code(() => lp.bandsBetween([25000, 10000], vienna, graz)), 2);
 const sticky = lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, 1700000000n, 600);
 assert.equal(sticky.cellRef, vienna);
