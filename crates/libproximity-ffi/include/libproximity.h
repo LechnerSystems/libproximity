@@ -218,7 +218,8 @@ int32_t lp_pet_server_key_peer(const lp_secret *server_key, uint8_t fingerprint_
    must be the same on both sides. side_m 1000 to 20000; radius_m at least 1000; canaries K
    (lp_pet_max_candidates) to 16; margin_m at least 100; not_after_unix_s after the start and at most 30 days later;
    slot_s not 0; min_interval_s a whole multiple of slot_s and at least 300. allow_unverified 1 starts chains from a key whose peer was not verified, 0
-   refuses them with InvalidConfig (2); other values give InvalidConfig. */
+   refuses them with InvalidConfig (2); other values give InvalidConfig. Use one side_m for every pair of the
+   application: peers who see a person in cells of different sizes can intersect them. */
 typedef struct {
     uint32_t side_m;
     uint32_t radius_m;
@@ -239,7 +240,8 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
    up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
    that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
-   of purpose LP_PURPOSE_SERVER. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
+   of purpose LP_PURPOSE_SERVER and a verified previous with a k_ab whose peer was not verified, also with
+   allow_unverified 1. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
    lp_pet_initiator_batch and lp_pet_finish the responding one, with InvalidConfig (2). On an error, for example InvalidConfig (2), k_ab keeps the key and
    previous stays as it was. A previous chain after its end, from an earlier renewal or its own end, gives
    Expired (11): run the new key exchange before the end of the chains. */

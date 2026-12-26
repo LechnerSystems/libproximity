@@ -90,7 +90,8 @@ pub const LP_PEER_PIN: u8 = 4;
 
 /// Settings of the chains of a pair. There are no default values. Every field but `allow_unverified` enters the
 /// chain keys and must be the same on both sides. `min_interval_s` is a whole multiple of `slot_s`. `allow_unverified` is
-/// 1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2).
+/// 1 to start chains with an unverified peer, otherwise 0; any other value gives `InvalidConfig` (2). Use one
+/// `side_m` for every pair of the application: peers who see a person in cells of different sizes can intersect them.
 #[repr(C)]
 pub struct lp_pet_config {
     pub side_m: u32,
@@ -852,7 +853,8 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
 /// `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
 /// `previous` that is an asking chain, never sent a batch or has another `side_m` or `slot_s`, and a key of
-/// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2). Each chain keeps its role: `lp_pet_responder_batch`
+/// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2), as does a verified `previous` with a `k_ab` whose peer
+/// was not verified, also with `allow_unverified` 1. Each chain keeps its role: `lp_pet_responder_batch`
 /// refuses the asking chain, `lp_pet_initiator_batch` and `lp_pet_finish` the responding one, with
 /// `InvalidConfig` (2). On an error, for example
 /// `InvalidConfig` (2), `k_ab` keeps the key and `previous` stays as it was. A `previous` after its end, from

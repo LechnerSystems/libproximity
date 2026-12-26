@@ -574,7 +574,9 @@ public readonly record struct ServerAnswer(byte[] Batch, byte[] State);
 /// sides. <see cref="Canaries"/> equal to
 /// <see cref="Pet.MaxCandidates"/> is recommended. The chains give no batch after <see cref="NotAfterUnixS"/>, at most
 /// 30 days after the start, and B sends at most one batch every <see cref="MinIntervalS"/> seconds, a whole multiple of <see cref="SlotS"/>.
-/// <see cref="AllowUnverified"/> lets chains start from a key whose peer was not verified; it is local and need not match.</summary>
+/// <see cref="AllowUnverified"/> lets chains start from a key whose peer was not verified; it is local and need not match.
+/// Use one <see cref="SideM"/> for every pair of the application: peers who see a person in cells of different sizes
+/// can intersect them.</summary>
 public readonly record struct PetConfig(uint SideM, uint RadiusM, uint MarginM, uint SlotS, byte Canaries, ulong NotAfterUnixS, uint MinIntervalS, bool AllowUnverified)
 {
     internal lp_pet_config Raw() => new()
@@ -669,7 +671,9 @@ public static unsafe class Pet
     /// with <see cref="ErrorCode.InvalidConfig"/>. <paramref name="pairId"/> has
     /// 16 bytes and comes from the key exchange. <paramref name="previous"/> is the old responding chain after a new
     /// key exchange of the pair: the new one keeps its sticky cell and the time of its last batch, and the old one is
-    /// used up and throws <see cref="ErrorCode.Expired"/> from then on. On an error the pair key stays in its object and
+    /// used up and throws <see cref="ErrorCode.Expired"/> from then on. A verified <paramref name="previous"/> with an
+    /// unverified <paramref name="pairKey"/> throws <see cref="ErrorCode.InvalidConfig"/>, also with
+    /// <see cref="PetConfig.AllowUnverified"/>. On an error the pair key stays in its object and
     /// <paramref name="previous"/> stays as it was.</summary>
     public static (Chain Respond, Chain Ask) Chains(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS, Chain? previous = null)
     {
@@ -1093,8 +1097,8 @@ public sealed unsafe class Client : IDisposable
 
     /// <summary>The client after a new key exchange. Takes the pair key out of <paramref name="pairKey"/>; the new
     /// client keeps the sticky cell and the time of the last batch. On success this client is used up and throws
-    /// <see cref="ErrorCode.Expired"/>; dispose it and delete its stored export. On an error it and the pair key stay
-    /// as they were.</summary>
+    /// <see cref="ErrorCode.Expired"/>; dispose it and delete its stored export. An unverified key after a
+    /// verified one throws <see cref="ErrorCode.InvalidConfig"/>. On an error it and the pair key stay as they were.</summary>
     public Client Renew(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS)
     {
         ArgumentNullException.ThrowIfNull(pairKey);

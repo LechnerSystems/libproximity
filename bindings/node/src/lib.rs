@@ -390,7 +390,8 @@ impl AkePair {
 /// Settings of the chains of a pair. There are no default values. Every field must be the same on both sides; `canaries` equal to `petMaxCandidates` is recommended. The
 /// chains give no batch after `notAfterUnixS`, at most 30 days after the start, and B sends at most one
 /// batch every `minIntervalS` seconds, a whole multiple of `slotS`. `allowUnverified` lets chains start from a
-/// key whose peer was not verified; it is local and need not match.
+/// key whose peer was not verified; it is local and need not match. Use one
+/// `sideM` for every pair of the application: peers who see a person in cells of different sizes can intersect them.
 #[napi(object)]
 pub struct PetConfig {
     pub side_m: f64,
@@ -759,7 +760,8 @@ impl From<bridge::Chain> for Chain {
 /// `InvalidConfig`. `pairId` has 16 bytes and comes
 /// from the key exchange. `previous` is the old responding chain after a new key exchange of the pair: the
 /// new one keeps its sticky cell and the time of its last batch, and the old one is used up and throws
-/// `Expired` from then on. On an error the pair key stays in its object and `previous` as it was.
+/// `Expired` from then on. A verified `previous` with an unverified `pairKey` throws `InvalidConfig`, also with
+/// `allowUnverified`. On an error the pair key stays in its object and `previous` as it was.
 #[napi]
 pub fn pet_chains(
     env: &Env,
@@ -959,7 +961,7 @@ impl Client {
 
     /// The client after a new key exchange. Takes the pair key out of `pairKey`; the new client keeps the
     /// sticky cell and the time of the last batch. On success this client is used up and throws `Expired`;
-    /// delete its stored export. On an error it and the pair key stay as they were.
+    /// delete its stored export. An unverified key after a verified one throws `InvalidConfig`. On an error it and the pair key stay as they were.
     #[napi]
     pub fn renew(
         &mut self,

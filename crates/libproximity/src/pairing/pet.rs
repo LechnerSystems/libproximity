@@ -95,7 +95,9 @@ const FLAG_RESPONDS: u8 = 0x10;
 /// canaries of the first run fail with `RunTampered`, and without canaries every run reads "no match".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PetConfig {
-    /// Side length `s` of the hexagons, 1000 m to 20 km.
+    /// Side length `s` of the hexagons, 1000 m to 20 km. Use one value for every pair of the application: peers
+    /// who see the same person in hexagons of different sizes can intersect them and get an area smaller than
+    /// one cell. The library sees one pair at a time and cannot check this.
     pub side_m: u32,
     /// Detection radius `d`, at least 1000 m. `(d + margin_m) · σ` must not exceed `0.9 · s`, where `σ`, the
     /// distortion of the strip planes, is about 1.08.
@@ -118,7 +120,8 @@ pub struct PetConfig {
     pub min_interval_s: u32,
     /// Starts chains from a pair key whose peer was not verified ([`PairKey::peer_verified`]). Without the
     /// check, a server that delivers the identity keys can swap them and read every position. A local
-    /// setting: it does not enter the chain keys.
+    /// setting: it does not enter the chain keys. It does not let a renewal replace a verified peer by an
+    /// unverified one (see [`chains`]).
     pub allow_unverified: bool,
 }
 
@@ -238,8 +241,10 @@ impl core::fmt::Debug for ChainKey {
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
 /// its peer was not verified and `allow_unverified` is not set, or if `previous` is an asking chain, never
 /// sent a batch (then it would carry nothing over; pass `None` and delete it) or has another `side_m` or
-/// `slot_s` (then its cell would be dropped). A renewal keeps those two settings. The pair key is dropped then
-/// too.
+/// `slot_s` (then its cell would be dropped). A renewal keeps those two settings. A verified `previous` with an
+/// unverified `k_ab` also gives `InvalidConfig`, whatever `allow_unverified` says: a server that swaps the key at
+/// a renewal could otherwise turn a verified pair into one it reads. Check the peer again, by pin, QR code or
+/// digits. The pair key is dropped then too.
 pub fn chains(
     k_ab: PairKey,
     pair_id: PairId,
@@ -254,6 +259,8 @@ pub fn chains(
             !p.responds
                 || p.last_sent == 0
                 || (p.side_m, p.slot_s) != (config.side_m, config.slot_s)
+                // `allow_unverified` admits a new pair, it does not take the check away from a verified one.
+                || (p.verified && !k_ab.peer_verified())
         })
     {
         return Err(Error::InvalidConfig);

@@ -495,7 +495,8 @@ jobs:
 
   apple:
     name: iOS, Mac Catalyst and macOS
-    # Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. Only tests that need arm64 use them.
+    # Every Mac job runs on Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. So the arm64
+    # files for macOS are built, but no job loads them.
     runs-on: macos-26-intel
     outputs:
       apple: ${{ steps.hash.outputs.apple }}
@@ -699,7 +700,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, rid: linux-x64 }
           - { os: windows-2025, rid: win-x64 }
-          - { os: macos-26, rid: osx-arm64 }
+          - { os: macos-26-intel, rid: osx-x64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -732,7 +733,7 @@ jobs:
 
   # The npm package as the release packs it: the addons of all platforms in one tarball (see cd.yml), checked
   # against the hashes of the jobs that built them. Installed into an empty folder on each platform. There is
-  # no Linux arm64 runner in the matrix of the job "native", so that addon is not loaded here.
+  # no arm64 runner in this matrix, so the addons for Linux and macOS on arm64 are not loaded here.
   consume-node:
     name: Node.js consumer ${{ matrix.platform.name }} (Node.js ${{ matrix.node }})
     needs: [native, apple]
@@ -744,7 +745,6 @@ jobs:
           - { os: ubuntu-24.04, arch: x64, name: linux-x64 }
           - { os: windows-2025, arch: x64, name: win-x64 }
           - { os: macos-26-intel, arch: x64, name: macos-x64 }
-          - { os: macos-26, arch: arm64, name: macos-arm64 }
         node: ${{ fromJSON(inputs.fast && '["24.24.0"]' || '["22.24.0", "24.24.0"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
