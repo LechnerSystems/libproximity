@@ -234,6 +234,9 @@ jobs:
         # Short on purpose: it catches crashes from a change. Longer runs belong on a machine of their own.
         # The largest test vector is about 12 KB, so inputs up to 16 KB reach every format.
         run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=120 -max_len=16384
+      - name: Sequences of layer 3
+        # No sanitizer: the code under test is safe Rust, and the run gets through more sequences.
+        run: cargo "+$NIGHTLY" fuzz run -s none sequence -- -max_total_time=120 -max_len=194 -len_control=0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

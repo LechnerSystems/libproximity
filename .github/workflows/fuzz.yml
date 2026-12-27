@@ -1,5 +1,6 @@
-# Fuzzes the parsers for an hour every week. The corpus is kept in the Actions cache, so every run starts
-# from the inputs the earlier runs found. The two-minute run in build.yml only catches crashes from a change.
+# Fuzzes the parsers and the sequences of layer 3 every week, an hour each. The corpora are kept in the Actions
+# cache, so every run starts from the inputs the earlier runs found. The two-minute runs in build.yml only catch
+# crashes from a change.
 name: Fuzzing
 
 on:
@@ -52,5 +53,38 @@ jobs:
         if: failure()
         with:
           name: fuzz-crash
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  sequence:
+    name: Sequences of layer 3, one hour
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/sequence
+          # Must not start with fuzz-corpus-, or the job above would restore it.
+          key: fuzz-sequence-corpus-${{ github.run_id }}
+          restore-keys: fuzz-sequence-corpus-
+      - name: Fuzz
+        # The same options as the run in build.yml.
+        run: cargo "+$NIGHTLY" fuzz run -s none sequence -- -max_total_time=3600 -max_len=194 -len_control=0
+      - name: Shrink the corpus
+        run: cargo "+$NIGHTLY" fuzz cmin -s none sequence
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        with:
+          path: fuzz/corpus/sequence
+          key: fuzz-sequence-corpus-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash-sequence
           path: fuzz/artifacts
           if-no-files-found: ignore

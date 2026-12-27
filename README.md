@@ -402,7 +402,7 @@ the tag commit.
 | `bindings/android` | Gradle project of the AAR |
 | `bindings/swift` | Template of the Swift package manifest |
 | `bindings/node`, `bindings/wasm` | Node.js addon and browser package, with one shared smoke test |
-| `fuzz` | Fuzz target for every parser of outside data |
+| `fuzz` | Fuzz targets: every parser of outside data, and sequences of operations of layer 3 checked against a model |
 | `examples/reference-server` | Server for layer 3 on SQLite, with the schema for PostgreSQL (not tested) |
 | `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
 | `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
