@@ -573,6 +573,26 @@ mod tests {
         assert_eq!(x.export(), before);
     }
 
+    /// An answer before the first question is no answer to this client and leaves it usable.
+    #[test]
+    fn an_answer_before_the_first_tick_does_not_stop_the_client() {
+        let (mut x, _) = pair();
+        let header = super::super::Header {
+            pair_id: PAIR,
+            direction: x.ask.direction,
+            counter: 0,
+        };
+        let values = vec![0; x.ask.entries()];
+        let answer = ServerBatch(Batch::build(&SERVER, header, 0, None, values, None));
+        let before = x.export();
+        assert_eq!(
+            x.process(&answer, |_| panic!("no result")),
+            Err(Error::StaleCounter)
+        );
+        assert_eq!(x.export(), before);
+        assert!(x.tick(Some(VIENNA), slot_time(0)).is_ok());
+    }
+
     /// A chain that ended on its own starts no new one either. The new key exchange has to come before the end
     /// to keep the sticky cell.
     #[test]

@@ -1318,8 +1318,9 @@ pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
     {
         return Err(Error::Malformed);
     }
-    // An answer at a counter without an own batch is not an answer to A, and must not end the chain.
-    if m.header.counter != chain.counter || !chain.spent {
+    // An answer at a counter without an own batch is not an answer to A, and must not end the chain. Counter 0
+    // counts as spent, but it belongs to no run.
+    if chain.counter == 0 || m.header.counter != chain.counter || !chain.spent {
         return Err(Error::StaleCounter);
     }
     let canaries = chain.canaries();
