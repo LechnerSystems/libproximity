@@ -9,6 +9,7 @@
 
 -- The epoch the operator raises after every restore from a backup. Pairs bound under an older epoch are
 -- retired: they refuse every message and their pair_id is never bound again.
+-- The same transaction deletes every row of pending_bindings: a restored one could bind an old pair again.
 CREATE TABLE IF NOT EXISTS server_epoch (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     epoch INTEGER NOT NULL CHECK (epoch >= 1)

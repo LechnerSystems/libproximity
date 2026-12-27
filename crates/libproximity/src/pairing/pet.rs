@@ -231,11 +231,12 @@ impl core::fmt::Debug for ChainKey {
 /// exchange gives a new `pair_id`, and a chain keeps no identity of its peer. A chain of another pair would
 /// hand that pair's sticky cell and time of the last batch to this one.
 ///
-/// On success `previous` is used up: it ends at `now_unix_s`, and every later call on it fails with
-/// `Expired`, so the peer gets one budget per pair and not one per chain. Delete its stored export too; an
-/// import of an older export would bring it back. On an error `previous` stays as it was. A `previous` after
-/// its end, from an earlier renewal or its own end, gives `Expired`: a second schedule from it would go on
-/// with its old cell and time. Run the new key exchange before the end of the chains to keep the sticky cell.
+/// On success `previous` is used up: its end is set to 0, and every later batch or renewal from it fails with
+/// `Expired`, also after the clock went back, so the peer gets one budget per pair and not one per chain.
+/// Delete its stored export too; an import of an older export would bring it back. On an error `previous`
+/// stays as it was. A `previous` after its end, from an earlier renewal or its own end, gives `Expired`: a
+/// second schedule from it would go on with its old cell and time. Run the new key exchange before the end of
+/// the chains to keep the sticky cell.
 ///
 /// Fails with `InvalidConfig` if a setting is out of range (see [`PetConfig`]), if `k_ab` is not a key of
 /// purpose `Peer` (the server knows a `Server` key, and chains from it would show it every position), if
@@ -328,7 +329,8 @@ pub fn chains(
         respond.last_cell = previous
             .last_cell
             .map(|(cell, slot)| (cell, slot.min(now_slot)));
-        previous.not_after = previous.not_after.min(now_unix_s.saturating_sub(1));
+        // Not the time of the renewal: a clock that steps back behind it would bring the old chain back.
+        previous.not_after = 0;
     }
     Ok((respond, ask))
 }
@@ -347,7 +349,7 @@ impl ChainKey {
         self.direction
     }
 
-    /// After this time the chain gives no batch.
+    /// After this time the chain gives no batch. 0 for a chain that a renewal used up (see [`chains`]).
     pub fn not_after_unix_s(&self) -> u64 {
         self.not_after
     }
@@ -1318,8 +1320,9 @@ pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
     {
         return Err(Error::Malformed);
     }
-    // An answer at a counter without an own batch is not an answer to A, and must not end the chain.
-    if m.header.counter != chain.counter || !chain.spent {
+    // An answer at a counter without an own batch is not an answer to A, and must not end the chain. Counter 0
+    // counts as spent, but it belongs to no run.
+    if chain.counter == 0 || m.header.counter != chain.counter || !chain.spent {
         return Err(Error::StaleCounter);
     }
     let canaries = chain.canaries();
