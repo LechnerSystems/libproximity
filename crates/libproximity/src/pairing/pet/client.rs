@@ -22,7 +22,8 @@
 //!
 //! The client keeps the time of the last batch as the start of its slot, so a late tick does not delay the
 //! next one: the next tick is due at the start of the following slot ([`Client::next_tick_unix_s`]). A
-//! slot gives at most one tick, and a tick pushed past the end of its slot skips that slot.
+//! slot gives at most one tick, and a tick pushed past the end of its slot skips that slot. After a renewal
+//! with a shorter schedule the first tick is due at the end of the old slot instead ([`Client::renew`]).
 //!
 //! # Export
 //!
@@ -153,7 +154,9 @@ impl Client {
 
     /// The client of the pair after a new key exchange: [`super::chains`] with the new pair key and the chain
     /// in which this client responds as `previous`, and this client's server key. The new client keeps the
-    /// sticky cell and the time of the last batch, so its schedule goes on without a gap or an extra batch.
+    /// sticky cell and the time of the last batch, so its schedule goes on without a gap or an extra batch. With
+    /// a shorter `min_interval_s` it first waits for the end of the slot of the last batch, at most one new
+    /// interval from now.
     /// `k_ab` must come from a new key exchange with the same peer; the library cannot check that (see
     /// [`super::chains`]).
     ///
@@ -172,8 +175,13 @@ impl Client {
     ) -> Result<Client, Error> {
         // Copied first: nothing may fail after `chains` has used up the old chain.
         let key = ServerKey::from_bytes(&self.key.export())?;
-        let (respond, ask) =
+        let slot_end = self.next_tick_unix_s();
+        let (mut respond, ask) =
             super::chains(k_ab, pair_id, config, now_unix_s, Some(&mut self.respond))?;
+        // Under a shorter schedule the first tick waits for the end of the old slot, or one interval from now, so
+        // each slot of the sticky rule holds at most one batch.
+        let earliest = slot_end.saturating_sub(u64::from(config.min_interval_s));
+        respond.last_sent = respond.last_sent.max(earliest.min(now_unix_s));
         Ok(Client { respond, ask, key })
     }
 
@@ -183,7 +191,8 @@ impl Client {
     }
 
     /// Earliest Unix time at which [`Client::tick`] gives the batches of the next slot: the start of the slot
-    /// after the last batch. A tick that waits past the end of that slot skips it.
+    /// after the last batch, or after a renewal with a shorter schedule the time [`Client::renew`] names. A tick
+    /// that waits past the end of that slot skips it.
     pub fn next_tick_unix_s(&self) -> u64 {
         self.respond.last_sent.saturating_add(self.schedule())
     }
@@ -204,7 +213,7 @@ impl Client {
         }
         // Before the counter: a renewal moves the end back, and the walk to the slot would take thousands of
         // steps.
-        if now_unix_s > self.respond.not_after {
+        if self.respond.ended(now_unix_s) {
             return Err(Error::Expired);
         }
         let s = self.schedule();
@@ -593,6 +602,101 @@ mod tests {
             );
         }
         assert!(renewed.tick(Some(VIENNA), now - 1).is_ok());
+    }
+
+    /// The end of a used-up chain is 0. It is over at the time 0 too, where a device without a clock starts.
+    #[test]
+    fn a_renewed_client_stays_used_up_at_the_time_0() {
+        let (mut x, _) = pair();
+        let fresh = || PairKey::from_channel([0x12; 32], true);
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        x.renew(fresh(), PAIR, &CONFIG, slot_time(1)).unwrap();
+        let config = PetConfig {
+            not_after_unix_s: 86_400,
+            ..CONFIG
+        };
+        assert_eq!(x.tick(None, 0).unwrap_err(), Error::Expired);
+        assert_eq!(
+            x.renew(fresh(), PAIR, &config, 0).unwrap_err(),
+            Error::Expired
+        );
+    }
+
+    /// A renewal with a shorter schedule waits for the end of the old slot.
+    #[test]
+    fn a_renewal_with_a_shorter_schedule_waits_for_the_old_slot() {
+        let long = PetConfig {
+            min_interval_s: 3 * SCHEDULE,
+            ..CONFIG
+        };
+        let key = |byte| PairKey::from_channel([byte; 32], true);
+        let first = chains(key(0x11), PAIR, &long, AT, None).unwrap();
+        let mut x = Client::new(first, server_key(1)).unwrap();
+        // The last second of a slot of 900 s.
+        let end = (AT / 900 + 2) * 900;
+        x.tick(Some(VIENNA), end - 1).unwrap();
+        let mut renewed = x.renew(key(0x12), PAIR, &CONFIG, end - 1).unwrap();
+        let early = renewed.tick(Some(GRAZ), end - 1).unwrap_err();
+        assert_eq!(early, Error::TooSoon);
+        let next = renewed.next_tick_unix_s();
+        assert!((end..end + u64::from(SCHEDULE)).contains(&next));
+        assert!(renewed.tick(Some(GRAZ), next).is_ok());
+    }
+
+    /// Every change of the schedule at a renewal, also between lengths that are no multiple of each other: the
+    /// next batch falls into a new slot of the sticky rule, and the wait is at most one new interval.
+    #[test]
+    fn no_renewal_puts_two_batches_into_one_slot() {
+        let config = |slots: u32| PetConfig {
+            min_interval_s: slots * SCHEDULE,
+            ..CONFIG
+        };
+        let key = |byte| PairKey::from_channel([byte; 32], true);
+        let sticky = u64::from(SCHEDULE);
+        let start = AT / (60 * sticky) * 60 * sticky + 60 * sticky;
+        for (old, new) in [
+            (3, 1),
+            (3, 2),
+            (5, 2),
+            (5, 3),
+            (4, 3),
+            (2, 3),
+            (1, 4),
+            (2, 2),
+        ] {
+            for sent in (start..start + u64::from(old) * sticky).step_by(299) {
+                for wait in [0, 1, 299, 300] {
+                    let first = chains(key(0x11), PAIR, &config(old), AT, None).unwrap();
+                    let mut x = Client::new(first, server_key(1)).unwrap();
+                    x.tick(Some(VIENNA), sent).unwrap();
+                    let now = sent + wait;
+                    let mut renewed = x.renew(key(0x12), PAIR, &config(new), now).unwrap();
+                    let next = renewed.next_tick_unix_s();
+                    assert!(next <= now + u64::from(new) * sticky, "{old} {new} {sent}");
+                    let tick = (now..)
+                        .step_by(50)
+                        .find(|&t| renewed.tick(Some(VIENNA), t).is_ok())
+                        .unwrap();
+                    assert!(tick / sticky > sent / sticky, "{old} {new} {sent} {tick}");
+                    assert!(tick >= next, "{old} {new} {sent}: {tick} before {next}");
+                }
+            }
+        }
+    }
+
+    /// A client that renews at the time 0 still counts as one that sent a batch, so it can renew again.
+    #[test]
+    fn a_renewal_at_the_time_0_can_be_renewed() {
+        let (mut x, _) = pair();
+        let config = PetConfig {
+            not_after_unix_s: 86_400,
+            ..CONFIG
+        };
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        for key in [0x12, 0x13] {
+            let k_ab = PairKey::from_channel([key; 32], true);
+            x = x.renew(k_ab, PAIR, &config, 0).unwrap();
+        }
     }
 
     /// An answer before the first question is no answer to this client and leaves it usable.

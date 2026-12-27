@@ -78,7 +78,8 @@ work. No cryptography removes either, so the app decides who may see whom:
   when the old chain was verified, also with `allow_unverified`.
 - Let the client upload (`pet::client::Client` in Rust, `Client` in the bindings, `lp_client` in C): it sends
   the same messages in every slot, with or without a position and with or without a match. After a new key
-  exchange, `Client::renew` gives the next client and keeps the schedule. React to a match only on the device, never with a request the server can see.
+  exchange, `Client::renew` gives the next client and keeps the schedule; with a
+  shorter `min_interval_s` its first tick waits for the end of the old slot. React to a match only on the device, never with a request the server can see.
 - An export of a secret, a chain or a client is a copy outside the library. In Kotlin, Swift and JavaScript the
   library cannot erase it: overwrite the returned array or `Buffer` with zeros (`fill(0)` in JavaScript) once it
   is stored, and do not keep it.

@@ -268,7 +268,7 @@ pub fn chains(
     }
     // A chain that is used up, by an earlier renewal or its own end, must not start a second schedule with its
     // old cell and time of the last batch.
-    if previous.as_ref().is_some_and(|p| now_unix_s > p.not_after) {
+    if previous.as_ref().is_some_and(|p| p.ended(now_unix_s)) {
         return Err(Error::Expired);
     }
     let k = settings_k(
@@ -324,7 +324,8 @@ pub fn chains(
         (chain(1, true), chain(0, false))
     };
     if let Some(previous) = previous {
-        respond.last_sent = previous.last_sent.min(now_unix_s);
+        // 0 stands for a chain that never sent a batch.
+        respond.last_sent = previous.last_sent.min(now_unix_s.max(1));
         let now_slot = now_unix_s / u64::from(config.slot_s);
         respond.last_cell = previous
             .last_cell
@@ -515,10 +516,15 @@ impl ChainKey {
         if self.tampered {
             return Err(Error::RunTampered);
         }
-        if now_unix_s > self.not_after {
+        if self.ended(now_unix_s) {
             return Err(Error::Expired);
         }
         Ok(())
+    }
+
+    /// The chain is past its end, or a renewal used it up. The end is 0 then, which ends it at the time 0 too.
+    fn ended(&self, now_unix_s: u64) -> bool {
+        self.not_after == 0 || now_unix_s > self.not_after
     }
 
     /// Uses up the current counter for one batch.

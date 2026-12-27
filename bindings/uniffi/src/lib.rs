@@ -906,7 +906,8 @@ impl Client {
     }
 
     /// The client after a new key exchange. Takes the pair key out of `pair_key`; the new client keeps the
-    /// sticky cell and the time of the last batch. On success this client is used up and fails with
+    /// sticky cell and the time of the last batch. With a shorter `min_interval_s` its first tick waits for the end of
+    /// the old slot. On success this client is used up and fails with
     /// `Expired`; delete its stored export. An unverified key after a verified one gives `InvalidConfig`. On an error it and the pair key stay as they were.
     pub fn renew(
         &self,
