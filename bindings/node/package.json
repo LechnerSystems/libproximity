@@ -2,6 +2,13 @@
   "name": "@lechnersystems/libproximity",
   "version": "0.1.0",
   "description": "Location and proximity features that resist tracking: fixed grid, distance bands, limits, private proximity test",
+  "keywords": [
+    "location",
+    "privacy",
+    "mgrs",
+    "post-quantum",
+    "proximity"
+  ],
   "license": "MPL-2.0",
   "repository": {
     "type": "git",
