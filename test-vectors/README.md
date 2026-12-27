@@ -184,7 +184,7 @@ less than the 10 micrometres of the closest vector.
 | --- | --- | --- |
 | `grid` | `reference` of the cell `Grid::snap` returns for `position` and `precision_m`. Both sides of the meridians and parallels at which squares are cut and merge, both sides of a grid line at 10 micrometres, points on a grid line, both ends of the range, and the squares next to the corner that lies closest to the edge of its zone of all corners, 12 mm (`no_last_digit_decides_a_merge` in `grid.rs`) | Python |
 | `cells` | number of the `cell` of layer 3 for `position` and `side_m`. 1 micrometre on either side of every kind of line between two cells, in complete rows, in the rows cut by the edge of a strip and at the last cell before the 180th meridian; ties at longitude 0; both sides of a strip edge and of the 180th meridian; and the side length and strip at which the meridian comes closest to a hexagon without cutting it differently, 23 mm (`no_last_digit_decides_the_last_column` in `cells.rs`) | Python |
-| `candidates` | the candidate set `cells` for `position`, `side_m`, `radius_m` and `margin_m`, ascending. In the entries whose `kind` ends in `reached` the radius ends 0.1 mm beyond a boundary, in those that end in `missed` 3 mm before it, or 0.1 mm before the edge of a strip | Python |
+| `candidates` | the candidate set `cells` for `position`, `side_m`, `radius_m` and `margin_m`, ascending. In the entries whose `kind` ends in `reached` the radius ends 0.1 mm beyond a boundary, in those that end in `missed` 3 mm before it | Python |
 
 The library exposes neither a cell number nor a candidate set. The test reads B's cell from the export of the
 responding chain and takes A's candidates out of its batch with the masks of the run, which it computes from the

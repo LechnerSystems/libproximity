@@ -5460,7 +5460,7 @@
         184778909,
         184778910
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -5477,7 +5477,7 @@
         184778909,
         184778910
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -5485,14 +5485,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "-78.99011853097637",
+        "lat": "-78.99011850492522",
         "lng": "16.4"
       },
       "cells": [
         184778909,
         184778910
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -5500,14 +5500,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "-79.00988146902363",
+        "lat": "-79.00988149507478",
         "lng": "16.4"
       },
       "cells": [
         171540597,
         171540598
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -5695,7 +5695,7 @@
         1510179610,
         1510179611
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -5712,7 +5712,7 @@
         1510179610,
         1510179611
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -5720,14 +5720,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "0.00988146902363002",
+        "lat": "0.00988149507477326",
         "lng": "16.4"
       },
       "cells": [
         1510179610,
         1510179611
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -5735,14 +5735,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "-0.00988146902363002",
+        "lat": "-0.00988149507477326",
         "lng": "16.4"
       },
       "cells": [
         1496941311,
         1496941312
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -5921,7 +5921,7 @@
         2315485710,
         2315485711
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -5938,7 +5938,7 @@
         2315485710,
         2315485711
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -5946,14 +5946,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "48.00988146902363",
+        "lat": "48.00988149507477",
         "lng": "16.4"
       },
       "cells": [
         2315485710,
         2315485711
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -5961,14 +5961,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "47.99011853097637",
+        "lat": "47.99011850492523",
         "lng": "16.4"
       },
       "cells": [
         2302247421,
         2302247422
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -6148,7 +6148,7 @@
         2902687833,
         2902687834
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -6165,7 +6165,7 @@
         2902687833,
         2902687834
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -6173,14 +6173,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "83.00988146902363",
+        "lat": "83.00988149507478",
         "lng": "16.4"
       },
       "cells": [
         2902687833,
         2902687834
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -6188,14 +6188,14 @@
       "radius_m": 1000,
       "margin_m": 100,
       "position": {
-        "lat": "82.99011853097637",
+        "lat": "82.99011850492522",
         "lng": "16.4"
       },
       "cells": [
         2889449548,
         2889449549
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -6415,7 +6415,7 @@
         168984613,
         184778800
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -6431,7 +6431,7 @@
         168984613,
         184778800
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -6439,13 +6439,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "-78.98652526983989",
+        "lat": "-78.98652524378875",
         "lng": "16.4"
       },
       "cells": [
         184778800
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -6453,14 +6453,14 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "-79.01347473016011",
+        "lat": "-79.01347475621125",
         "lng": "16.4"
       },
       "cells": [
         168984612,
         168984613
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -6635,7 +6635,7 @@
         1510179059,
         1510179060
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -6651,7 +6651,7 @@
         1510179059,
         1510179060
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -6659,14 +6659,14 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "0.013474730160108106",
+        "lat": "0.013474756211251345",
         "lng": "16.4"
       },
       "cells": [
         1510179059,
         1510179060
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -6674,13 +6674,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "-0.013474730160108106",
+        "lat": "-0.013474756211251345",
         "lng": "16.4"
       },
       "cells": [
         1494384876
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -6850,7 +6850,7 @@
         2299691165,
         2315485345
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -6865,7 +6865,7 @@
         2299691165,
         2315485345
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -6873,13 +6873,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "48.013474730160105",
+        "lat": "48.01347475621125",
         "lng": "16.4"
       },
       "cells": [
         2315485345
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -6887,13 +6887,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "47.986525269839895",
+        "lat": "47.98652524378875",
         "lng": "16.4"
       },
       "cells": [
         2299691165
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -7065,7 +7065,7 @@
         2886893592,
         2902687771
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -7080,7 +7080,7 @@
         2886893592,
         2902687771
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -7088,13 +7088,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "83.01347473016011",
+        "lat": "83.01347475621125",
         "lng": "16.4"
       },
       "cells": [
         2902687771
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -7102,13 +7102,13 @@
       "radius_m": 1000,
       "margin_m": 500,
       "position": {
-        "lat": "82.98652526983989",
+        "lat": "82.98652524378875",
         "lng": "16.4"
       },
       "cells": [
         2886893592
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -7324,7 +7324,7 @@
         168132617,
         184778762
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -7340,7 +7340,7 @@
         168132617,
         184778762
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -7348,13 +7348,13 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "-78.86525270648376",
+        "lat": "-78.86525268043262",
         "lng": "16.4"
       },
       "cells": [
         184778762
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -7362,14 +7362,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "-79.13474729351624",
+        "lat": "-79.13474731956738",
         "lng": "16.4"
       },
       "cells": [
         168132616,
         168132617
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -7549,7 +7549,7 @@
         1510178868,
         1510178869
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -7566,7 +7566,7 @@
         1510178868,
         1510178869
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -7574,14 +7574,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "0.1347472935162435",
+        "lat": "0.13474731956738673",
         "lng": "16.4"
       },
       "cells": [
         1510178868,
         1510178869
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -7589,14 +7589,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "-0.1347472935162435",
+        "lat": "-0.13474731956738673",
         "lng": "16.4"
       },
       "cells": [
         1493532723,
         1493532724
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -7771,7 +7771,7 @@
         2315485218,
         2315485219
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -7788,7 +7788,7 @@
         2315485218,
         2315485219
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -7796,14 +7796,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "48.13474729351624",
+        "lat": "48.13474731956739",
         "lng": "16.4"
       },
       "cells": [
         2315485218,
         2315485219
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -7811,14 +7811,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "47.86525270648376",
+        "lat": "47.86525268043261",
         "lng": "16.4"
       },
       "cells": [
         2298839074,
         2298839075
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",
@@ -7998,7 +7998,7 @@
         2902687749,
         2902687750
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the north, reached",
@@ -8015,7 +8015,7 @@
         2902687749,
         2902687750
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "1.10e-3"
     },
     {
       "kind": "strip edge to the south, missed",
@@ -8023,14 +8023,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "83.13474729351624",
+        "lat": "83.13474731956738",
         "lng": "16.4"
       },
       "cells": [
         2902687749,
         2902687750
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "strip edge to the north, missed",
@@ -8038,14 +8038,14 @@
       "radius_m": 12000,
       "margin_m": 3000,
       "position": {
-        "lat": "82.86525270648376",
+        "lat": "82.86525268043262",
         "lng": "16.4"
       },
       "cells": [
         2886041605,
         2886041606
       ],
-      "edge_m": "1.00e-4"
+      "edge_m": "2.00e-3"
     },
     {
       "kind": "row, reached",

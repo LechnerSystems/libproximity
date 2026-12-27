@@ -20,6 +20,8 @@
 //! cargo test --release -p libproximity --features pairing --lib --locked constant_time -- --ignored --test-threads=1
 //! ```
 //!
+//! On arm64 the variable is `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER`.
+//!
 //! Three reports in the output of a passing run belong to the `positive_control_` functions. The line tables
 //! change no code. valgrind needs them for its reports and for the names in `constant_time.supp`, which lists
 //! the branches inside the cryptography crates that are accepted, with the reason for each.
@@ -54,6 +56,7 @@ const MAKE_MEM_DEFINED: usize = MEMCHECK + 2;
 const GET_VBITS: usize = MEMCHECK + 8;
 
 /// Sends one request to valgrind. Returns 0 on a plain processor, where the instructions do nothing.
+#[cfg(target_arch = "x86_64")]
 fn request(code: usize, args: [usize; 3]) -> usize {
     let block: [usize; 6] = [code, args[0], args[1], args[2], 0, 0];
     let mut result = 0;
@@ -71,6 +74,29 @@ fn request(code: usize, args: [usize; 3]) -> usize {
             "xchg rbx, rbx",
             in("rax") block.as_ptr(),
             inout("rdx") result,
+            options(nostack),
+        );
+    }
+    result
+}
+
+/// The same for arm64, with the sequence valgrind knows there.
+#[cfg(target_arch = "aarch64")]
+fn request(code: usize, args: [usize; 3]) -> usize {
+    let block: [usize; 6] = [code, args[0], args[1], args[2], 0, 0];
+    let mut result = 0;
+    // SAFETY: the four rotations add up to 128 bits and the `orr` writes a register to itself, so on a processor
+    // the block changes nothing. Under valgrind it reads the six words of `block`, which live until after the
+    // call, and writes `x3`. For the requests see above. The block does not touch the stack.
+    unsafe {
+        asm!(
+            "ror x12, x12, #3",
+            "ror x12, x12, #13",
+            "ror x12, x12, #51",
+            "ror x12, x12, #61",
+            "orr x10, x10, x10",
+            in("x4") block.as_ptr(),
+            inout("x3") result,
             options(nostack),
         );
     }
@@ -109,7 +135,8 @@ pub(super) fn publish<T: Copy>(data: &mut [T]) {
     make_public(data);
 }
 
-fn make_public<T: Copy>(data: &mut [T]) {
+/// Like [`publish`], for a value that may have been public before.
+pub(super) fn make_public<T: Copy>(data: &mut [T]) {
     let at = data.as_mut_ptr().expose_provenance();
     request(MAKE_MEM_DEFINED, [at, size_of_val(data), 0]);
 }

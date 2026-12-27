@@ -8,7 +8,9 @@
 //! Secret are the pair key, the chain keys, the day keys, B's cell, A's candidates and padding, everything
 //! computed from them and the result up to the API.
 
-use super::super::constant_time::{assert_constant_time, is_secret, make_secret, publish};
+use super::super::constant_time::{
+    assert_constant_time, is_secret, make_public, make_secret, publish,
+};
 use super::super::identity;
 use super::*;
 
@@ -129,11 +131,12 @@ fn constant_time_equality_test() {
         ([cell - 1, cell + 1, cell + 2], false),
     ] {
         let (mut chain, answer) = run(cell, &set);
-        let result = assert_constant_time("finish", || finish(&mut chain, &answer));
+        let mut result = [assert_constant_time("finish", || {
+            finish(&mut chain, &answer)
+        })];
         // The result is public here: `finish` hands it to the application.
-        let mut hit = [result.unwrap()];
-        publish(&mut hit);
-        assert_eq!(hit, [matches]);
+        publish(&mut result);
+        assert_eq!(result, [Ok(matches)]);
         assert!(is_secret(&chain.key[..]));
     }
 }
@@ -152,12 +155,18 @@ fn constant_time_canaries() {
             assert_constant_time("ChainKey::from_bytes", || ChainKey::from_bytes(&stored)).unwrap();
         let mut answer = answer.clone();
         answer.0.values[i] = add(answer.0.values[i], 1);
-        match assert_constant_time("finish", || finish(&mut chain, &answer)) {
+        let mut result = [assert_constant_time("finish", || {
+            finish(&mut chain, &answer)
+        })];
+        // Both are public here, the error and the hit. Only a hit was computed from secrets.
+        let secret = is_secret(&result);
+        make_public(&mut result);
+        match result[0] {
             Err(e) => {
                 assert_eq!(e, Error::RunTampered);
                 tampered += 1;
             }
-            Ok(hit) => publish(&mut [hit]),
+            Ok(_) => assert!(secret),
         }
     }
     assert_eq!(tampered, CONFIG.canaries);

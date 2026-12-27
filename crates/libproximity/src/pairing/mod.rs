@@ -31,14 +31,24 @@
 //! server.
 
 pub mod ake;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod constant_time;
 /// Shows as ignored where the constant-time test does not exist, and fails if it is asked for.
-#[cfg(all(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(all(
+    test,
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))
+))]
 #[test]
-#[ignore = "the constant-time test needs valgrind on x86_64 Linux"]
+#[ignore = "the constant-time test needs valgrind on x86_64 or arm64 Linux"]
 fn constant_time() {
-    panic!("the constant-time test exists on x86_64 Linux only");
+    panic!("the constant-time test exists on x86_64 and arm64 Linux only");
 }
 pub mod identity;
 pub mod kem;
@@ -235,7 +245,11 @@ pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
 /// Every caller says why it is public. Anywhere else the result stays a [`Choice`]. The constant-time test
 /// takes the value as public from here on and reports every other branch on a secret.
 pub(crate) fn reveal(result: Choice) -> bool {
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     let result = constant_time::declassified(result);
     result.into()
 }
