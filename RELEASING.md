@@ -54,6 +54,9 @@ crates.io and Maven Central. The tag points to one commit on top of `main` that 
 generated Swift code and the `.xcframework`) and sets the release version in `Cargo.toml` and `Cargo.lock`, for
 users who depend on the tag through git. After the release, a second job publishes the API documentation to GitHub Pages.
 
+The notes of a GitHub release list the pull requests since the last release, those of a prerelease the pull
+requests since the last release or prerelease.
+
 Every job that builds an artifact reports its SHA-384 (`.github/tree-hash.sh`), and the job that uses it
 checks it. A release build restores no cache of earlier runs: `build.yml` gets `release: true` from
 `cd.yml` and turns off the caches of Zig and Gradle.
