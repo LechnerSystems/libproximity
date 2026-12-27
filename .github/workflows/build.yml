@@ -669,8 +669,9 @@ jobs:
         # The cells depend on sin, cos and atan2 of the platform. The simulator reads the vectors from the checkout.
         # After the uploads, so this build cannot touch a published file.
         # Not in a release run: a simulator that hangs must not hold it up, and cd.yml requires a green ci.yml.
+        # The simulator can take more than six minutes to start on a slow runner.
         if: ${{ !inputs.release }}
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           device=$(xcrun simctl list devices available | grep iPhone | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | sed -n 1p)
           xcrun simctl bootstatus "$device" -b
