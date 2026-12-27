@@ -922,7 +922,8 @@ int32_t lp_pet_client_next_tick(const lp_client *client, uint64_t *next_unix_s_o
 int32_t lp_pet_client_tampered(const lp_client *client, bool *tampered_out);
 /* After a new key exchange: takes the pair key out of k_ab as lp_pet_chains does, with the responding chain of
    client as previous, and copies the client's server key. The new client keeps the sticky cell and the time of the
-   last batch. On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
+   last batch. With a shorter min_interval_s its first tick waits for the end of the old slot.
+   On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
    stored export. A client after its end, renewed already or with ended chains, gives Expired (11): renew before
    the end. A client that never sent a batch, another side_m or slot_s, and the other errors of
    lp_pet_chains leave client and k_ab as they were; start a client that never sent a batch with lp_pet_chains
