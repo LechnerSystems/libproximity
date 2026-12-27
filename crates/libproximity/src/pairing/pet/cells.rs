@@ -852,4 +852,79 @@ pub(super) mod tests {
             assert!(k.iter().all(|&k| k <= REACH_SIDES), "{place}: {k:?}");
         }
     }
+
+    /// A disk around a point in strip 83 can reach strip 82. Its far edge then lies 2 · ρ beyond the edge at
+    /// 83° N, and in the plane of strip 82 it is stretched more than anything in strip 83. With a bound below
+    /// that, `K` could be too small for the candidates.
+    #[test]
+    fn the_bound_covers_a_disk_that_reaches_the_next_strip() {
+        let rho = 18_000.0;
+        let delta = (rho / EARTH_RADIUS_M).to_degrees();
+        let far_edge = destination(
+            LatLng {
+                lat: 83.0 + 0.999 * delta,
+                lng: 0.0,
+            },
+            0.0,
+            rho,
+        );
+        let ground = far_edge.lat.to_radians().cos();
+        let plane = 82.5f64.to_radians().cos();
+        assert!(sigma_bound(rho) >= plane / ground);
+    }
+
+    /// The margin holds in every direction: if the old cell comes closer than 99 percent of the margin on any
+    /// bearing, B keeps it.
+    #[test]
+    fn the_margin_holds_in_every_direction() {
+        let mut random = random_numbers(13);
+        let (side, margin) = (2000u32, 500u32);
+        let (mut held, mut left) = (0, 0);
+        while held < 2000 || left < 500 {
+            let first = LatLng {
+                lat: 48.2 + 0.4 * random(),
+                lng: 16.0 + random(),
+            };
+            let old = cell(side, first).unwrap();
+            let moved = destination(first, random() * core::f64::consts::TAU, random() * 4000.0);
+            let near = (0..64).any(|i| {
+                let bearing = core::f64::consts::TAU * f64::from(i) / 64.0;
+                let near = destination(moved, bearing, 0.99 * f64::from(margin));
+                cell(side, near) == Ok(old)
+            });
+            if near {
+                held += 1;
+                assert!(within_margin(side, old, moved, margin), "{moved:?}");
+            } else {
+                left += 1;
+            }
+        }
+    }
+
+    /// No false negative at the largest radius the settings allow for a side length, where the disk reaches the
+    /// most rows and columns. Every point lies near the edge of the disk.
+    #[test]
+    fn candidates_miss_no_cell_at_the_largest_radius() {
+        let mut random = random_numbers(17);
+        for side in [1300u32, 2000, 5000, 20_000] {
+            let s = f64::from(side);
+            let rho = (0.9 * s / sigma_bound(0.9 * s)).floor();
+            assert_eq!(entries_for(side, rho as u32, 0), Ok(K_LARGE));
+            for _ in 0..1500 {
+                let a = near_seam(&mut random, s);
+                let set = candidates(side, a, rho).unwrap();
+                for _ in 0..20 {
+                    let bearing = random() * core::f64::consts::TAU;
+                    let b = destination(a, bearing, rho * (1.0 - 0.02 * random()));
+                    let Ok(own) = cell(side, b) else {
+                        continue;
+                    };
+                    assert!(
+                        set.binary_search(&own).is_ok(),
+                        "side {side}: {a:?} misses {b:?}"
+                    );
+                }
+            }
+        }
+    }
 }

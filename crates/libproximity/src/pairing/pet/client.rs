@@ -892,4 +892,78 @@ mod tests {
         swapped[2 + 110..2 + 220].copy_from_slice(&x.export()[2..2 + 110]);
         assert_eq!(Client::from_bytes(&swapped).unwrap_err(), Error::Malformed);
     }
+
+    /// Each side of a pair responds in one direction and asks in the other. Two chains of one direction or of
+    /// one role would mask two messages with the same key.
+    #[test]
+    fn a_client_needs_one_chain_per_role_and_direction() {
+        let chains = |drew| {
+            let key = PairKey::from_channel([0x11; 32], drew);
+            chains(key, PAIR, &CONFIG, AT, None).unwrap()
+        };
+        let refused = |respond: ChainKey, ask: ChainKey| {
+            let mut bytes = pair().0.export().to_vec();
+            bytes[2..2 + 110].copy_from_slice(&respond.export());
+            bytes[2 + 110..2 + 220].copy_from_slice(&ask.export());
+            assert_eq!(Client::from_bytes(&bytes).unwrap_err(), Error::Malformed);
+            assert_eq!(
+                Client::new((respond, ask), server_key(1)).unwrap_err(),
+                Error::InvalidConfig
+            );
+        };
+        // Responds and asks in direction 0.
+        refused(chains(true).0, chains(false).1);
+        // Asks in both directions, and responds in both.
+        refused(chains(true).1, chains(false).1);
+        refused(chains(true).0, chains(false).0);
+    }
+
+    /// A chain that is ahead of the schedule gives no batch: its counter would not be the one of the slot.
+    #[test]
+    fn a_chain_ahead_of_the_schedule_gives_no_batch() {
+        for (respond, ask) in [(10_000, 0), (0, 10_000)] {
+            let key = PairKey::from_channel([0x11; 32], true);
+            let mut chains = chains(key, PAIR, &CONFIG, AT, None).unwrap();
+            for (chain, counter) in [(&mut chains.0, respond), (&mut chains.1, ask)] {
+                if counter > 0 {
+                    chain.advance(counter).unwrap();
+                }
+            }
+            let mut x = Client::new(chains, server_key(0x44)).unwrap();
+            let before = x.export();
+            assert_eq!(
+                x.tick(Some(VIENNA), slot_time(0)).unwrap_err(),
+                Error::StaleCounter
+            );
+            assert_eq!(x.export(), before);
+        }
+    }
+
+    /// A tampered client says so whenever it is asked, not only when the next slot is due.
+    #[test]
+    fn a_tampered_client_refuses_every_time() {
+        let (mut x, _) = pair();
+        x.tick(None, slot_time(0)).unwrap();
+        assert!(!x.tampered());
+        x.ask.tampered = true;
+        for now in [slot_time(0) + 1, slot_time(1), CONFIG.not_after_unix_s + 1] {
+            assert_eq!(x.tick(None, now).unwrap_err(), Error::RunTampered);
+        }
+    }
+
+    /// The chains give batches up to and including their last second.
+    #[test]
+    fn a_client_ticks_until_its_end() {
+        let (mut x, _) = pair();
+        let end = CONFIG.not_after_unix_s;
+        // The server key of the last day.
+        assert_eq!(x.tick(None, end + 1).unwrap_err(), Error::Expired);
+        assert!(x.tick(None, end).is_ok());
+    }
+
+    #[test]
+    fn debug_output_shows_no_key() {
+        let (x, _) = pair();
+        assert_eq!(format!("{x:?}"), "Client(schedule 300 s)");
+    }
 }

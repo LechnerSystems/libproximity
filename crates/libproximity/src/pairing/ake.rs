@@ -842,4 +842,93 @@ mod tests {
             Some(Error::InvalidKey)
         );
     }
+
+    /// Both sides check both signed keys: the own one, so no side answers under a key that expired or is not its
+    /// own, and the one of the peer, so no key of a third party takes its place.
+    #[test]
+    fn both_sides_check_both_signed_keys() {
+        let (a, b, mallory) = (party(), party(), party());
+        let (_, init, _, _) = exchange(&a, &b);
+        let resign = |signer: &Party, key: &Party, from, until| {
+            let bundle = identity::verify_bundle(&key.id, &key.signed, NOW).unwrap();
+            identity::sign_bundle(&signer.id_secret, &bundle, from, until).unwrap()
+        };
+        let run = |own: &SecretBundle, own_signed: &SignedBundle, peer_signed: &SignedBundle| {
+            let started = start(
+                Purpose::Peer,
+                own,
+                own_signed,
+                &b.id,
+                &a.peer,
+                peer_signed,
+                NOW,
+            )
+            .map(drop);
+            let responded = respond(
+                Purpose::Peer,
+                own,
+                own_signed,
+                &b.id,
+                &a.peer,
+                peer_signed,
+                &init,
+                NOW,
+            )
+            .map(drop);
+            assert_eq!(started, responded);
+            started
+        };
+        assert_eq!(run(&b.secret, &b.signed, &a.signed), Ok(()));
+        for (own, own_signed, expected) in [
+            (&a.secret, &b.signed, Error::InvalidKey),
+            (&b.secret, &a.signed, Error::SignatureInvalid),
+            (&b.secret, &resign(&b, &b, 1_000, NOW - 1), Error::Expired),
+            (&b.secret, &resign(&b, &b, NOW + 1, 2_000), Error::Expired),
+        ] {
+            assert_eq!(run(own, own_signed, &a.signed), Err(expected));
+        }
+        for (peer_signed, expected) in [
+            (
+                resign(&mallory, &mallory, 1_000, 2_000),
+                Error::SignatureInvalid,
+            ),
+            (resign(&mallory, &a, 1_000, 2_000), Error::SignatureInvalid),
+            (resign(&a, &a, 1_000, NOW - 1), Error::Expired),
+            (resign(&a, &a, NOW + 1, 2_000), Error::Expired),
+        ] {
+            assert_eq!(run(&b.secret, &b.signed, &peer_signed), Err(expected));
+        }
+    }
+
+    /// The server names an account by the key its exchange authenticated, so the key of an exchange of purpose
+    /// `Server` must carry the fingerprint of the other side, not the own one.
+    #[test]
+    fn a_server_key_names_the_other_side() {
+        let (a, b) = (party(), party());
+        let (state_a, init) = start(
+            Purpose::Server,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.peer,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (state_b, resp) = respond(
+            Purpose::Server,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.peer,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        let (key_a, _, confirmation) = finish(state_a, &resp).unwrap();
+        let (key_b, _) = confirm(state_b, &confirmation).unwrap();
+        assert_eq!(key_a.peer(), Some(&b.id.fingerprint()));
+        assert_eq!(key_b.peer(), Some(&a.id.fingerprint()));
+    }
 }

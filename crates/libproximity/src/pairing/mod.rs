@@ -336,4 +336,16 @@ mod pair_key_tests {
             Err(Error::UnsupportedVersion)
         );
     }
+
+    #[test]
+    fn bytes_after_a_stored_key_are_refused() {
+        for purpose in [ake::Purpose::Peer, ake::Purpose::Server] {
+            let key =
+                PairKey::from_exchange(Zeroizing::new([7; 32]), purpose, false, true, [9; 48]);
+            let mut bytes = key.export().to_vec();
+            assert!(PairKey::from_bytes(&bytes).is_ok());
+            bytes.push(0);
+            assert_eq!(PairKey::from_bytes(&bytes).map(drop), Err(Error::Malformed));
+        }
+    }
 }

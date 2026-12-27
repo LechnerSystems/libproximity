@@ -871,4 +871,108 @@ mod tests {
             Err(Error::UnsupportedVersion)
         );
     }
+
+    /// The rule counts different cells of the last hour: a cell counts once however often it is visited, and
+    /// not any more when its hour is over.
+    #[test]
+    fn a_cell_counts_once_and_for_one_hour() {
+        let p = policy();
+        let own = |i: i32| cell(48.2, 16.0 + 0.14 * f64::from(i));
+        let mut s = LimitState::default();
+        let mut d;
+        for i in 0..5 {
+            (d, s) = check_move(&p, &s, &own(0), 100 * i);
+            assert_eq!(d, Decision::Allow);
+        }
+        for i in 1..3 {
+            (d, s) = check_move(&p, &s, &own(i), 400 + 600 * i64::from(i));
+            assert_eq!(d, Decision::Allow);
+        }
+        // The first cell was last visited at 400.
+        assert_eq!(check_move(&p, &s, &own(3), 400 + 3599).0, Decision::Degrade);
+        assert_eq!(check_move(&p, &s, &own(3), 400 + 3600).0, Decision::Allow);
+    }
+
+    /// Queries and accounts count until exactly the end of their windows.
+    #[test]
+    fn the_windows_end_on_time() {
+        let p = policy();
+        let mut s = LimitState::default();
+        for i in 0..2 {
+            let own = cell(48.2, 16.0 + 0.2 * f64::from(i));
+            (_, s) = check_move(&p, &s, &own, 1000 * i64::from(i));
+            (_, s) = check_query(&p, &s, [1; 16], 1000 * i64::from(i));
+        }
+        let (_, s) = check_move(&p, &s, &cell(48.2, 16.4), 2000);
+        assert_eq!(check_query(&p, &s, [1; 16], 86_399).0, Decision::Deny);
+        assert_eq!(check_query(&p, &s, [1; 16], 86_400).0, Decision::Allow);
+
+        let (_, sybil) = check_sybil(&p, &SybilState::default(), [1; 16], 0);
+        let (_, sybil) = check_sybil(&p, &sybil, [2; 16], 10);
+        assert!(check_sybil(&p, &sybil, [3; 16], 3599).0);
+        assert!(!check_sybil(&p, &sybil, [3; 16], 3600).0);
+    }
+
+    /// Without `cold_start_s` a clock that went back behind the first position does not make an account new.
+    #[test]
+    fn no_cold_start_with_a_clock_that_went_back() {
+        let p = policy();
+        let (_, s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.37), 1000);
+        assert_eq!(check_query(&p, &s, [1; 16], 900).0, Decision::Allow);
+    }
+
+    /// The state of an account whose first position was denied is stored like every other one.
+    #[test]
+    fn a_state_without_a_position_round_trips() {
+        let empty = LimitState::default();
+        assert_eq!(LimitState::from_bytes(&empty.to_bytes()), Ok(empty));
+        assert_eq!(SybilState::from_bytes(&[]), Ok(SybilState::default()));
+    }
+
+    #[test]
+    fn bytes_after_a_stored_state_are_refused() {
+        let mut limit = LimitState::default().to_bytes();
+        limit.push(0);
+        assert_eq!(LimitState::from_bytes(&limit), Err(Error::Malformed));
+        let mut sybil = SybilState::default().to_bytes();
+        sybil.push(0);
+        assert_eq!(SybilState::from_bytes(&sybil), Err(Error::Malformed));
+    }
+
+    /// However many accounts one device or network uses, the state keeps only as many as the signal needs.
+    #[test]
+    fn a_sybil_state_does_not_grow() {
+        let p = policy();
+        let (mut signal, mut s) = check_sybil(&p, &SybilState::default(), [0; 16], 0);
+        assert!(!signal);
+        let mut full = 0;
+        for i in 1..20 {
+            (signal, s) = check_sybil(&p, &s, [i; 16], i64::from(i));
+            assert_eq!(signal, i >= 2);
+            if i == 2 {
+                full = s.to_bytes().len();
+            }
+        }
+        assert_eq!(s.to_bytes().len(), full);
+    }
+
+    /// An account may have 1024 pairs of target and own cell in the window, not one more.
+    #[test]
+    fn the_state_holds_1024_queries() {
+        let p = policy();
+        let (_, mut s) = check_move(&p, &LimitState::default(), &cell(48.2, 16.0), 0);
+        let own = *cell(48.2, 16.0).cell();
+        s.queries = (0..1023u16)
+            .map(|i| {
+                let mut target = [0; 16];
+                target[..2].copy_from_slice(&i.to_be_bytes());
+                (target, own, 0)
+            })
+            .collect();
+        let (d, s) = check_query(&p, &s, [0xFE; 16], 0);
+        assert_eq!(d, Decision::Allow);
+        assert_eq!(check_query(&p, &s, [0xFF; 16], 0).0, Decision::Deny);
+        // A pair the state already holds is still answered.
+        assert_eq!(check_query(&p, &s, [0xFE; 16], 1).0, Decision::Allow);
+    }
 }

@@ -780,4 +780,46 @@ mod tests {
             Error::UnsupportedSuite
         );
     }
+
+    /// A scalar of 0 is no key, and nothing may follow the seed.
+    #[test]
+    fn a_stored_secret_is_checked() {
+        let exported = generate().unwrap().1.export().to_vec();
+        let mut zero = exported.clone();
+        zero[HEADER_LEN..HEADER_LEN + SCALAR_LEN].fill(0);
+        assert_eq!(
+            IdentitySecret::from_bytes(&zero).unwrap_err(),
+            Error::InvalidKey
+        );
+        let mut long = exported;
+        long.push(0);
+        assert_eq!(
+            IdentitySecret::from_bytes(&long).unwrap_err(),
+            Error::Malformed
+        );
+    }
+
+    #[test]
+    fn debug_output_shows_no_secret() {
+        let (_, secret) = generate().unwrap();
+        assert_eq!(format!("{secret:?}"), "IdentitySecret(..)");
+    }
+
+    /// Both halves of an identity key are drawn at random: a constant one would leave only the other signature.
+    #[test]
+    fn both_halves_of_an_identity_are_fresh() {
+        let ((a, _), (b, _)) = (generate().unwrap(), generate().unwrap());
+        let mldsa_at = HEADER_LEN + POINT_LEN;
+        assert_ne!(a.0[HEADER_LEN..mldsa_at], b.0[HEADER_LEN..mldsa_at]);
+        assert_ne!(a.0[mldsa_at..], b.0[mldsa_at..]);
+    }
+
+    #[test]
+    fn a_validity_of_one_second_is_allowed() {
+        let (id, secret) = generate().unwrap();
+        let (bundle, _) = kem::keypair().unwrap();
+        let signed = sign_bundle(&secret, &bundle, 1_000, 1_000).unwrap();
+        assert_eq!(verify_bundle(&id, &signed, 1_000), Ok(bundle));
+        assert_eq!(verify_bundle(&id, &signed, 1_001), Err(Error::Expired));
+    }
 }
