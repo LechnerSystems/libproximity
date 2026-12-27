@@ -13,7 +13,7 @@
 
 use super::super::ake::{self, InitMsg, Purpose, RespMsg};
 use super::super::identity::IdentityKey;
-use super::super::{HEADER_LEN, PairId, PairKey};
+use super::super::{HEADER_LEN, PairId, PairKey, reveal};
 use super::server_key::tag;
 use super::{FORMAT_VERSION, ServerKey, TAG_LEN};
 use crate::Error;
@@ -89,7 +89,8 @@ macro_rules! signed_request {
             fn check(&self, key: &ServerKey, at_unix_s: u64) -> Result<(), Error> {
                 let day_key = key.day_key(self.day(), at_unix_s)?;
                 let (body, received) = self.0.split_at($len - TAG_LEN);
-                if !bool::from(tag(&day_key, body)[..].ct_eq(received)) {
+                // Public: the sender sees whether its message was accepted.
+                if !reveal(tag(&day_key, body)[..].ct_eq(received)) {
                     return Err(Error::AuthFailed);
                 }
                 self.validate()

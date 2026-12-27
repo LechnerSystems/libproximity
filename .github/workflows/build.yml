@@ -124,6 +124,26 @@ jobs:
           path: ${{ runner.temp }}/crate
           if-no-files-found: error
 
+  constant-time:
+    name: No branch on a secret
+    # A job of its own: the job "Check and test" packs the published crate and must not install packages before that.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release build under valgrind
+        # Checks instructions, not time, so a busy runner does not change the result. The three reports in a passing
+        # run come from the positive controls. The last line fails if the filter matches no test.
+        run: |
+          sudo apt-get update && sudo apt-get install -y valgrind
+          CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind -q --error-limit=no --suppressions=src/pairing/constant_time.supp" \
+            cargo test --release -p libproximity --features pairing --lib --locked constant_time -- --ignored --test-threads=1 \
+            | tee "$RUNNER_TEMP/constant-time.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/constant-time.log"
+
   dependencies:
     name: Dependencies
     runs-on: ubuntu-24.04

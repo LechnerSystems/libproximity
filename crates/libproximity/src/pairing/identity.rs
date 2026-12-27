@@ -8,7 +8,8 @@
 
 use super::kem::{PublicBundle, parse_point, random_scalar};
 use super::{
-    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN, random,
+    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN,
+    random, reveal,
 };
 use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
@@ -151,7 +152,8 @@ pub fn own_digits(own: &IdentityKey) -> String {
 pub fn check_pin(pinned: Option<[u8; 48]>, peer: &IdentityKey) -> Result<[u8; 48], Error> {
     let fingerprint = peer.fingerprint();
     match pinned {
-        Some(pinned) if !bool::from(pinned.ct_eq(&fingerprint)) => Err(Error::KeyChanged),
+        // Public: the application warns about a changed key.
+        Some(pinned) if !reveal(pinned.ct_eq(&fingerprint)) => Err(Error::KeyChanged),
         _ => Ok(fingerprint),
     }
 }
@@ -168,7 +170,8 @@ impl Peer {
     /// Verified: `scanned` is the fingerprint read from the peer's QR code. Fails with `KeyChanged` unless it
     /// equals the fingerprint of `peer`.
     pub fn verified_by_qr(peer: IdentityKey, scanned: &[u8; 48]) -> Result<Peer, Error> {
-        if bool::from(peer.fingerprint().ct_eq(scanned)) {
+        // Public: the result is the verified status or the error.
+        if reveal(peer.fingerprint().ct_eq(scanned)) {
             Ok(Peer {
                 key: peer,
                 verified: true,

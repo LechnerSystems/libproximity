@@ -9,7 +9,7 @@
 
 use super::identity::{IdentityKey, Peer, SignedBundle, verify_bundle};
 use super::kem::{self, SecretBundle};
-use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256};
+use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256, reveal};
 use crate::Error;
 use crate::wire::{SUITE, message};
 use sha3::{Digest, Sha3_256};
@@ -227,7 +227,8 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
             init,
         ],
     );
-    if !bool::from(expected[..].ct_eq(received_tag)) {
+    // Public: B sees whether A goes on with the exchange.
+    if !reveal(expected[..].ct_eq(received_tag)) {
         return Err(Error::ConfirmationFailed);
     }
     let tag = hmac_sha256(
@@ -256,7 +257,8 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
 
 /// B, step 6: receives the pair key and the identifier of the pair only if A's confirmation is correct.
 pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error> {
-    if !bool::from(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
+    // Public: A sees whether B takes up the pair.
+    if !reveal(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
         return Err(Error::ConfirmationFailed);
     }
     Ok((
@@ -305,7 +307,8 @@ fn check_own(
     now_unix_s: u64,
 ) -> Result<(), Error> {
     let own_key = verify_bundle(own_id, own_signed, now_unix_s)?;
-    if own.public_key()?.as_slice() != own_key.kem_key() {
+    // Public: both are public keys, although the first one is computed from the secret here.
+    if !reveal(own.public_key()?.ct_eq(own_key.kem_key())) {
         return Err(Error::InvalidKey);
     }
     Ok(())
@@ -414,6 +417,45 @@ mod tests {
             (key_a.purpose(), key_b.purpose()),
             (Purpose::Peer, Purpose::Peer)
         );
+    }
+
+    /// The key exchange under valgrind with the secrets of both sides, see `pairing/constant_time.rs`.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "needs valgrind, see pairing/constant_time.rs"]
+    fn constant_time_key_exchange() {
+        use super::super::constant_time::{assert_constant_time, is_secret, make_secret, publish};
+        let secret = |s: &SecretBundle| {
+            let mut stored = s.export();
+            make_secret(&mut stored[HEADER_LEN..]);
+            assert_constant_time("SecretBundle::from_bytes", || {
+                SecretBundle::from_bytes(&stored)
+            })
+            .unwrap()
+        };
+        // The messages are public: they go over the network.
+        let sent = |message: &[u8]| {
+            let mut bytes = message.to_vec();
+            publish(&mut bytes);
+            bytes
+        };
+        let (mut a, mut b) = (party(), party());
+        (a.secret, b.secret) = (secret(&a.secret), secret(&b.secret));
+
+        let (mut init_state, _, resp_state, resp) =
+            assert_constant_time("start and respond", || exchange(&a, &b));
+        // The values `start` drew itself.
+        init_state.ephemeral = secret(&init_state.ephemeral);
+        make_secret(&mut init_state.k_b[..]);
+
+        let resp = RespMsg::from_bytes(&sent(resp.as_bytes())).unwrap();
+        let (key, _, confirmation) =
+            assert_constant_time("finish", || finish(init_state, &resp)).unwrap();
+        assert!(is_secret(key.bytes()));
+        let confirmation = ConfirmMsg::from_bytes(&sent(confirmation.as_bytes())).unwrap();
+        let (key, _) =
+            assert_constant_time("confirm", || confirm(resp_state, &confirmation)).unwrap();
+        assert!(is_secret(key.bytes()));
     }
 
     /// The key of an exchange with the server carries the purpose `Server` on both sides.

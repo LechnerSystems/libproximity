@@ -94,7 +94,8 @@ cargo +nightly fuzz run parse -- -max_total_time=120 -max_len=16384
 ```
 
 `+1.90` is the oldest supported Rust version, `rust-version` in `Cargo.toml`. CI uses the nightly of `NIGHTLY`
-in `build.yml`. cargo-fuzz does not run on Windows with the GNU toolchain.
+in `build.yml`. cargo-fuzz does not run on Windows with the GNU toolchain. The job `constant-time` in
+`build.yml` runs the constant-time test, which needs valgrind on x86_64 Linux.
 
 Run the smoke tests from the README of every language your change reaches: C, .NET, Node.js and the
 browser package. The test command leaves out the Node.js and browser crates; their smoke tests cover them. If

@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Julian Lechner
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Reports that valgrind drops in the constant-time test (constant_time.rs). Each entry names one place inside a
+# cryptography crate and says why the value there is public. An entry must
+# never name a function of the equality test. If a new version of a crate moves a branch, the test fails:
+# read the new code before you change an entry.
+
+# p384 refuses a scalar that is not below the group order. Every key this library made passed the same check, so
+# the branch goes the same way for all of them. Only a damaged or made-up key takes the other one, and the
+# caller sees that as InvalidKey.
+{
+   p384: scalar below the group order
+   Memcheck:Cond
+   fun:from<elliptic_curve::scalar::value::ScalarValue<p384::NistP384>>
+   fun:into<*ScalarValue<p384::NistP384>*
+   fun:into_option<elliptic_curve::scalar::value::ScalarValue<p384::NistP384>>
+   fun:*elliptic_curve*secret_key*SecretKey*NistP384*from_bytes*
+}
+
+# The same check for a scalar of zero.
+{
+   p384: scalar not zero
+   Memcheck:Cond
+   fun:*elliptic_curve*secret_key*SecretKey*NistP384*from_bytes*
+}
+
+# The length of the own public key follows from its first byte, which is 0x04 for every key. The public key is
+# computed from the secret one, but it is public.
+{
+   sec1: tag of the own public key
+   Memcheck:Cond
+   fun:from_u8
+   fun:tag<*
+   fun:len<*
+   fun:as_bytes<*
+   fun:*libproximity*pairing*kem*SecretBundle*public_key*
+}
+
+# ML-KEM draws the public matrix by rejection from the seed rho (FIPS 203, algorithm 7). rho is computed from
+# the secret seed d and is part of the public key.
+{
+   ml-kem: public matrix from rho
+   Memcheck:Cond
+   fun:*
+   fun:sample_ntt<shake::ShakeReader<168>>
+}
