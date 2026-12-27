@@ -13,7 +13,7 @@ import at.lechnersystems.libproximity.gridSnap
 import at.lechnersystems.libproximity.identityGenerate
 import at.lechnersystems.libproximity.identityOwnDigits
 
-/** Calls one function of layer 1 and one of layer 3, and logs the result for check.sh. */
+/** Calls one function of layer 1 and one of layer 3, checks cells next to boundaries, and logs the result for check.sh. */
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,6 +22,7 @@ class MainActivity : Activity() {
             check(cellCenter("33UXP04").lat in 48.2495..48.2496) { "cell centre" }
             val pair = identityGenerate()
             check(identityOwnDigits(pair.publicKey).length == 30) { "layer 3" }
+            checkBoundaries()
             Log.i(TAG, "LP_OK")
         } catch (e: Throwable) {
             Log.e(TAG, "LP_FAIL", e)

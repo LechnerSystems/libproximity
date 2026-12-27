@@ -516,6 +516,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  vectors-arm64:
+    name: Test vectors on Linux arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cells and formats
+        # The cells depend on sin, cos and atan2 of the platform.
+        run: cargo test --release -p libproximity --features pairing --test vectors --locked
+
   apple:
     name: iOS, Mac Catalyst and macOS
     # Every Mac job runs on Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. So the arm64
@@ -645,6 +657,21 @@ jobs:
           name: node-apple
           path: ${{ runner.temp }}/node
           if-no-files-found: error
+      - name: Test vectors on the iOS simulator
+        # The cells depend on sin, cos and atan2 of the platform. The simulator reads the vectors from the checkout.
+        # After the uploads, so this build cannot touch a published file.
+        # Not in a release run: a simulator that hangs must not hold it up, and cd.yml requires a green ci.yml.
+        if: ${{ !inputs.release }}
+        timeout-minutes: 15
+        run: |
+          device=$(xcrun simctl list devices available | grep iPhone | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | sed -n 1p)
+          xcrun simctl bootstatus "$device" -b
+          CARGO_TARGET_X86_64_APPLE_IOS_RUNNER="xcrun simctl spawn $device" \
+            cargo test --release -p libproximity --features pairing --test vectors --locked --target x86_64-apple-ios \
+            -- --nocapture 2>&1 | tee "$RUNNER_TEMP/vectors.log"
+          # Without access to the files the test would skip and pass.
+          if grep -q 'outside the repository, skipped' "$RUNNER_TEMP/vectors.log"; then exit 1; fi
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/vectors.log"
 
   nuget:
     name: NuGet package

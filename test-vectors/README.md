@@ -1,7 +1,8 @@
 # Test vectors
 
 Known answers for the formats and computations of layer 3 in its second version (RFC 0001), plus the layer 2
-formats it depends on. An independent implementation can check its outputs against them.
+formats it depends on, and for the cells of layers 1 and 3 next to a boundary. An independent implementation
+can check its outputs against them.
 
 `crates/libproximity/tests/vectors.rs` reads every file in `v2/` and checks that the library reproduces it
 byte for byte:
@@ -13,7 +14,8 @@ cargo test -p libproximity --features pairing --test vectors
 The test fails on a file it does not know and on a missing or extra field, so nothing in these files goes
 unchecked.
 
-`generate.py` computes the files from the formulas, with the Python standard library only:
+`generate.py` computes the files from the formulas, with the Python standard library only. The cells come from
+`geometry.py`, which it imports:
 
 ```sh
 python test-vectors/generate.py          # writes the files in v2/
@@ -53,10 +55,10 @@ The library draws some values at random. The files fix them or record them as de
 Each value has one of three sources:
 
 - Python: computed by `generate.py` outside the library from the formulas of RFC 0001 and the whitepaper with
-  Python's `hashlib` and `hmac`, and equal to the library's output.
+  Python's `hashlib`, `hmac` and `decimal`, and equal to the library's output.
 - Library: produced only by the library, so a record and not an independent check. These values need
-  P-384, ML-DSA-87, ML-KEM-1024 or the hexagon and MGRS geometry, which the Python computation did not
-  implement, or they are random. `generate.py` reads them from the existing files.
+  P-384, ML-DSA-87, ML-KEM-1024 or the bound of the distortion behind `K`, which the Python computation does
+  not implement, or they are random. `generate.py` reads them from the existing files.
 - Formula: the library function is private, so the test checks the file against the formula instead.
 
 ## Files
@@ -113,10 +115,11 @@ replays both recorded batches.
 | --- | --- | --- |
 | `responder_position`, `initiator_position` and the inputs of `batch_run.json` | inputs | input |
 | `recorded_responder_batch` | B's batch with the salt of one library run. Python computes it from that salt and B's cell | Python |
-| `intermediate.salt`, `intermediate.responder_cell` | salt from the batch, B's sticky cell from its chain export (bytes 57 to 60) | Library |
-| other `intermediate` fields | as in `batch_run.json`; the cell numbers in `a` come from the library | Python |
+| `intermediate.salt` | salt from the batch | Library |
+| `intermediate.responder_cell` | B's cell, bytes 57 to 60 of its chain export | Python |
+| other `intermediate` fields | as in `batch_run.json`, with A's candidate cells in `a` | Python |
 | `responder_chain_after` | B's chain with its last cell, given that cell; flags `0x18` (last cell, responds) | Python |
-| `initiator_batch` | A's batch. Python computes it from A's candidate cells, which come from the library, and the fixed padding of `batch_run.json` | Python |
+| `initiator_batch` | A's batch. Python computes it from A's candidate cells and the fixed padding of `batch_run.json` | Python |
 | `state_after_store`, `server_batch`, `state_after_eval`, `result`, `initiator_chain_after` | as in `batch_run.json` | Python |
 
 ### `ake.json`: key derivation, `pair_id`, `PairRegistration` and `PairClaim` (version 3)
@@ -156,11 +159,37 @@ signature against `ecdsa_input` with the P-384 key, which shows that the library
 | Field | Meaning | Source |
 | --- | --- | --- |
 | `sticky_cell` inputs | grid, position, margin, time and slot length of `snap_sticky` | input |
-| `sticky_cell.reference` | MGRS reference of the cell | Library |
+| `sticky_cell.reference` | MGRS reference of the cell | Python |
 | `sticky_cell.slot`, `sticky_cell.bytes` | slot and encoding, given the reference: version `0x02`, type `0x11`, `interval_s` u32, slot u64, length byte and MGRS reference | Python |
 | `limit_state` inputs | settings, one `check_move` with the sticky cell and one `check_query` | input |
 | `limit_state.move_decision`, `limit_state.query_decision` | decisions | Library |
 | `limit_state.bytes` | the state after both calls, given the reference | Python |
+
+### `boundaries.json`: cells and candidate sets next to a boundary
+
+Positions at which the last digit of `sin`, `cos`, `atan2` and the like could decide, so a run of the test on
+another platform shows that its mathematical functions lead to the same cells. Everything is computed by
+`geometry.py` with 50 decimal digits from the text of the whitepaper; nothing is recorded from the library. For UTM
+it uses the JHS formulas of IOGP 373-7-2, section 3.2.3.1, up to `n^4`, which differ from the exact projection by
+0.2 micrometres at most and are not the series `geoconvert` uses. The positions are the exact values of the
+binary floating-point numbers the decimal strings stand for.
+
+`edge_m` is a distance in metres: no decision behind the entry changes unless some length in it is wrong by at least
+that much. It is `"0"` on an exact tie, where every platform computes the same because the coordinate is exactly 0.
+Comparisons of the position with a whole number of degrees, such as the edge of a strip or a zone, are exact in
+floating point and not counted. The library rounds by up to about 0.01 micrometres in layer 3, and in layer 1 by
+less than the 10 micrometres of the closest vector.
+
+| Field | Meaning | Source |
+| --- | --- | --- |
+| `grid` | `reference` of the cell `Grid::snap` returns for `position` and `precision_m`. Both sides of the meridians and parallels at which squares are cut and merge, both sides of a grid line at 10 micrometres, points on a grid line, both ends of the range, and the squares next to the corner that lies closest to the edge of its zone of all corners, 12 mm (`no_last_digit_decides_a_merge` in `grid.rs`) | Python |
+| `cells` | number of the `cell` of layer 3 for `position` and `side_m`. 1 micrometre on either side of every kind of line between two cells, in complete rows, in the rows cut by the edge of a strip and at the last cell before the 180th meridian; ties at longitude 0; both sides of a strip edge and of the 180th meridian; and the side length and strip at which the meridian comes closest to a hexagon without cutting it differently, 23 mm (`no_last_digit_decides_the_last_column` in `cells.rs`) | Python |
+| `candidates` | the candidate set `cells` for `position`, `side_m`, `radius_m` and `margin_m`, ascending. In the entries whose `kind` ends in `reached` the radius ends 0.1 mm beyond a boundary, in those that end in `missed` 3 mm before it, or 0.1 mm before the edge of a strip | Python |
+
+The library exposes neither a cell number nor a candidate set. The test reads B's cell from the export of the
+responding chain and takes A's candidates out of its batch with the masks of the run, which it computes from the
+chain key. `bindings/js-smoke.cjs` does the same with the Node.js package, and checks `grid` with the browser
+package too. The consumer tests for Android and Swift check a few entries.
 
 ## Not covered
 

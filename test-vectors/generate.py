@@ -3,14 +3,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Computes the files in test-vectors/v2 from the formulas of RFC 0001 with Python's hashlib and hmac.
+"""Computes the files in test-vectors/v2 from the formulas of RFC 0001 and the whitepaper with the Python standard
+library. geometry.py next to this script holds the cells of layers 1 and 3.
 
     python test-vectors/generate.py          writes the files
     python test-vectors/generate.py --check  recomputes them and exits with 1 if a file differs
 
-Some values need P-384, ML-DSA-87, ML-KEM-1024, the hexagon or MGRS geometry, or randomness, which this script
-does not implement. It reads them from the existing files instead; each place is marked "library-only". Every
-other value is computed here, so the files must already exist.
+Some values need P-384, ML-DSA-87, ML-KEM-1024, the bound of the distortion behind K, or randomness, which this
+script does not implement. It reads them from the existing files instead; each place is marked "library-only".
+Every other value is computed here, so the files must already exist.
 """
 
 import hashlib
@@ -18,6 +19,11 @@ import hmac
 import json
 import os
 import sys
+from decimal import Decimal
+
+# The import below would otherwise leave a __pycache__ folder in the checkout.
+sys.dont_write_bytecode = True
+import geometry
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v2")
 
@@ -73,7 +79,7 @@ config = dict(side_m=4000, radius_m=1000, margin_m=500, slot_s=600, canaries=4, 
               min_interval_s=600)
 side, radius, margin, slot_s, C = (config[k] for k in ["side_m", "radius_m", "margin_m", "slot_s", "canaries"])
 not_after, interval = config["not_after_unix_s"], config["min_interval_s"]
-# library-only: K follows from the hexagon geometry (PetConfig::max_candidates).
+# library-only: K follows from the bound of the distortion over all strips (PetConfig::max_candidates).
 K = old["chain.json"]["k"]
 n = K + C
 
@@ -231,10 +237,9 @@ files["batch_run.json"] = {
 pos = old["position_run.json"]["intermediate"]
 # library-only: the salt is random, so it is the one of a recorded library run.
 salt = X(pos["salt"])
-# library-only: B's sticky cell and A's candidate cells come from the hexagon geometry. A's cells are the
-# entries of `a` below PAD_BASE in entry order, which is the order the library lists them in.
-cell = pos["responder_cell"]
-cands = [v for v in pos["a"] if v < PAD_BASE]
+# B's cell and A's candidates, in ascending order as the library lists them.
+cell = geometry.hexagon(48.2082, 16.3738, side)[0]
+cands = geometry.candidates(48.2150, 16.38, side, radius + margin)[0]
 ctr = 1
 inter, mb, ma, m, result = run(ctr, salt, cell, cands)
 files["position_run.json"] = {
@@ -322,8 +327,8 @@ files["signatures.json"] = sig | {
 
 # formats.json: layer 2 formats.
 fmt = old["formats.json"]
-# library-only: the MGRS reference of the cell and the two decisions of the limits.
-ref = fmt["sticky_cell"]["reference"]
+ref = geometry.square(48.2082, 16.3738, 10_000)[0]
+# library-only: the two decisions of the limits (move_decision, query_decision).
 refb = ref.encode()
 cellb = bytes([len(refb)]) + refb
 limit = (bytes([2, 0x0B]) + u(0, 8) + b"\x01" + u(1_250, 8) + b"\x01" + cellb + u(1_250, 8)
@@ -341,6 +346,184 @@ files["formats.json"] = {
         "query_decision": fmt["limit_state"]["query_decision"],
         "bytes": hx(limit),
     },
+}
+
+
+# boundaries.json: cells next to a boundary, where the last digit of sin, cos and the like decides.
+def close(edge, least):
+    """The edge of a vector in metres. The rounding of a platform and the end of the UTM series must not reach it."""
+    assert edge == 0 or edge >= least, edge
+    return f"{edge:.2e}" if edge > Decimal("1e-20") else "0"
+
+
+def grid_vectors():
+    out = []
+
+    def add(kind, size, lat, lng):
+        ref, edge = geometry.square(lat, lng, size)
+        out.append({"kind": kind, "precision_m": size, "position": {"lat": repr(lat), "lng": repr(lng)},
+                    "reference": ref, "edge_m": close(edge, Decimal("9e-6"))})
+
+    def point(zone, north, e, n):
+        """The position with these UTM coordinates in binary floating point."""
+        lat, offset = geometry.from_utm(Decimal(e), Decimal(n), north)
+        return geometry.to_float(lat, offset + 6 * zone - 183)
+
+    below = geometry.before
+    for size in (1_000, 10_000):
+        # The last position of one zone and the first of the next. Both squares are cut and merge apart.
+        for lat, lng in [(48.2, 12.0), (-33.4, -72.0), (0.3, 6.0), (60.3, 3.0), (60.3, 12.0), (76.4, 9.0), (76.4, 21.0),
+                         (76.4, 33.0), (76.4, 42.0)]:
+            add("zone meridian", size, lat, below(lng))
+            add("zone meridian", size, lat, lng)
+        add("180th meridian", size, 10.7, below(180.0))
+        add("180th meridian", size, 10.7, 180.0)
+        add("180th meridian", size, 10.7, -180.0)
+        # The parallels at which the zones change, and a corner where a meridian cuts the square too.
+        for lat, lng in [(56.0, 4.1), (64.0, 4.1), (72.0, 7.3), (72.0, 10.4), (56.0, 3.0), (64.0, 3.0), (72.0, 9.0),
+                         (72.0, 21.0)]:
+            add("zone parallel", size, below(lat), lng)
+            add("zone parallel", size, lat, lng)
+        add("end of the range", size, below(84.0), 20.9)
+        add("end of the range", size, -80.0, 20.9)
+        # Exact ties: a point on a grid line belongs to the square east or north of it.
+        add("grid line, tie", size, 48.2, 15.0)
+        add("grid line, tie", size, 0.0, 16.0)
+        add("grid line, tie", size, -0.0, 16.0)
+        # 10 micrometres on either side of the line between the square that takes the cut ones and the next one,
+        # at the western and eastern edge of zones 33 and 19 (south).
+        for zone, north, n in [(33, True, 5_344_400), (19, False, 6_303_300)]:
+            for east in (False, True):
+                e = 210_000 if not east else 790_000
+                step = -size if east else size
+                lat, offset = geometry.from_utm(Decimal(e), Decimal(n), north)
+                while abs(offset) > 3:
+                    e += step
+                    lat, offset = geometry.from_utm(Decimal(e), Decimal(n), north)
+                # e is the first line inside the zone at this northing; the square beyond it is complete.
+                for line in (e, e + step):
+                    for side_m in ("-0.00001", "0.00001"):
+                        add("grid line", size, *point(zone, north, line + Decimal(side_m), n))
+        add("grid line", size, *point(31, False, 512_345, 10_000_000 - Decimal("0.00001")))
+    # The squares whose merge depends on the smallest distance of all: the corner at 615 km E, 7758 km N lies
+    # 12 mm inside the edge of its zone. An exhaustive search over every corner of the 1 km grid found it.
+    for north, n in [(True, 7_758_000), (False, 2_242_000)]:
+        for zone, e in [(33, 614_500), (33, 615_100), (33, 385_500), (33, 384_900)]:
+            for d in (-500, 500):
+                add("closest corner", 1_000, *point(zone, north, e, n + d))
+    return out
+
+
+MICRO, TENTH = Decimal("0.000001"), Decimal("0.0001")
+
+
+def cell_vectors():
+    out = []
+
+    def add(kind, side_m, lat, lng):
+        number, edge = geometry.hexagon(lat, lng, side_m)
+        out.append({"kind": kind, "side_m": side_m, "position": {"lat": repr(lat), "lng": repr(lng)}, "cell": number,
+                    "edge_m": close(edge, Decimal("9e-7"))})
+
+    below = geometry.before
+    for side_m in (1326, 4321, 20_000):
+        for south in (-80, -1, 0, 48, 83):
+            strip = geometry.Strip(south, side_m)
+            low, high = strip.low, strip.high
+            # Lines on which the nearest hexagon changes, 1 micrometre on either side: between two cells of a
+            # complete row, in the cut rows at the southern and northern edge, and between two complete rows.
+            x = strip.centre(low, 7)[0] + strip.width / 2
+            lines = [("row", x, strip.centre(low, 0)[1]), ("cut row, south", x, strip.s / 5),
+                     ("cut row, north", strip.centre(high, 7)[0] + strip.width / 2, strip.height - strip.s / 9)]
+            for kind, x, y in lines:
+                for side_of in (-MICRO, MICRO):
+                    add(kind, side_m, *geometry.to_float(*strip.degrees(x + side_of, y)))
+            cx, cy = strip.centre(low, 7)
+            for side_of in (-MICRO, MICRO):
+                # The upper right edge of the hexagon at a quarter of its length.
+                add("between rows", side_m, *geometry.to_float(*strip.degrees(
+                    cx + strip.width / 8 + side_of / 2,
+                    cy + strip.s * 7 / 8 + side_of * Decimal(3).sqrt() / 2)))
+            # Exact ties at x = 0, in odd rows: the smaller q wins.
+            for row, y in [(low, strip.s / 5), (3, strip.centre(3, 0)[1]),
+                           (high, strip.height - strip.s / 9)]:
+                if row % 2 and row <= high:
+                    add("tie at x = 0", side_m, float(strip.degrees(0, y)[0]), 0.0)
+            # The edge of the strip itself.
+            if south > -80:
+                add("strip edge", side_m, below(float(south)), 16.4)
+            add("strip edge", side_m, float(south), 16.4)
+            # The 180th meridian: both sides of it in a complete and a cut row, and the line to the next cell.
+            for y in (strip.centre(low, 0)[1], strip.s / 5, strip.height - strip.s / 9):
+                lat = float(strip.degrees(0, y)[0])
+                add("180th meridian", side_m, lat, below(180.0))
+                add("180th meridian", side_m, lat, -180.0)
+            last = strip.inside(low, 10**6)[0]
+            first = strip.inside(low, -10**6)[0]
+            for x in (strip.centre(low, last)[0] - strip.width / 2, strip.centre(low, first)[0] + strip.width / 2):
+                for y in (strip.centre(low, 0)[1], strip.s / 5):
+                    for side_of in (-MICRO, MICRO):
+                        add("last cell before 180", side_m, *geometry.to_float(*strip.degrees(x + side_of, y)))
+        add("strip edge", side_m, -0.0, 16.4)
+        add("end of the range", side_m, below(84.0), 16.4)
+        add("180th meridian", side_m, 48.5, 180.0)
+    # The strip and side length for which the last column before the 180th meridian is decided most closely of
+    # all: a hexagon is cut by 23 mm. An exhaustive search over every strip and side length found it.
+    strip = geometry.Strip(-80, 19_703)
+    for row in (strip.low, strip.low + 1):
+        lat = float(strip.degrees(0, strip.centre(row, 0)[1])[0])
+        for lng in (below(180.0), -180.0):
+            add("closest column", 19_703, lat, lng)
+    return out
+
+
+def candidate_vectors():
+    out = []
+
+    def add(kind, side_m, radius_m, margin_m, lat, lng):
+        cells, edge = geometry.candidates(lat, lng, side_m, radius_m + margin_m)
+        out.append({"kind": kind, "side_m": side_m, "radius_m": radius_m, "margin_m": margin_m,
+                    "position": {"lat": repr(lat), "lng": repr(lng)}, "cells": cells,
+                    "edge_m": close(edge, Decimal("9e-5"))})
+
+    # A is as far from a boundary as the radius reaches. "reached": the radius ends 0.1 mm beyond it, so the cell
+    # there is in the set. "missed": it ends 3 mm before it, more than the 1 mm against rounding, or, at the edge
+    # of a strip, 0.1 mm before it.
+    for side_m, radius_m, margin_m in [(1326, 1000, 100), (4321, 1000, 500), (20_000, 12_000, 3000)]:
+        rho = Decimal(radius_m + margin_m)
+        delta = geometry.deg(rho / geometry.R)
+        for south in (-79, 0, 48, 83):
+            strip = geometry.Strip(south, side_m)
+            for reach, offset in [("reached", TENTH), ("missed", -TENTH)]:
+                angle = geometry.deg(offset / geometry.R)
+                add(f"strip edge to the south, {reach}", side_m, radius_m, margin_m,
+                    float(south + delta - angle), 16.4)
+                add(f"strip edge to the north, {reach}", side_m, radius_m, margin_m,
+                    float(south - delta + angle), 16.4)
+            for kind, row, y in [("row", strip.low, strip.centre(strip.low, 0)[1]),
+                                 ("cut row, south", strip.low, strip.s / 5),
+                                 ("cut row, north", strip.high, strip.height - strip.s / 9)]:
+                lat = strip.degrees(0, y)[0]
+                radius_in_plane = geometry.stretch(strip, lat, rho) * rho
+                tie = strip.centre(row, 7)[0] + strip.width / 2
+                for reach, offset in [("reached", TENTH), ("missed", Decimal("-0.003"))]:
+                    add(f"{kind}, {reach}", side_m, radius_m, margin_m,
+                        *geometry.to_float(*strip.degrees(tie + radius_in_plane - offset, y)))
+            # Both sides of the 180th meridian, in a complete row and at the edge of the strip.
+            for y in (strip.centre(strip.low, 0)[1], strip.s / 5):
+                lat = float(strip.degrees(0, y)[0])
+                add("180th meridian", side_m, radius_m, margin_m, lat, geometry.before(180.0))
+                add("180th meridian", side_m, radius_m, margin_m, lat, -180.0)
+        add("end of the range", side_m, radius_m, margin_m, geometry.before(84.0), 16.4)
+        add("end of the range", side_m, radius_m, margin_m, -80.0, 16.4)
+        add("equator, -0.0", side_m, radius_m, margin_m, -0.0, 16.4)
+    return out
+
+
+files["boundaries.json"] = {
+    "description": "Cells of layers 1 and 3 and candidate sets next to a boundary (whitepaper, sections Cells at zone "
+                   "boundaries, Cells and Candidate set)",
+    "grid": grid_vectors(), "cells": cell_vectors(), "candidates": candidate_vectors(),
 }
 
 

@@ -406,7 +406,7 @@ the tag commit.
 | `examples/reference-server` | Server for layer 3 on SQLite, with the schema for PostgreSQL (not tested) |
 | `formal` | Tamarin model of the key exchange, checked by the workflow `formal.yml` |
 | `rfcs` | Design changes to formats, cryptography and protocol, written before they are implemented |
-| `test-vectors` | Inputs and expected bytes of the layer 3 formats for chains, the key exchange messages, batches, server state and signatures, plus the layer 2 formats they depend on, checked by `crates/libproximity/tests/vectors.rs`. `ConfirmMsg`, `SecretBundle` and `PairKey` have no vector of their own |
+| `test-vectors` | Inputs and expected bytes of the layer 3 formats for chains, the key exchange messages, batches, server state and signatures, plus the layer 2 formats they depend on and the cells of layers 1 and 3 next to a boundary, checked by `crates/libproximity/tests/vectors.rs`. `ConfirmMsg`, `SecretBundle` and `PairKey` have no vector of their own |
 | `PROOFS.md` | Security arguments for the parts of the design that are the project's own |
 
 ## Building and testing
