@@ -1141,7 +1141,8 @@ public sealed unsafe class Client : IDisposable
     }
 
     /// <summary>The client after a new key exchange. Takes the pair key out of <paramref name="pairKey"/>; the new
-    /// client keeps the sticky cell and the time of the last batch. On success this client is used up and throws
+    /// client keeps the sticky cell and the time of the last batch. With a shorter minimum interval its first tick
+    /// waits for the end of the old slot. On success this client is used up and throws
     /// <see cref="ErrorCode.Expired"/>; dispose it and delete its stored export. An unverified key after a
     /// verified one throws <see cref="ErrorCode.InvalidConfig"/>. On an error it and the pair key stay as they were.</summary>
     public Client Renew(Secret pairKey, ReadOnlySpan<byte> pairId, PetConfig config, ulong nowUnixS)

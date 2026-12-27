@@ -344,4 +344,45 @@ mod tests {
             Error::InvalidKey
         );
     }
+
+    /// Every other encoding of a point is refused before the curve library reads it.
+    #[test]
+    fn only_uncompressed_points_are_read() {
+        let (public, _) = keypair().unwrap();
+        let point = &public.kem_key()[..POINT_LEN];
+        let parsed = parse_point(point).unwrap();
+        let compressed = parsed.to_sec1_point(true);
+        assert_eq!(
+            p384::PublicKey::from_sec1_bytes(compressed.as_bytes()),
+            Ok(parsed)
+        );
+        for other in [compressed.as_bytes(), &[0], &[]] {
+            assert_eq!(parse_point(other).unwrap_err(), Error::InvalidKey);
+        }
+    }
+
+    #[test]
+    fn bytes_after_a_stored_secret_are_refused() {
+        let mut bytes = keypair().unwrap().1.export().to_vec();
+        bytes.push(0);
+        assert_eq!(
+            SecretBundle::from_bytes(&bytes).unwrap_err(),
+            Error::Malformed
+        );
+    }
+
+    /// Each half of the composite KEM draws its own random values. A constant in one of them would not show in
+    /// the other tests, because the other half still changes every result.
+    #[test]
+    fn both_halves_are_fresh_every_time() {
+        let differ = |a: &[u8], b: &[u8]| {
+            assert_ne!(a[..POINT_LEN], b[..POINT_LEN]);
+            assert_ne!(a[POINT_LEN..], b[POINT_LEN..]);
+        };
+        let ((first, _), (second, _)) = (keypair().unwrap(), keypair().unwrap());
+        differ(first.kem_key(), second.kem_key());
+        let encapsulated = || encapsulate(first.kem_key()).unwrap().0;
+        differ(&encapsulated(), &encapsulated());
+        assert_ne!(*random_scalar().unwrap(), *random_scalar().unwrap());
+    }
 }

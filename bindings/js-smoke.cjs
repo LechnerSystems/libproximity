@@ -6,6 +6,8 @@
 // Smoke test for both JavaScript packages, which share one API:
 //   node bindings/js-smoke.cjs <path to the built Node.js or wasm package>
 const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const lp = require(path.resolve(process.argv[2]));
@@ -53,6 +55,12 @@ assert.equal(code(() => lp.gridSnap(48.2082, 16.3738, -4294966296)), 2);
 assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, -1, 1700000000n, 600)), 2);
 assert.equal(code(() => lp.gridSnapSticky(10000, new Uint8Array(), 48.2082, 16.3738, 200, -1n, 600)), 2);
 assert.equal(code(() => lp.bandsBetween([10000, 2 ** 32 + 25000], vienna, graz)), 2);
+// Squares next to a zone boundary or a grid line, computed outside the library. Here the last digit of the sin, cos
+// and atan2 of this platform, or of the ones in the WebAssembly module, could decide.
+const boundaries = JSON.parse(fs.readFileSync(path.join(__dirname, '../test-vectors/v2/boundaries.json'), 'utf8'));
+for (const { position, precision_m: precision, reference, kind } of boundaries.grid) {
+    assert.equal(lp.gridSnap(Number(position.lat), Number(position.lng), precision), reference, `${kind} ${position.lat} ${position.lng}`);
+}
 
 // Layer 2
 const config = { maxSpeedMS: 70, lockoutS: 3600, maxCellsPerHour: 6, maxQueryCellsPerTarget: 3, queryWindowS: 86400, maxAccountsPerOrigin: 2, sybilWindowS: 86400 };
@@ -272,6 +280,35 @@ const renewed = restoredClient.renew(lp.Secret.fromChannel(Buffer.alloc(32, 6), 
 assert.equal(renewed.nextTickUnixS(), slot(2n) - 7n);
 renewed.tick(null, slot(2n));
 assert.equal(code(() => restoredClient.tick(null, slot(2n))), 11);
+
+// Cells and candidate sets next to a boundary (test-vectors/v2/boundaries.json). The export of the responding chain
+// holds B's cell. A's batch holds the candidates under the masks of the run, HMAC-SHA-256 with the chain key.
+const edgeChains = (sideM, radiusM, marginM, drew) => {
+    const settings = { ...open, sideM, radiusM, marginM, canaries: 7 };
+    const chains = lp.petChains(lp.Secret.fromChannel(Buffer.alloc(32, 5), drew), Buffer.alloc(16), settings, now);
+    chains.forEach((chain) => chain.advance(1n));
+    return chains;
+};
+const at = (position) => ({ lat: Number(position.lat), lng: Number(position.lng) });
+for (const { position, side_m: sideM, cell, kind } of boundaries.cells) {
+    const [respond] = edgeChains(sideM, 1000, 100, true);
+    respond.responderBatch(bSrv, at(position), now);
+    assert.equal(Buffer.from(respond.export()).readUInt32BE(57), cell, `${kind} ${sideM} ${position.lat} ${position.lng}`);
+}
+for (const { position, side_m: sideM, radius_m: radiusM, margin_m: marginM, cells, kind } of boundaries.candidates) {
+    const [, ask] = edgeChains(sideM, radiusM, marginM, false);
+    const chainKey = Buffer.from(ask.export()).subarray(-32);
+    const batch = Buffer.from(ask.initiatorBatch(aSrv, at(position), now));
+    const found = [];
+    for (let i = 0; i < batch[31]; i++) {
+        const h = createHmac('sha256', chainKey).update('libproximity/v5/pet').update(batch.subarray(2, 27)).update(Buffer.of(i)).digest();
+        const p = 2n ** 32n + 15n;
+        const value = (BigInt(batch.readUIntBE(32 + 5 * i, 5)) + p - BigInt(`0x${h.toString('hex', 0, 16)}`) % p) % p;
+        // Padding and canaries lie above every cell number.
+        if (value < 180n << 24n) found.push(Number(value));
+    }
+    assert.deepEqual(found.sort((x, y) => x - y), cells, `${kind} ${sideM} ${position.lat} ${position.lng}`);
+}
 
 console.log('ok');
 

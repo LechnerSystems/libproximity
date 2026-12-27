@@ -91,10 +91,12 @@ cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check adv
 cargo +1.90 check --workspace --all-targets --all-features --locked
 cargo +nightly miri test -p libproximity-ffi --locked
 cargo +nightly fuzz run parse -- -max_total_time=120 -max_len=16384
+cargo +nightly fuzz run -s none sequence -- -max_total_time=120 -max_len=194 -len_control=0
 ```
 
 `+1.90` is the oldest supported Rust version, `rust-version` in `Cargo.toml`. CI uses the nightly of `NIGHTLY`
-in `build.yml`. cargo-fuzz does not run on Windows with the GNU toolchain.
+in `build.yml`. cargo-fuzz does not run on Windows with the GNU toolchain. The job `constant-time` in
+`build.yml` runs the constant-time test, which needs valgrind on x86_64 Linux.
 
 Run the smoke tests from the README of every language your change reaches: C, .NET, Node.js and the
 browser package. The test command leaves out the Node.js and browser crates; their smoke tests cover them. If

@@ -31,6 +31,15 @@
 //! server.
 
 pub mod ake;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod constant_time;
+/// Shows as ignored where the constant-time test does not exist, and fails if it is asked for.
+#[cfg(all(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
+#[test]
+#[ignore = "the constant-time test needs valgrind on x86_64 Linux"]
+fn constant_time() {
+    panic!("the constant-time test exists on x86_64 Linux only");
+}
 pub mod identity;
 pub mod kem;
 pub mod pet;
@@ -39,6 +48,7 @@ use crate::Error;
 use crate::wire::Reader;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use subtle::Choice;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Identifier of a pair of parties. The key exchange returns it. It enters every key derivation.
@@ -220,6 +230,16 @@ pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(mac.finalize().into_bytes().into())
 }
 
+/// The result of a comparison of secrets as a `bool`, for a point where the result is public.
+///
+/// Every caller says why it is public. Anywhere else the result stays a [`Choice`]. The constant-time test
+/// takes the value as public from here on and reports every other branch on a secret.
+pub(crate) fn reveal(result: Choice) -> bool {
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    let result = constant_time::declassified(result);
+    result.into()
+}
+
 /// Random bytes from the operating system's generator, in an array that is erased when dropped.
 pub(crate) fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
     let mut out = Zeroizing::new([0u8; N]);
@@ -315,5 +335,17 @@ mod pair_key_tests {
             PairKey::from_bytes(&[5; 32]).map(drop),
             Err(Error::UnsupportedVersion)
         );
+    }
+
+    #[test]
+    fn bytes_after_a_stored_key_are_refused() {
+        for purpose in [ake::Purpose::Peer, ake::Purpose::Server] {
+            let key =
+                PairKey::from_exchange(Zeroizing::new([7; 32]), purpose, false, true, [9; 48]);
+            let mut bytes = key.export().to_vec();
+            assert!(PairKey::from_bytes(&bytes).is_ok());
+            bytes.push(0);
+            assert_eq!(PairKey::from_bytes(&bytes).map(drop), Err(Error::Malformed));
+        }
     }
 }

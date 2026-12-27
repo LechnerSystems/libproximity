@@ -2025,3 +2025,369 @@ fn a_pair_from_an_existing_channel_binds_by_claims() {
         Err(Error::AuthFailed)
     );
 }
+
+/// A stored state of direction 0 with one `(counter, n)` per pending batch. Every `m_B` and `r` is 1.
+fn stored_state(bound: u8, last_counter: u64, pending: &[(u64, u8)]) -> Vec<u8> {
+    let mut out = vec![SERVER_STATE_VERSION, TYPE_SERVER_STATE, bound];
+    out.extend(PAIR);
+    out.push(0);
+    out.extend(last_counter.to_be_bytes());
+    out.extend(0u64.to_be_bytes());
+    out.push(pending.len() as u8);
+    for &(counter, n) in pending {
+        out.extend(counter.to_be_bytes());
+        out.extend(AT.to_be_bytes());
+        out.push(n);
+        for _ in 0..2 * n {
+            out.extend([0, 0, 0, 0, 1]);
+        }
+    }
+    out
+}
+
+/// The server answers whatever its stored state holds. Each of these would let it answer for a pair, a counter
+/// or with a blinding factor that no batch of B brought: `r = 0` shows A the value `-m_B` itself.
+#[test]
+fn a_stored_server_state_is_checked() {
+    let read = |bytes: &[u8]| PetServerState::from_bytes(bytes).map(|s| s.pending());
+    assert_eq!(read(&[]), Ok(vec![]));
+    let good = stored_state(1, 2, &[(1, 8), (2, 8)]);
+    assert_eq!(read(&good), Ok(vec![1, 2]));
+    let changed = |at: usize, value: &[u8]| {
+        let mut b = good.clone();
+        b[at..at + value.len()].copy_from_slice(value);
+        read(&b)
+    };
+    // The flag and the direction.
+    assert_eq!(changed(2, &[2]), Err(Error::Malformed));
+    assert_eq!(read(&stored_state(2, 0, &[])), Err(Error::Malformed));
+    assert_eq!(changed(19, &[2]), Err(Error::Malformed));
+    // The first m_B and the first r of the first batch: m_B below p, r from 1 to p - 1.
+    let (m_b, r) = (37 + 17, 37 + 17 + 5 * 8);
+    let (p, max) = (&P.to_be_bytes()[3..], &(P - 1).to_be_bytes()[3..]);
+    assert_eq!(changed(m_b, p), Err(Error::Malformed));
+    assert_eq!(changed(m_b, max), Ok(vec![1, 2]));
+    assert_eq!(changed(r, &[0; 5]), Err(Error::Malformed));
+    assert_eq!(changed(r, p), Err(Error::Malformed));
+    assert_eq!(changed(r, max), Ok(vec![1, 2]));
+    // Counters above the highest one, twice the same, or out of order.
+    for (last, first, second) in [(1, 1, 2), (2, 2, 2), (2, 2, 1)] {
+        let state = stored_state(1, last, &[(first, 8), (second, 8)]);
+        assert_eq!(read(&state), Err(Error::Malformed));
+    }
+    // A batch in a state that belongs to no pair: the answer would skip the check of the pair.
+    assert_eq!(read(&stored_state(0, 0, &[(0, 8)])), Err(Error::Malformed));
+    // 1 to 32 entries, and at most 32 batches.
+    for (n, ok) in [(0, false), (1, true), (32, true), (33, false)] {
+        assert_eq!(read(&stored_state(1, 1, &[(1, n)])).is_ok(), ok, "{n}");
+    }
+    for (batches, ok) in [(32, true), (33, false)] {
+        let pending: Vec<_> = (1..=batches).map(|c| (c, 1)).collect();
+        let state = stored_state(1, batches, &pending);
+        assert_eq!(read(&state).is_ok(), ok, "{batches}");
+    }
+    let mut long = good.clone();
+    long.push(0);
+    assert_eq!(read(&long), Err(Error::Malformed));
+}
+
+/// Unanswered batches do not pile up: beyond 32 the oldest goes.
+#[test]
+fn the_server_keeps_the_newest_32_batches() {
+    let (_, kb) = keys();
+    let mut b_chain = chain_at(1);
+    let mut state = PetServerState::default();
+    for _ in 0..34 {
+        let salt = *random().unwrap();
+        let from_b = respond(&mut b_chain, kb.current(), DAY, 7, CANARY, salt).unwrap();
+        state = server_store(&kb, &state, &from_b, AT).unwrap();
+    }
+    assert_eq!(state.pending(), (3..=34).collect::<Vec<_>>());
+    assert_eq!(state.last_counter(), 34);
+    assert!(PetServerState::from_bytes(&state.to_bytes()).is_ok());
+}
+
+/// A server that leaves entries out could leave out canaries it changed. Such an answer is none.
+#[test]
+fn an_answer_needs_every_entry() {
+    let (ka, kb) = keys();
+    let salt = *random().unwrap();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, salt).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let mut a_chain = a_chain_at(1);
+    let question = ask(&mut a_chain, ka.current(), DAY, &[7]).unwrap();
+    let (answer, _) = server_eval(&ka, &state, &question, AT, MAX_AGE).unwrap();
+    let before = a_chain.export();
+    for n in [1, 7] {
+        let mut short = answer.0.clone();
+        short.values.truncate(n);
+        assert_eq!(
+            finish(&mut a_chain, &ServerBatch(short)),
+            Err(Error::Malformed)
+        );
+    }
+    assert_eq!(a_chain.export(), before);
+    assert!(!a_chain.tampered());
+    assert_eq!(finish(&mut a_chain, &answer), Ok(true));
+}
+
+/// A tampered chain gives the same error for every answer, also for one that does not fit it.
+#[test]
+fn a_tampered_chain_reads_no_answer() {
+    let mut a_chain = a_chain_at(1);
+    a_chain.tampered = true;
+    let header = Header {
+        counter: 9,
+        ..a_chain.header()
+    };
+    let answer = ServerBatch(Batch::build(&SERVER, header, 0, None, vec![0; 8], None));
+    assert_eq!(finish(&mut a_chain, &answer), Err(Error::RunTampered));
+}
+
+/// The smallest settings and the longest lifetime that are allowed, and those just beyond them. The schedule
+/// below the floor is a whole number of slots, so only the floor refuses it.
+#[test]
+fn the_limits_of_the_settings_are_exact() {
+    let start = |config: PetConfig| {
+        let key = PairKey::from_channel([1; 32], true);
+        super::chains(key, PAIR, &config, AT, None).map(drop)
+    };
+    let smallest = PetConfig {
+        margin_m: 100,
+        slot_s: 60,
+        min_interval_s: 300,
+        ..CONFIG
+    };
+    assert_eq!(start(smallest), Ok(()));
+    // 30 days.
+    let longest = PetConfig {
+        not_after_unix_s: AT + 2_592_000,
+        ..CONFIG
+    };
+    assert_eq!(start(longest), Ok(()));
+    for bad in [
+        PetConfig {
+            not_after_unix_s: AT + 2_592_001,
+            ..CONFIG
+        },
+        PetConfig {
+            min_interval_s: 240,
+            ..smallest
+        },
+        PetConfig {
+            margin_m: 99,
+            ..smallest
+        },
+    ] {
+        assert_eq!(start(bad), Err(Error::InvalidConfig), "{bad:?}");
+    }
+}
+
+/// A chain renews up to and including its last second.
+#[test]
+fn a_chain_renews_until_its_end() {
+    let kb = keys().1;
+    let end = CONFIG.not_after_unix_s;
+    let next = PetConfig {
+        not_after_unix_s: end + 86_400,
+        ..CONFIG
+    };
+    let mut old = chain_at(1);
+    responder_batch(&mut old, &kb, Some(VIENNA), AT).unwrap();
+    let mut renew = |now| {
+        let key = PairKey::from_channel([0x12; 32], true);
+        super::chains(key, PAIR, &next, now, Some(&mut old)).map(drop)
+    };
+    assert_eq!(renew(end + 1), Err(Error::Expired));
+    assert_eq!(renew(end), Ok(()));
+}
+
+/// The limit of a call counts from the current counter, and the largest counter value is never reached.
+#[test]
+fn a_chain_with_a_large_counter_still_advances() {
+    let stored = |counter: u64| {
+        let mut bytes = chain_at(1).export().to_vec();
+        bytes[69..77].copy_from_slice(&counter.to_be_bytes());
+        ChainKey::from_bytes(&bytes).unwrap()
+    };
+    assert_eq!(stored(1 << 21).advance((1 << 21) + 1), Ok(()));
+    // One call takes at most 2^20 steps.
+    assert_eq!(stored(1).advance((1 << 20) + 2), Err(Error::Malformed));
+    let mut last = stored(u64::MAX - 2);
+    assert_eq!(last.advance(u64::MAX), Err(Error::Malformed));
+    assert_eq!(last.counter(), u64::MAX - 2);
+    assert_eq!(last.advance(u64::MAX - 1), Ok(()));
+}
+
+#[test]
+fn bytes_after_a_stored_chain_are_refused() {
+    let mut bytes = chain_at(1).export().to_vec();
+    bytes.push(0);
+    assert_eq!(
+        ChainKey::from_bytes(&bytes).map(drop),
+        Err(Error::Malformed)
+    );
+}
+
+/// Only a valid position in a polar region counts as none. An invalid one there stays an error.
+#[test]
+fn an_invalid_position_beyond_the_range_is_an_error() {
+    let (ka, kb) = keys();
+    for (lat, lng) in [(85.0, 180.5), (-81.0, -181.0), (90.5, 0.0)] {
+        let p = Some(LatLng { lat, lng });
+        assert_eq!(
+            responder_batch(&mut chain_at(1), &kb, p, AT).unwrap_err(),
+            Error::InvalidCoordinate
+        );
+        assert_eq!(
+            initiator_batch(&mut a_chain_at(1), &ka, p, AT).unwrap_err(),
+            Error::InvalidCoordinate
+        );
+    }
+}
+
+/// What the server binds must be messages of a key exchange, also from a client with a valid tag.
+#[test]
+fn a_registration_needs_messages_of_an_exchange() {
+    let (alice, bob) = (party(), party());
+    let (ka, _) = keys();
+    let (init, resp, _) = exchange(&alice, &bob);
+    let good = registration(&ka, &alice.id, &bob.id, &init, &resp);
+    let init_at = HEADER_LEN + 2 * IdentityKey::LEN;
+    for (at, expected) in [
+        (init_at, Error::UnsupportedVersion),
+        (init_at + ake::InitMsg::LEN + 2, Error::Malformed),
+    ] {
+        let mut bytes = good.as_bytes().to_vec();
+        bytes[at] ^= 0x10;
+        let end = bytes.len() - TAG_LEN;
+        let t = tag(ka.current(), &bytes[..end]);
+        bytes[end..].copy_from_slice(&t[..]);
+        let bad = PairRegistration::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            server_register(&bound(0x44, &alice.id), &bad, AT, None, false),
+            Err(expected)
+        );
+    }
+}
+
+/// Debug output goes to logs, so it names a chain, a batch or a state without its keys, values and cells.
+#[test]
+fn debug_output_shows_no_secret() {
+    let (ka, kb) = keys();
+    let mut chain = chain_at(1);
+    assert_eq!(format!("{chain:?}"), "ChainKey(direction 0, counter 1)");
+    let from_b = responder_batch(&mut chain, &kb, Some(VIENNA), AT).unwrap();
+    assert_eq!(format!("{from_b:?}"), "ResponderBatch(120 bytes)");
+    let question = initiator_batch(&mut a_chain_at(1), &ka, Some(VIENNA), AT).unwrap();
+    assert_eq!(format!("{question:?}"), "InitiatorBatch(104 bytes)");
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    assert_eq!(format!("{:?}", state.pending[0].r), "Blinding(..)");
+    let key = PairKey::from_channel([7; 32], true);
+    assert_eq!(format!("{key:?}"), "PairKey(..)");
+}
+
+/// The values of a batch are one-time values: two entries that share random bits would show the peer more than
+/// one guess per entry.
+#[test]
+fn padding_is_independent_per_entry() {
+    let fills: Vec<_> = (0..16).map(|_| fill(PAD_BASE).unwrap()).collect();
+    // The low five bits of one byte of one entry, in every fill. Two of them agree in all fills with
+    // probability 2^-80.
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in 0..MAX_ENTRIES {
+        for byte in 0..4 {
+            let bits: Vec<u64> = fills
+                .iter()
+                .map(|f| (f[entry] - PAD_BASE) >> (8 * byte) & 0x1F)
+                .collect();
+            assert!(seen.insert(bits), "entry {entry}, byte {byte}");
+        }
+    }
+}
+
+/// Every message of a run in direction 1 is read like one in direction 0.
+#[test]
+fn a_run_in_direction_1_survives_the_transport() {
+    let (ka, kb) = keys();
+    let start = |initiator| {
+        let key = PairKey::from_channel([0x11; 32], initiator);
+        super::chains(key, PAIR, &CONFIG, AT, None).unwrap()
+    };
+    let (mut b_chain, a_chain) = (at(start(false).0, 1), at(start(true).1, 1));
+    let from_b = responder_batch(&mut b_chain, &kb, Some(VIENNA), AT).unwrap();
+    let from_b = ResponderBatch::from_bytes(from_b.as_bytes()).unwrap();
+    let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
+    let state = PetServerState::from_bytes(&state.to_bytes()).unwrap();
+    let a_chain = &mut ChainKey::from_bytes(&a_chain.export()).unwrap();
+    let question = initiator_batch(a_chain, &ka, Some(VIENNA), AT).unwrap();
+    let question = InitiatorBatch::from_bytes(question.as_bytes()).unwrap();
+    let (answer, _) = server_eval(&ka, &state, &question, AT, MAX_AGE).unwrap();
+    let answer = ServerBatch::from_bytes(answer.as_bytes()).unwrap();
+    assert_eq!((answer.direction(), answer.counter()), (1, 1));
+    assert_eq!(finish(a_chain, &answer), Ok(true));
+}
+
+/// 80° S belongs to the range of layer 3.
+#[test]
+fn the_southern_end_of_the_range_has_cells() {
+    let south = Some(LatLng {
+        lat: -80.0,
+        lng: 10.0,
+    });
+    let (mut b_chain, mut a_chain) = fresh(&CONFIG);
+    assert_eq!(
+        run_at(&mut b_chain, &mut a_chain, south, south, AT),
+        Ok(true)
+    );
+}
+
+/// Without a position each entry carries its own random value, of B and of A, and each batch of B its own salt.
+/// A constant in its place would still run and never match, but a peer could test for it, or the server could
+/// compare two batches of a copied chain.
+#[test]
+fn batches_without_a_position_carry_fresh_values() {
+    let (ka, kb) = keys();
+    // 1 / r is r^(p - 2) modulo the prime p.
+    let inverse = |r: u64| {
+        let (mut out, mut power, mut e) = (1, r, P - 2);
+        while e > 0 {
+            if e & 1 == 1 {
+                out = mul(out, power);
+            }
+            power = mul(power, power);
+            e >>= 1;
+        }
+        out
+    };
+    let mut salts = std::collections::BTreeSet::new();
+    let (mut from_b, mut from_a) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        let (mut b_chain, mut a_chain) = (chain_at(1), a_chain_at(1));
+        let batch = responder_batch(&mut b_chain, &kb, None, AT).unwrap().0;
+        let question = initiator_batch(&mut a_chain, &ka, None, AT).unwrap().0;
+        let salt = batch.salt.unwrap();
+        assert!(salts.insert(salt));
+        let (run, k_r) = (chain_at(1), r_key(kb.current()));
+        let canaries = run.canaries();
+        for i in 0..run.entries() {
+            let (k1, k2) = run.masks(i);
+            let r = blinding(&k_r, &batch.header, i, &salt);
+            let b = sub(mul(sub(batch.values[i], k2), inverse(r)), k1);
+            let a = sub(question.values[i], k1);
+            if bool::from(canaries[i]) {
+                assert_eq!((a, b), (CANARY, CANARY));
+            } else {
+                from_b.push(b);
+                from_a.push(a);
+            }
+        }
+    }
+    let nowhere = NOWHERE_BASE..NOWHERE_BASE + FILL_RANGE;
+    for (mut values, range) in [(from_b, nowhere), (from_a, PAD_BASE..NOWHERE_BASE)] {
+        assert_eq!(values.len(), 2 * usize::from(K_SMALL));
+        assert!(values.iter().all(|v| range.contains(v)));
+        values.sort_unstable();
+        assert!(values.windows(2).all(|w| w[0] != w[1]));
+    }
+}

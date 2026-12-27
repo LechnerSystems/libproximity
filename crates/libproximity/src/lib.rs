@@ -30,7 +30,9 @@
 //! `pairing`) the private proximity test. The programs in `examples/` show both as an application uses
 //! them: `nearby.rs` for layers 1 and 2, `pairing.rs` for layer 3.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
+// Only the unit tests: `pairing/constant_time.rs` talks to valgrind with one assembly block.
+#![cfg_attr(test, deny(unsafe_code))]
 #![warn(missing_docs)]
 
 pub mod bands;

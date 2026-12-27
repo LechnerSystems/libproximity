@@ -354,4 +354,54 @@ mod tests {
         }
         assert_eq!(format!("{k:?}"), format!("ServerKey(day {DAY})"));
     }
+
+    /// The server advances the key at every message, so a second call on a day must not cut the grace short.
+    #[test]
+    fn advancing_again_keeps_the_grace() {
+        let mut server = key();
+        server.advance(MIDNIGHT + 10, 600).unwrap();
+        for at in [MIDNIGHT - 5, MIDNIGHT + 11, MIDNIGHT + 599] {
+            server.advance(at, 600).unwrap();
+            assert!(server.day_key(DAY, MIDNIGHT + 599).is_ok());
+        }
+        // The end is the one of the advance over midnight, whatever a later call passes.
+        server.advance(MIDNIGHT + 600, MAX_GRACE_S).unwrap();
+        assert_eq!(server.export().len(), 87);
+    }
+
+    #[test]
+    fn the_longest_step_is_400_days() {
+        assert_eq!(
+            key().advance(u64::from(DAY + 401) * DAY_S, 0),
+            Err(Error::Expired)
+        );
+        assert_eq!(key().advance(u64::from(DAY + 400) * DAY_S, 0), Ok(()));
+    }
+
+    #[test]
+    fn the_longest_grace_is_an_hour() {
+        let mut k = key();
+        assert_eq!(k.advance(MIDNIGHT, 3601), Err(Error::InvalidConfig));
+        assert_eq!(k.advance(MIDNIGHT, 3600), Ok(()));
+        assert!(k.day_key(DAY, MIDNIGHT + 3599).is_ok());
+        assert_eq!(
+            k.day_key(DAY, MIDNIGHT + 3600).map(drop),
+            Err(Error::Expired)
+        );
+    }
+
+    /// Day 0 has no day before it, and nothing may follow the key.
+    #[test]
+    fn a_stored_key_holds_only_what_its_flag_says() {
+        let mut bytes = key().export().to_vec();
+        bytes[2..6].fill(0);
+        assert!(ServerKey::from_bytes(&bytes).is_ok());
+        bytes[86] = 1;
+        bytes.extend([0; 40]);
+        assert_eq!(ServerKey::from_bytes(&bytes).unwrap_err(), Error::Malformed);
+        bytes[5] = 1;
+        assert!(ServerKey::from_bytes(&bytes).is_ok());
+        bytes.push(0);
+        assert_eq!(ServerKey::from_bytes(&bytes).unwrap_err(), Error::Malformed);
+    }
 }

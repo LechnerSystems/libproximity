@@ -14,6 +14,8 @@ use libproximity::pairing::pet::{PetConfig, ServerBatch};
 use std::path::PathBuf;
 use std::sync::Barrier;
 
+mod sequence;
+
 /// A clock in the middle of a UTC day, so the slots of a test stay on one day.
 const AT: u64 = 1_700_000_000;
 const DAY: u32 = 19_675;

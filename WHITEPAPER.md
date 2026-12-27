@@ -477,7 +477,7 @@ Two ways let people detect a swapped key, and both lead to a verified peer. `ake
 
 `own_digits` is meant for the own key. The library cannot stop an application from computing the block of a peer's key with `own_digits`, and it cannot see where typed digits came from. A verified status therefore depends on the application asking the person to type the digits read from the peer's screen. `identity::safety_number` gives 60 digits that are the same on both sides, from a hash over both fingerprints, so it holds neither block and copying it gives nothing to type. It is for display only and never leads to a verified status.
 
-Chains end after at most 30 days, and a pair then needs a new key exchange. The application renews like this: it stores the fingerprint of the peer's key after a verified exchange, separate from fingerprints of unverified ones; at renewal it passes that fingerprint to `Peer::verified_by_pin`, which fails with `KeyChanged` if the server now delivers another key; and it starts the new chains with the old responding chain as `previous`. That uses the old chain up: it ends at the time of the renewal, so the peer gets one budget per pair and not one per chain. The application also deletes the stored export of the old chain, because an import would bring it back. A key that changed needs a new check by QR code or digits. The library cannot see where a pin came from: a pin stored after an unverified exchange would keep a swapped key verified.
+Chains end after at most 30 days, and a pair then needs a new key exchange. The application renews like this: it stores the fingerprint of the peer's key after a verified exchange, separate from fingerprints of unverified ones; at renewal it passes that fingerprint to `Peer::verified_by_pin`, which fails with `KeyChanged` if the server now delivers another key; and it starts the new chains with the old responding chain as `previous`. That uses the old chain up: it ends for good, also if the clock goes back later, so the peer gets one budget per pair and not one per chain. After a renewal with a shorter `min_interval_s`, the first tick of the client waits for the end of the old slot, at most one new interval, so no slot holds two batches. The application also deletes the stored export of the old chain, because an import would bring it back. A key that changed needs a new check by QR code or digits. The library cannot see where a pin came from: a pin stored after an unverified exchange would keep a swapped key verified.
 
 The exchange carries the status into the `PairKey` (`PairKey::peer_verified`), and the chains take it over (`ChainKey::peer_verified`). An unverified peer is accepted by the key exchange, but `pet::chains` starts chains for it only with `allow_unverified` in the `PetConfig`, so an application allows such a pair explicitly. A `PairKey` from `PairKey::from_channel`, from an existing channel, is unverified and has the purpose `Peer`. `PairKey::from_channel` takes the role too: the side that drew `k_AB` and sent it is the initiator. `PairKey::export` writes the purpose, the verification and the role with the key, and `PairKey::from_bytes` reads them back, so an import cannot turn `k_C` into a pair key or change the role.
 
@@ -833,7 +833,7 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
    batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
-   up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
+   up for good and gives Expired (11), also if the clock goes back; delete its stored export too. A previous chain
    that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
    of purpose LP_PURPOSE_SERVER and a verified previous with a k_ab whose peer was not verified, also with
    allow_unverified 1. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
@@ -922,7 +922,8 @@ int32_t lp_pet_client_next_tick(const lp_client *client, uint64_t *next_unix_s_o
 int32_t lp_pet_client_tampered(const lp_client *client, bool *tampered_out);
 /* After a new key exchange: takes the pair key out of k_ab as lp_pet_chains does, with the responding chain of
    client as previous, and copies the client's server key. The new client keeps the sticky cell and the time of the
-   last batch. On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
+   last batch. With a shorter min_interval_s its first tick waits for the end of the old slot.
+   On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
    stored export. A client after its end, renewed already or with ended chains, gives Expired (11): renew before
    the end. A client that never sent a batch, another side_m or slot_s, and the other errors of
    lp_pet_chains leave client and k_ab as they were; start a client that never sent a batch with lp_pet_chains

@@ -850,8 +850,9 @@ pub unsafe extern "C" fn lp_pet_max_candidates(
 /// and comes from the key exchange. The chains are verified if the key exchange ran with a verified peer.
 /// `previous` is the chain in which this side responded under the pair's key before, after a new key
 /// exchange, or null: the new responding chain keeps its sticky cell and the time of its last batch, cut
-/// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up: it ends at
-/// `now_unix_s` and every later call on it gives `Expired` (11). Delete its stored export too. A
+/// back to `now_unix_s`; pass it at every renewal. On success `previous` is used up for
+/// good: every later call on it gives `Expired` (11), also if the clock goes back. Delete its stored export
+/// too. A
 /// `previous` that is an asking chain, never sent a batch or has another `side_m` or `slot_s`, and a key of
 /// purpose `LP_PURPOSE_SERVER` give `InvalidConfig` (2), as does a verified `previous` with a `k_ab` whose peer
 /// was not verified, also with `allow_unverified` 1. Each chain keeps its role: `lp_pet_responder_batch`
@@ -1255,7 +1256,8 @@ pub unsafe extern "C" fn lp_pet_client_tampered(
 
 /// The client of the pair after a new key exchange. Takes the pair key out of `k_ab` as `lp_pet_chains`
 /// does, with the responding chain of `client` as `previous`, and copies the client's server key. The new
-/// client keeps the sticky cell and the time of the last batch. On success `client` is used up: every later
+/// client keeps the sticky cell and the time of the last batch. With a shorter `min_interval_s` its first tick
+/// waits for the end of the old slot. On success `client` is used up: every later
 /// `lp_pet_client_tick` on it gives `Expired` (11); free it and delete its stored export. A client after its
 /// end, renewed already or with ended chains, gives `Expired` (11): renew before the end. A client that
 /// never sent a batch, another `side_m` or `slot_s`, and the other errors of `lp_pet_chains` give their code

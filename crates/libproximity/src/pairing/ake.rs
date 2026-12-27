@@ -9,7 +9,7 @@
 
 use super::identity::{IdentityKey, Peer, SignedBundle, verify_bundle};
 use super::kem::{self, SecretBundle};
-use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256};
+use super::{HEADER_LEN, KEM_LEN, PairId, PairKey, hmac_sha256, reveal};
 use crate::Error;
 use crate::wire::{SUITE, message};
 use sha3::{Digest, Sha3_256};
@@ -227,7 +227,8 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
             init,
         ],
     );
-    if !bool::from(expected[..].ct_eq(received_tag)) {
+    // Public: B sees whether A goes on with the exchange.
+    if !reveal(expected[..].ct_eq(received_tag)) {
         return Err(Error::ConfirmationFailed);
     }
     let tag = hmac_sha256(
@@ -256,7 +257,8 @@ pub fn finish(state: InitState, msg: &RespMsg) -> Result<(PairKey, PairId, Confi
 
 /// B, step 6: receives the pair key and the identifier of the pair only if A's confirmation is correct.
 pub fn confirm(state: RespState, msg: &ConfirmMsg) -> Result<(PairKey, PairId), Error> {
-    if !bool::from(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
+    // Public: A sees whether B takes up the pair.
+    if !reveal(state.expected_confirmation[..].ct_eq(&msg.0[HEADER_LEN..])) {
         return Err(Error::ConfirmationFailed);
     }
     Ok((
@@ -305,7 +307,8 @@ fn check_own(
     now_unix_s: u64,
 ) -> Result<(), Error> {
     let own_key = verify_bundle(own_id, own_signed, now_unix_s)?;
-    if own.public_key()?.as_slice() != own_key.kem_key() {
+    // Public: both are public keys, although the first one is computed from the secret here.
+    if !reveal(own.public_key()?.ct_eq(own_key.kem_key())) {
         return Err(Error::InvalidKey);
     }
     Ok(())
@@ -414,6 +417,45 @@ mod tests {
             (key_a.purpose(), key_b.purpose()),
             (Purpose::Peer, Purpose::Peer)
         );
+    }
+
+    /// The key exchange under valgrind with the secrets of both sides, see `pairing/constant_time.rs`.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "needs valgrind, see pairing/constant_time.rs"]
+    fn constant_time_key_exchange() {
+        use super::super::constant_time::{assert_constant_time, is_secret, make_secret, publish};
+        let secret = |s: &SecretBundle| {
+            let mut stored = s.export();
+            make_secret(&mut stored[HEADER_LEN..]);
+            assert_constant_time("SecretBundle::from_bytes", || {
+                SecretBundle::from_bytes(&stored)
+            })
+            .unwrap()
+        };
+        // The messages are public: they go over the network.
+        let sent = |message: &[u8]| {
+            let mut bytes = message.to_vec();
+            publish(&mut bytes);
+            bytes
+        };
+        let (mut a, mut b) = (party(), party());
+        (a.secret, b.secret) = (secret(&a.secret), secret(&b.secret));
+
+        let (mut init_state, _, resp_state, resp) =
+            assert_constant_time("start and respond", || exchange(&a, &b));
+        // The values `start` drew itself.
+        init_state.ephemeral = secret(&init_state.ephemeral);
+        make_secret(&mut init_state.k_b[..]);
+
+        let resp = RespMsg::from_bytes(&sent(resp.as_bytes())).unwrap();
+        let (key, _, confirmation) =
+            assert_constant_time("finish", || finish(init_state, &resp)).unwrap();
+        assert!(is_secret(key.bytes()));
+        let confirmation = ConfirmMsg::from_bytes(&sent(confirmation.as_bytes())).unwrap();
+        let (key, _) =
+            assert_constant_time("confirm", || confirm(resp_state, &confirmation)).unwrap();
+        assert!(is_secret(key.bytes()));
     }
 
     /// The key of an exchange with the server carries the purpose `Server` on both sides.
@@ -799,5 +841,94 @@ mod tests {
             .err(),
             Some(Error::InvalidKey)
         );
+    }
+
+    /// Both sides check both signed keys: the own one, so no side answers under a key that expired or is not its
+    /// own, and the one of the peer, so no key of a third party takes its place.
+    #[test]
+    fn both_sides_check_both_signed_keys() {
+        let (a, b, mallory) = (party(), party(), party());
+        let (_, init, _, _) = exchange(&a, &b);
+        let resign = |signer: &Party, key: &Party, from, until| {
+            let bundle = identity::verify_bundle(&key.id, &key.signed, NOW).unwrap();
+            identity::sign_bundle(&signer.id_secret, &bundle, from, until).unwrap()
+        };
+        let run = |own: &SecretBundle, own_signed: &SignedBundle, peer_signed: &SignedBundle| {
+            let started = start(
+                Purpose::Peer,
+                own,
+                own_signed,
+                &b.id,
+                &a.peer,
+                peer_signed,
+                NOW,
+            )
+            .map(drop);
+            let responded = respond(
+                Purpose::Peer,
+                own,
+                own_signed,
+                &b.id,
+                &a.peer,
+                peer_signed,
+                &init,
+                NOW,
+            )
+            .map(drop);
+            assert_eq!(started, responded);
+            started
+        };
+        assert_eq!(run(&b.secret, &b.signed, &a.signed), Ok(()));
+        for (own, own_signed, expected) in [
+            (&a.secret, &b.signed, Error::InvalidKey),
+            (&b.secret, &a.signed, Error::SignatureInvalid),
+            (&b.secret, &resign(&b, &b, 1_000, NOW - 1), Error::Expired),
+            (&b.secret, &resign(&b, &b, NOW + 1, 2_000), Error::Expired),
+        ] {
+            assert_eq!(run(own, own_signed, &a.signed), Err(expected));
+        }
+        for (peer_signed, expected) in [
+            (
+                resign(&mallory, &mallory, 1_000, 2_000),
+                Error::SignatureInvalid,
+            ),
+            (resign(&mallory, &a, 1_000, 2_000), Error::SignatureInvalid),
+            (resign(&a, &a, 1_000, NOW - 1), Error::Expired),
+            (resign(&a, &a, NOW + 1, 2_000), Error::Expired),
+        ] {
+            assert_eq!(run(&b.secret, &b.signed, &peer_signed), Err(expected));
+        }
+    }
+
+    /// The server names an account by the key its exchange authenticated, so the key of an exchange of purpose
+    /// `Server` must carry the fingerprint of the other side, not the own one.
+    #[test]
+    fn a_server_key_names_the_other_side() {
+        let (a, b) = (party(), party());
+        let (state_a, init) = start(
+            Purpose::Server,
+            &a.secret,
+            &a.signed,
+            &a.id,
+            &b.peer,
+            &b.signed,
+            NOW,
+        )
+        .unwrap();
+        let (state_b, resp) = respond(
+            Purpose::Server,
+            &b.secret,
+            &b.signed,
+            &b.id,
+            &a.peer,
+            &a.signed,
+            &init,
+            NOW,
+        )
+        .unwrap();
+        let (key_a, _, confirmation) = finish(state_a, &resp).unwrap();
+        let (key_b, _) = confirm(state_b, &confirmation).unwrap();
+        assert_eq!(key_a.peer(), Some(&b.id.fingerprint()));
+        assert_eq!(key_b.peer(), Some(&a.id.fingerprint()));
     }
 }

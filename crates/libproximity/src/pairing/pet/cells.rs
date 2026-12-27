@@ -500,6 +500,77 @@ pub(super) mod tests {
         no_false_negative(2_000_000, 0x9E37_79B9_7F4A_7C15);
     }
 
+    /// The last hexagon of a row before the 180th meridian depends only on the strip and the side length, and
+    /// `cos` is the only function of the platform behind a cell. If the meridian touched a hexagon almost exactly,
+    /// a last digit of `cos` would move every cell there on one platform and not on another, and no slack in the
+    /// candidate set would help. Over every side length and strip the closest miss is 23 mm (side 19,703 m,
+    /// 80° S), while an error of 4 units in the last place moves the meridian by 0.02 micrometres. The rows of a
+    /// strip need no such function.
+    #[test]
+    fn no_last_digit_decides_the_last_column() {
+        let mut closest = f64::INFINITY;
+        for side in MIN_SIDE_M..=MAX_SIDE_M {
+            for south in -80..=83 {
+                let strip = Strip::new(f64::from(south), f64::from(side));
+                for r in [0.0, 1.0] {
+                    let columns = strip.half_width / strip.width() - 0.5 - r / 2.0;
+                    closest = closest.min((columns - columns.round()).abs() * strip.width());
+                }
+            }
+        }
+        assert!((0.023..0.024).contains(&closest), "{closest}");
+    }
+
+    /// On a tie the last digit decides B's cell, so two platforms can give different ones. A must have both in
+    /// its set, on whatever platform it runs: the positions here are the last two floating-point numbers before
+    /// and after a boundary, next to every kind of seam.
+    #[test]
+    fn both_cells_of_a_tie_are_candidates() {
+        let mut random = random_numbers(0x3C6E_F372_FE94_F82B);
+        let mut ties = 0;
+        while ties < 5_000 {
+            let side = [1000u32, 1326, 4321, 20_000][(random() * 4.0) as usize];
+            let mut low = near_seam(&mut random, f64::from(side));
+            let turn = core::f64::consts::TAU * random();
+            let mut high = destination(low, turn, 0.7 * f64::from(side));
+            let (Ok(first), Ok(second)) = (cell(side, low), cell(side, high)) else {
+                continue;
+            };
+            // A segment across the 180th meridian would run around the earth.
+            if first == second || (low.lng - high.lng).abs() > 90.0 {
+                continue;
+            }
+            loop {
+                let middle = LatLng {
+                    lat: low.lat.midpoint(high.lat),
+                    lng: low.lng.midpoint(high.lng),
+                };
+                if middle == low || middle == high {
+                    break;
+                }
+                if cell(side, middle) == Ok(first) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            ties += 1;
+            let rho = f64::from(side) * (0.2 + 0.59 * random());
+            let distance = (rho - 1e-6) * random().sqrt();
+            let a = destination(low, core::f64::consts::TAU * random(), distance);
+            let Ok(set) = candidates(side, a, rho) else {
+                continue;
+            };
+            for b in [low, high] {
+                let own = cell(side, b).unwrap();
+                assert!(
+                    set.binary_search(&own).is_ok(),
+                    "side {side} rho {rho}: {a:?} misses {b:?}"
+                );
+            }
+        }
+    }
+
     /// B keeps its sticky cell while a sample of the circle around its position hits that cell. A's disk
     /// includes the margin, so the held cell is a candidate whenever A is within `d` of B.
     #[test]
@@ -779,6 +850,81 @@ pub(super) mod tests {
     fn a_match_stays_within_the_stated_reach_at_high_resolution() {
         for (place, k) in match_reach(1500, 24.0, 0xD1B5_4A32_D192_ED03) {
             assert!(k.iter().all(|&k| k <= REACH_SIDES), "{place}: {k:?}");
+        }
+    }
+
+    /// A disk around a point in strip 83 can reach strip 82. Its far edge then lies 2 · ρ beyond the edge at
+    /// 83° N, and in the plane of strip 82 it is stretched more than anything in strip 83. With a bound below
+    /// that, `K` could be too small for the candidates.
+    #[test]
+    fn the_bound_covers_a_disk_that_reaches_the_next_strip() {
+        let rho = 18_000.0;
+        let delta = (rho / EARTH_RADIUS_M).to_degrees();
+        let far_edge = destination(
+            LatLng {
+                lat: 83.0 + 0.999 * delta,
+                lng: 0.0,
+            },
+            0.0,
+            rho,
+        );
+        let ground = far_edge.lat.to_radians().cos();
+        let plane = 82.5f64.to_radians().cos();
+        assert!(sigma_bound(rho) >= plane / ground);
+    }
+
+    /// The margin holds in every direction: if the old cell comes closer than 99 percent of the margin on any
+    /// bearing, B keeps it.
+    #[test]
+    fn the_margin_holds_in_every_direction() {
+        let mut random = random_numbers(13);
+        let (side, margin) = (2000u32, 500u32);
+        let (mut held, mut left) = (0, 0);
+        while held < 2000 || left < 500 {
+            let first = LatLng {
+                lat: 48.2 + 0.4 * random(),
+                lng: 16.0 + random(),
+            };
+            let old = cell(side, first).unwrap();
+            let moved = destination(first, random() * core::f64::consts::TAU, random() * 4000.0);
+            let near = (0..64).any(|i| {
+                let bearing = core::f64::consts::TAU * f64::from(i) / 64.0;
+                let near = destination(moved, bearing, 0.99 * f64::from(margin));
+                cell(side, near) == Ok(old)
+            });
+            if near {
+                held += 1;
+                assert!(within_margin(side, old, moved, margin), "{moved:?}");
+            } else {
+                left += 1;
+            }
+        }
+    }
+
+    /// No false negative at the largest radius the settings allow for a side length, where the disk reaches the
+    /// most rows and columns. Every point lies near the edge of the disk.
+    #[test]
+    fn candidates_miss_no_cell_at_the_largest_radius() {
+        let mut random = random_numbers(17);
+        for side in [1300u32, 2000, 5000, 20_000] {
+            let s = f64::from(side);
+            let rho = (0.9 * s / sigma_bound(0.9 * s)).floor();
+            assert_eq!(entries_for(side, rho as u32, 0), Ok(K_LARGE));
+            for _ in 0..1500 {
+                let a = near_seam(&mut random, s);
+                let set = candidates(side, a, rho).unwrap();
+                for _ in 0..20 {
+                    let bearing = random() * core::f64::consts::TAU;
+                    let b = destination(a, bearing, rho * (1.0 - 0.02 * random()));
+                    let Ok(own) = cell(side, b) else {
+                        continue;
+                    };
+                    assert!(
+                        set.binary_search(&own).is_ok(),
+                        "side {side}: {a:?} misses {b:?}"
+                    );
+                }
+            }
         }
     }
 }

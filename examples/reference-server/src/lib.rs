@@ -31,7 +31,8 @@
 //!   reopen a batch. Fix the clock; do not reset the database. A request from a node whose clock ran far
 //!   ahead leaves a time in the future behind and fails every correct request after it; after the clock is
 //!   fixed, [`Server::reset_clock`] recovers. Keys that were ratcheted forward stay forward (see there).
-//! - The schema has no migration: no release exists yet. A later version brings its own.
+//! - The schema has no migration, because no release has changed a table so far. The first one that does
+//!   brings its own.
 //! - When the chains of a pair are renewed, the devices run a new key exchange and bind a new `pair_id`.
 //!   The application calls [`Server::retire_pair`] for the old one and [`Server::renew_account_key`] for the
 //!   new server key. [`Server::remove_account`] deletes an account's key and retires its pairs.

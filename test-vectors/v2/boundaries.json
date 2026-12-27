@@ -1,0 +1,8253 @@
+{
+  "description": "Cells of layers 1 and 3 and candidate sets next to a boundary (whitepaper, sections Cells at zone boundaries, Cells and Candidate set)",
+  "grid": [
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.2",
+        "lng": "11.999999999999998"
+      },
+      "reference": "32UQU2142",
+      "edge_m": "5.65e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.2",
+        "lng": "12.0"
+      },
+      "reference": "33UTP7842",
+      "edge_m": "5.65e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.4",
+        "lng": "-72.00000000000001"
+      },
+      "reference": "18HYJ7800",
+      "edge_m": "1.68e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.4",
+        "lng": "-72.0"
+      },
+      "reference": "19HBD2100",
+      "edge_m": "1.68e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "0.3",
+        "lng": "5.999999999999999"
+      },
+      "reference": "31NHA3233",
+      "edge_m": "2.59e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "0.3",
+        "lng": "6.0"
+      },
+      "reference": "32NJF6733",
+      "edge_m": "2.59e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "60.3",
+        "lng": "2.9999999999999996"
+      },
+      "reference": "31VDG9984",
+      "edge_m": "1.78e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "60.3",
+        "lng": "3.0"
+      },
+      "reference": "32VJM6999",
+      "edge_m": "8.81e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "60.3",
+        "lng": "11.999999999999998"
+      },
+      "reference": "32VPM6488",
+      "edge_m": "1.95e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "60.3",
+        "lng": "12.0"
+      },
+      "reference": "33VUG3588",
+      "edge_m": "1.95e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "8.999999999999998"
+      },
+      "reference": "31XFE5687",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "9.0"
+      },
+      "reference": "33XUE4387",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "20.999999999999996"
+      },
+      "reference": "33XXE5687",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "21.0"
+      },
+      "reference": "35XLE4387",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "32.99999999999999"
+      },
+      "reference": "35XPE5687",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "33.0"
+      },
+      "reference": "37XCE4387",
+      "edge_m": "1.70e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "41.99999999999999"
+      },
+      "reference": "37XEE7781",
+      "edge_m": "1.77e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "76.4",
+        "lng": "42.0"
+      },
+      "reference": "38XMK2281",
+      "edge_m": "1.77e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "10.7",
+        "lng": "179.99999999999997"
+      },
+      "reference": "60PZS2784",
+      "edge_m": "1.93e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "10.7",
+        "lng": "180.0"
+      },
+      "reference": "01PAM7284",
+      "edge_m": "1.93e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 1000,
+      "position": {
+        "lat": "10.7",
+        "lng": "-180.0"
+      },
+      "reference": "01PAM7284",
+      "edge_m": "1.93e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "55.99999999999999",
+        "lng": "4.1"
+      },
+      "reference": "31UEC6805",
+      "edge_m": "3.68e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "56.0",
+        "lng": "4.1"
+      },
+      "reference": "32VJH9417",
+      "edge_m": "4.26e+1"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "63.99999999999999",
+        "lng": "4.1"
+      },
+      "reference": "32VKS6005",
+      "edge_m": "1.88e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "64.0",
+        "lng": "4.1"
+      },
+      "reference": "31WEL5398",
+      "edge_m": "1.99e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "7.3"
+      },
+      "reference": "32WME4188",
+      "edge_m": "2.29e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "72.0",
+        "lng": "7.3"
+      },
+      "reference": "31XFV4895",
+      "edge_m": "1.96e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "10.4"
+      },
+      "reference": "32WNE4888",
+      "edge_m": "2.83e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "72.0",
+        "lng": "10.4"
+      },
+      "reference": "33XUV4196",
+      "edge_m": "2.51e+1"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "55.99999999999999",
+        "lng": "3.0"
+      },
+      "reference": "31UEC0005",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "56.0",
+        "lng": "3.0"
+      },
+      "reference": "32VJH2723",
+      "edge_m": "2.05e+1"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "63.99999999999999",
+        "lng": "3.0"
+      },
+      "reference": "32VKS0709",
+      "edge_m": "1.25e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "64.0",
+        "lng": "3.0"
+      },
+      "reference": "31WEL0098",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "9.0"
+      },
+      "reference": "32WNE0087",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "72.0",
+        "lng": "9.0"
+      },
+      "reference": "33XTA9400",
+      "edge_m": "7.02e+1"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "21.0"
+      },
+      "reference": "34WEE0087",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 1000,
+      "position": {
+        "lat": "72.0",
+        "lng": "21.0"
+      },
+      "reference": "35XKA9400",
+      "edge_m": "7.02e+1"
+    },
+    {
+      "kind": "end of the range",
+      "precision_m": 1000,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "20.9"
+      },
+      "reference": "33XWP6830",
+      "edge_m": "3.53e+2"
+    },
+    {
+      "kind": "end of the range",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-80.0",
+        "lng": "20.9"
+      },
+      "reference": "34CDS9819",
+      "edge_m": "6.14e+1"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.2",
+        "lng": "15.0"
+      },
+      "reference": "33UWP0038",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 1000,
+      "position": {
+        "lat": "0.0",
+        "lng": "16.0"
+      },
+      "reference": "33NXA1100",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.0"
+      },
+      "reference": "33NXA1100",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.213956362419374",
+        "lng": "12.011421209110702"
+      },
+      "reference": "33UTP7844",
+      "edge_m": "1.34e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.213956362426366",
+        "lng": "12.011421209379563"
+      },
+      "reference": "33UTP7844",
+      "edge_m": "4.00e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.21430533301894",
+        "lng": "12.02486439331983"
+      },
+      "reference": "33UTP7844",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.214305333025905",
+        "lng": "12.024864393588695"
+      },
+      "reference": "33UTP7944",
+      "edge_m": "9.97e-6"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.213956362426366",
+        "lng": "17.988578790620437"
+      },
+      "reference": "33UYP2144",
+      "edge_m": "4.00e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.213956362419374",
+        "lng": "17.9885787908893"
+      },
+      "reference": "33UYP2144",
+      "edge_m": "1.34e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.214305333025905",
+        "lng": "17.975135606411303"
+      },
+      "reference": "33UYP2044",
+      "edge_m": "9.97e-6"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "48.21430533301894",
+        "lng": "17.97513560668017"
+      },
+      "reference": "33UYP2144",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.373382465933545",
+        "lng": "-71.99879805733799"
+      },
+      "reference": "19HBD2103",
+      "edge_m": "1.03e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37338246593873",
+        "lng": "-71.99879805712328"
+      },
+      "reference": "19HBD2103",
+      "edge_m": "1.03e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37364157762812",
+        "lng": "-71.98806242530085"
+      },
+      "reference": "19HBD2103",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37364157763329",
+        "lng": "-71.98806242508613"
+      },
+      "reference": "19HBD2203",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37338246593873",
+        "lng": "-66.00120194287672"
+      },
+      "reference": "19HGD7803",
+      "edge_m": "1.03e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.373382465933545",
+        "lng": "-66.00120194266201"
+      },
+      "reference": "19HGD7803",
+      "edge_m": "1.03e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37364157763329",
+        "lng": "-66.01193757491387"
+      },
+      "reference": "19HGD7703",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-33.37364157762812",
+        "lng": "-66.01193757469915"
+      },
+      "reference": "19HGD7803",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-9.047296621478716e-11",
+        "lng": "3.110941328592642"
+      },
+      "reference": "31MEV1299",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.2",
+        "lng": "11.999999999999998"
+      },
+      "reference": "32UQU14",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.2",
+        "lng": "12.0"
+      },
+      "reference": "33UTP84",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.4",
+        "lng": "-72.00000000000001"
+      },
+      "reference": "18HYJ60",
+      "edge_m": "3.44e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.4",
+        "lng": "-72.0"
+      },
+      "reference": "19HBD30",
+      "edge_m": "3.44e+2"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "0.3",
+        "lng": "5.999999999999999"
+      },
+      "reference": "31NHA23",
+      "edge_m": "3.20e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "0.3",
+        "lng": "6.0"
+      },
+      "reference": "32NJF73",
+      "edge_m": "3.20e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "60.3",
+        "lng": "2.9999999999999996"
+      },
+      "reference": "31VDG98",
+      "edge_m": "4.82e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "60.3",
+        "lng": "3.0"
+      },
+      "reference": "32VJM79",
+      "edge_m": "8.81e+1"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "60.3",
+        "lng": "11.999999999999998"
+      },
+      "reference": "32VPM58",
+      "edge_m": "1.41e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "60.3",
+        "lng": "12.0"
+      },
+      "reference": "33VUG48",
+      "edge_m": "1.41e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "8.999999999999998"
+      },
+      "reference": "31XFE48",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "9.0"
+      },
+      "reference": "33XUE58",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "20.999999999999996"
+      },
+      "reference": "33XXE48",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "21.0"
+      },
+      "reference": "35XLE58",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "32.99999999999999"
+      },
+      "reference": "35XPE48",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "33.0"
+      },
+      "reference": "37XCE58",
+      "edge_m": "1.95e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "41.99999999999999"
+      },
+      "reference": "37XEE68",
+      "edge_m": "1.19e+3"
+    },
+    {
+      "kind": "zone meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "76.4",
+        "lng": "42.0"
+      },
+      "reference": "38XMK38",
+      "edge_m": "1.19e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "10.7",
+        "lng": "179.99999999999997"
+      },
+      "reference": "60PZS18",
+      "edge_m": "1.76e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "10.7",
+        "lng": "180.0"
+      },
+      "reference": "01PAM88",
+      "edge_m": "1.76e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "precision_m": 10000,
+      "position": {
+        "lat": "10.7",
+        "lng": "-180.0"
+      },
+      "reference": "01PAM88",
+      "edge_m": "1.76e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "55.99999999999999",
+        "lng": "4.1"
+      },
+      "reference": "31UEB69",
+      "edge_m": "1.40e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "56.0",
+        "lng": "4.1"
+      },
+      "reference": "32VJH92",
+      "edge_m": "2.75e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "63.99999999999999",
+        "lng": "4.1"
+      },
+      "reference": "32VKR69",
+      "edge_m": "5.10e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "64.0",
+        "lng": "4.1"
+      },
+      "reference": "31WEM50",
+      "edge_m": "2.41e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "7.3"
+      },
+      "reference": "32WME47",
+      "edge_m": "2.01e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "72.0",
+        "lng": "7.3"
+      },
+      "reference": "31XFA40",
+      "edge_m": "1.80e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "10.4"
+      },
+      "reference": "32WNE47",
+      "edge_m": "4.65e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "72.0",
+        "lng": "10.4"
+      },
+      "reference": "33XUA40",
+      "edge_m": "1.48e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "55.99999999999999",
+        "lng": "3.0"
+      },
+      "reference": "31UEB09",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "56.0",
+        "lng": "3.0"
+      },
+      "reference": "32VJH33",
+      "edge_m": "1.14e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "63.99999999999999",
+        "lng": "3.0"
+      },
+      "reference": "32VKR19",
+      "edge_m": "3.84e+2"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "64.0",
+        "lng": "3.0"
+      },
+      "reference": "31WEM00",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "9.0"
+      },
+      "reference": "32WNE07",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "72.0",
+        "lng": "9.0"
+      },
+      "reference": "33XUA00",
+      "edge_m": "1.41e+3"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "71.99999999999999",
+        "lng": "21.0"
+      },
+      "reference": "34WEE07",
+      "edge_m": "0"
+    },
+    {
+      "kind": "zone parallel",
+      "precision_m": 10000,
+      "position": {
+        "lat": "72.0",
+        "lng": "21.0"
+      },
+      "reference": "35XLA00",
+      "edge_m": "1.41e+3"
+    },
+    {
+      "kind": "end of the range",
+      "precision_m": 10000,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "20.9"
+      },
+      "reference": "33XWP51",
+      "edge_m": "4.41e+1"
+    },
+    {
+      "kind": "end of the range",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-80.0",
+        "lng": "20.9"
+      },
+      "reference": "34CDS92",
+      "edge_m": "1.58e+3"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.2",
+        "lng": "15.0"
+      },
+      "reference": "33UWP03",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 10000,
+      "position": {
+        "lat": "0.0",
+        "lng": "16.0"
+      },
+      "reference": "33NXA10",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line, tie",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.0"
+      },
+      "reference": "33NXA10",
+      "edge_m": "0"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21465273360126",
+        "lng": "12.03830783282354"
+      },
+      "reference": "33UTP84",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21465273360819",
+        "lng": "12.03830783309241"
+      },
+      "reference": "33UTP84",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21804037233805",
+        "lng": "12.172756017087305"
+      },
+      "reference": "33UTP84",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21804037234467",
+        "lng": "12.172756017356226"
+      },
+      "reference": "33UTP94",
+      "edge_m": "9.98e-6"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21465273360819",
+        "lng": "17.96169216690759"
+      },
+      "reference": "33UYP14",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21465273360126",
+        "lng": "17.961692167176462"
+      },
+      "reference": "33UYP14",
+      "edge_m": "2.62e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21804037234467",
+        "lng": "17.827243982643775"
+      },
+      "reference": "33UYP04",
+      "edge_m": "9.98e-6"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "48.21804037233805",
+        "lng": "17.827243982912695"
+      },
+      "reference": "33UYP14",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37568110694409",
+        "lng": "-71.90217247374117"
+      },
+      "reference": "19HBD30",
+      "edge_m": "6.94e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.375681106949116",
+        "lng": "-71.90217247352643"
+      },
+      "reference": "19HBD30",
+      "edge_m": "3.30e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37814708579799",
+        "lng": "-71.794798075361"
+      },
+      "reference": "19HBD30",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37814708580283",
+        "lng": "-71.79479807514623"
+      },
+      "reference": "19HBD40",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.375681106949116",
+        "lng": "-66.09782752647357"
+      },
+      "reference": "19HGD60",
+      "edge_m": "3.30e+3"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37568110694409",
+        "lng": "-66.09782752625883"
+      },
+      "reference": "19HGD60",
+      "edge_m": "6.94e+2"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37814708580283",
+        "lng": "-66.20520192485377"
+      },
+      "reference": "19HGD50",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-33.37814708579799",
+        "lng": "-66.205201924639"
+      },
+      "reference": "19HGD60",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "grid line",
+      "precision_m": 10000,
+      "position": {
+        "lat": "-9.047296621478716e-11",
+        "lng": "3.110941328592642"
+      },
+      "reference": "31MEV19",
+      "edge_m": "1.00e-5"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.89978071231181",
+        "lng": "17.986340543465374"
+      },
+      "reference": "33WXT1457",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.90873583617467",
+        "lng": "17.987616718050944"
+      },
+      "reference": "33WXT1358",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.89951679049277",
+        "lng": "18.001962621778265"
+      },
+      "reference": "34WCC8557",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.90847178684612",
+        "lng": "18.00324544785533"
+      },
+      "reference": "34WCC8658",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.89978071231181",
+        "lng": "12.013659456534626"
+      },
+      "reference": "33WUT8557",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.90873583617467",
+        "lng": "12.012383281949056"
+      },
+      "reference": "33WUT8658",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.89951679049277",
+        "lng": "11.998037378221735"
+      },
+      "reference": "32WPC1457",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "69.90847178684612",
+        "lng": "11.99675455214467"
+      },
+      "reference": "32WPC1358",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.90873583617467",
+        "lng": "17.987616718050944"
+      },
+      "reference": "33DXC1341",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.89978071231181",
+        "lng": "17.986340543465374"
+      },
+      "reference": "33DXC1442",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.90847178684612",
+        "lng": "18.00324544785533"
+      },
+      "reference": "34DCH8641",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.89951679049277",
+        "lng": "18.001962621778265"
+      },
+      "reference": "34DCH8542",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.90873583617467",
+        "lng": "12.012383281949056"
+      },
+      "reference": "33DUC8641",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.89978071231181",
+        "lng": "12.013659456534626"
+      },
+      "reference": "33DUC8542",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.90847178684612",
+        "lng": "11.99675455214467"
+      },
+      "reference": "32DPH1341",
+      "edge_m": "1.21e-2"
+    },
+    {
+      "kind": "closest corner",
+      "precision_m": 1000,
+      "position": {
+        "lat": "-69.89951679049277",
+        "lng": "11.998037378221735"
+      },
+      "reference": "32DPH1442",
+      "edge_m": "1.21e-2"
+    }
+  ],
+  "cells": [
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "0.9057115036888139"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "0.9057115037874023"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "0.9057115036888139"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "0.9057115037874023"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.00132351785193",
+        "lng": "3.9624878288049286"
+      },
+      "cell": 171540487,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.00132351785193",
+        "lng": "3.9624878289035173"
+      },
+      "cell": 171540488,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.97170980592264",
+        "lng": "0.8632562769757371"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.97170980590708",
+        "lng": "0.8632562770250314"
+      },
+      "cell": 168067079,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "0.0"
+      },
+      "cell": 168001535,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.94639752699659",
+        "lng": "0.0"
+      },
+      "cell": 168132606,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.00132351785193",
+        "lng": "0.0"
+      },
+      "cell": 171540452,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cell": 168001680,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168003124,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "-180.0"
+      },
+      "cell": 167999947,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168003124,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "-180.0"
+      },
+      "cell": 167999947,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.00132351785193",
+        "lng": "179.99999999999997"
+      },
+      "cell": 171542041,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.00132351785193",
+        "lng": "-180.0"
+      },
+      "cell": 171538864,
+      "edge_m": "2.06e+2"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "179.78373349196517"
+      },
+      "cell": 168003123,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "179.78373349206376"
+      },
+      "cell": 168003124,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "179.78373349196517"
+      },
+      "cell": 168003123,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "179.78373349206376"
+      },
+      "cell": 168003124,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "-179.78373349206376"
+      },
+      "cell": 167999947,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.98213250899886",
+        "lng": "-179.78373349196517"
+      },
+      "cell": 167999948,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "-179.78373349206376"
+      },
+      "cell": 167999947,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-79.99761766786652",
+        "lng": "-179.78373349196517"
+      },
+      "cell": 167999948,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "0.16505909676364947"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "0.16505909678161645"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "0.16505909676364947"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "0.16505909678161645"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.001323517851936095",
+        "lng": "0.7221335483712857"
+      },
+      "cell": 1496940551,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.001323517851936095",
+        "lng": "0.7221335483892527"
+      },
+      "cell": 1496940552,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9717098059226457",
+        "lng": "0.15732195160692405"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9717098059070863",
+        "lng": "0.15732195161590753"
+      },
+      "cell": 1493467143,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "0.0"
+      },
+      "cell": 1493401599,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9463975269965882",
+        "lng": "0.0"
+      },
+      "cell": 1493532670,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.001323517851936095",
+        "lng": "0.0"
+      },
+      "cell": 1496940516,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "-1.0000000000000002",
+        "lng": "16.4"
+      },
+      "cell": 1480164095,
+      "edge_m": "8.62e+2"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "-1.0",
+        "lng": "16.4"
+      },
+      "cell": 1493402394,
+      "edge_m": "3.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493410323,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "-180.0"
+      },
+      "cell": 1493392876,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493410323,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "-180.0"
+      },
+      "cell": 1493392876,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.001323517851936095",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1496949240,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.001323517851936095",
+        "lng": "-180.0"
+      },
+      "cell": 1496931793,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "179.97631264345068"
+      },
+      "cell": 1493410322,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "179.97631264346865"
+      },
+      "cell": 1493410323,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "179.97631264345068"
+      },
+      "cell": 1493410322,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "179.97631264346865"
+      },
+      "cell": 1493410323,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "-179.97631264346865"
+      },
+      "cell": 1493392876,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9821325089988627",
+        "lng": "-179.97631264345068"
+      },
+      "cell": 1493392877,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "-179.97631264346865"
+      },
+      "cell": 1493392876,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.9976176678665151",
+        "lng": "-179.97631264345068"
+      },
+      "cell": 1493392877,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "0.16505909676364947"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "0.16505909678161645"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "0.16505909676364947"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "0.16505909678161645"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "0.7221335483712857"
+      },
+      "cell": 1513717767,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "0.7221335483892527"
+      },
+      "cell": 1513717768,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.02829019407735439",
+        "lng": "0.15732195160692405"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.028290194092913667",
+        "lng": "0.15732195161590753"
+      },
+      "cell": 1510244359,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "0.0"
+      },
+      "cell": 1510178815,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.053602473003411845",
+        "lng": "0.0"
+      },
+      "cell": 1510309886,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "0.0"
+      },
+      "cell": 1513717732,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "-5e-324",
+        "lng": "16.4"
+      },
+      "cell": 1496941311,
+      "edge_m": "3.06e+2"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510179610,
+      "edge_m": "3.06e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510187539,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "-180.0"
+      },
+      "cell": 1510170092,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510187539,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "-180.0"
+      },
+      "cell": 1510170092,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1513726456,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "-180.0"
+      },
+      "cell": 1513709009,
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "179.97631264345068"
+      },
+      "cell": 1510187538,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "179.97631264346865"
+      },
+      "cell": 1510187539,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "179.97631264345068"
+      },
+      "cell": 1510187538,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "179.97631264346865"
+      },
+      "cell": 1510187539,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "-179.97631264346865"
+      },
+      "cell": 1510170092,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "-179.97631264345068"
+      },
+      "cell": 1510170093,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "-179.97631264346865"
+      },
+      "cell": 1510170092,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "-179.97631264345068"
+      },
+      "cell": 1510170093,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "0.24909118319534418"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "0.2490911832224582"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "0.24909118319534418"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "0.2490911832224582"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "1.0897739265253856"
+      },
+      "cell": 2319024135,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "1.0897739265524997"
+      },
+      "cell": 2319024136,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.02829019407736",
+        "lng": "0.23741503398920544"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.02829019409291",
+        "lng": "0.23741503400276245"
+      },
+      "cell": 2315550727,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "0.0"
+      },
+      "cell": 2315485183,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.05360247300341",
+        "lng": "0.0"
+      },
+      "cell": 2315616254,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "0.0"
+      },
+      "cell": 2319024100,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "47.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2302247422,
+      "edge_m": "5.67e+1"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.0",
+        "lng": "16.4"
+      },
+      "cell": 2315485710,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315490964,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "-180.0"
+      },
+      "cell": 2315479403,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315490964,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "-180.0"
+      },
+      "cell": 2315479403,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2319029881,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "-180.0"
+      },
+      "cell": 2319018320,
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "179.96837986841754"
+      },
+      "cell": 2315490963,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "179.96837986844466"
+      },
+      "cell": 2315490964,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "179.96837986841754"
+      },
+      "cell": 2315490963,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "179.96837986844466"
+      },
+      "cell": 2315490964,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "-179.96837986844466"
+      },
+      "cell": 2315479403,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "-179.96837986841754"
+      },
+      "cell": 2315479404,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "-179.96837986844466"
+      },
+      "cell": 2315479403,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "-179.96837986841754"
+      },
+      "cell": 2315479404,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "1.4580223151386076"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "1.458022315297316"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "1.4580223151386076"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "1.458022315297316"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "6.378847628999228"
+      },
+      "cell": 2906226695,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "6.378847629157937"
+      },
+      "cell": 2906226696,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.02829019407736",
+        "lng": "1.3896775191524426"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.02829019409292",
+        "lng": "1.389677519231797"
+      },
+      "cell": 2902753287,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "0.0"
+      },
+      "cell": 2902687743,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.05360247300341",
+        "lng": "0.0"
+      },
+      "cell": 2902818814,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "0.0"
+      },
+      "cell": 2906226660,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "82.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2889449548,
+      "edge_m": "5.21e+2"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.0",
+        "lng": "16.4"
+      },
+      "cell": 2902687833,
+      "edge_m": "3.47e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902688730,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "-180.0"
+      },
+      "cell": 2902686757,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902688730,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "-180.0"
+      },
+      "cell": 2902686757,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2906227647,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "-180.0"
+      },
+      "cell": 2906225674,
+      "edge_m": "8.29e+2"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "179.70125035053445"
+      },
+      "cell": 2902688729,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "179.70125035069316"
+      },
+      "cell": 2902688730,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "179.70125035053445"
+      },
+      "cell": 2902688729,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "179.70125035069316"
+      },
+      "cell": 2902688730,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "-179.70125035069316"
+      },
+      "cell": 2902686757,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "-179.70125035053445"
+      },
+      "cell": 2902686758,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "-179.70125035069316"
+      },
+      "cell": 2902686757,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "-179.70125035053445"
+      },
+      "cell": 2902686758,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 1326,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510179610,
+      "edge_m": "3.06e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 1326,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2906226750,
+      "edge_m": "3.47e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "position": {
+        "lat": "48.5",
+        "lng": "180.0"
+      },
+      "cell": 2317248862,
+      "edge_m": "1.10e+3"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "2.9514173511214183"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "2.951417351220007"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "2.9514173511214183"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "2.951417351220007"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.00431291149187",
+        "lng": "5.718371117843962"
+      },
+      "cell": 168984583,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.00431291149187",
+        "lng": "5.71837111794255"
+      },
+      "cell": 168984584,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.90781151686912",
+        "lng": "2.8130696628099385"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.90781151685356",
+        "lng": "2.813069662859233"
+      },
+      "cell": 168067079,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "0.0"
+      },
+      "cell": 168001535,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.82532708457938",
+        "lng": "0.0"
+      },
+      "cell": 168132606,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cell": 168001580,
+      "edge_m": "7.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168002022,
+      "edge_m": "7.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "-180.0"
+      },
+      "cell": 168001049,
+      "edge_m": "7.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168002022,
+      "edge_m": "7.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "-180.0"
+      },
+      "cell": 168001049,
+      "edge_m": "7.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.00431291149187",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168985055,
+      "edge_m": "3.00e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.00431291149187",
+        "lng": "-180.0"
+      },
+      "cell": 168984081,
+      "edge_m": "3.00e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "179.29860408357152"
+      },
+      "cell": 168002021,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "179.29860408367009"
+      },
+      "cell": 168002022,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "179.29860408357152"
+      },
+      "cell": 168002021,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "179.29860408367009"
+      },
+      "cell": 168002022,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "-179.29860408367009"
+      },
+      "cell": 168001049,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.9417756948598",
+        "lng": "-179.29860408357152"
+      },
+      "cell": 168001050,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "-179.29860408367009"
+      },
+      "cell": 168001049,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-79.99223675931464",
+        "lng": "-179.29860408357152"
+      },
+      "cell": 168001050,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "0.5378735725057578"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "0.5378735725237248"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "0.5378735725057578"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "0.5378735725237248"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.004312911491867169",
+        "lng": "1.0421300467383279"
+      },
+      "cell": 1494384647,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.004312911491867169",
+        "lng": "1.0421300467562948"
+      },
+      "cell": 1494384648,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9078115168691189",
+        "lng": "0.5126607487986211"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9078115168535597",
+        "lng": "0.5126607488076046"
+      },
+      "cell": 1493467143,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "0.0"
+      },
+      "cell": 1493401599,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.8253270845793796",
+        "lng": "0.0"
+      },
+      "cell": 1493532670,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "-1.0000000000000002",
+        "lng": "16.4"
+      },
+      "cell": 1477607660,
+      "edge_m": "7.97e+2"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "-1.0",
+        "lng": "16.4"
+      },
+      "cell": 1493401843,
+      "edge_m": "5.73e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493404276,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "-180.0"
+      },
+      "cell": 1493398923,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493404276,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "-180.0"
+      },
+      "cell": 1493398923,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.004312911491867169",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1494387308,
+      "edge_m": "2.18e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.004312911491867169",
+        "lng": "-180.0"
+      },
+      "cell": 1494381956,
+      "edge_m": "2.18e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "179.918710006172"
+      },
+      "cell": 1493404275,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "179.91871000618997"
+      },
+      "cell": 1493404276,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "179.918710006172"
+      },
+      "cell": 1493404275,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "179.91871000618997"
+      },
+      "cell": 1493404276,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "-179.91871000618997"
+      },
+      "cell": 1493398923,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9417756948597932",
+        "lng": "-179.918710006172"
+      },
+      "cell": 1493398924,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "-179.91871000618997"
+      },
+      "cell": 1493398923,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.9922367593146391",
+        "lng": "-179.918710006172"
+      },
+      "cell": 1493398924,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "0.5378735725057578"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "0.5378735725237248"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "0.5378735725057578"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "0.5378735725237248"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "1.0421300467383279"
+      },
+      "cell": 1511161863,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "1.0421300467562948"
+      },
+      "cell": 1511161864,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0921884831308811",
+        "lng": "0.5126607487986211"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.09218848314644038",
+        "lng": "0.5126607488076046"
+      },
+      "cell": 1510244359,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "0.0"
+      },
+      "cell": 1510178815,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.17467291542062036",
+        "lng": "0.0"
+      },
+      "cell": 1510309886,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "-5e-324",
+        "lng": "16.4"
+      },
+      "cell": 1494384876,
+      "edge_m": "2.18e+3"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510179059,
+      "edge_m": "5.73e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510181492,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "-180.0"
+      },
+      "cell": 1510176139,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510181492,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "-180.0"
+      },
+      "cell": 1510176139,
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1511164524,
+      "edge_m": "2.18e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "-180.0"
+      },
+      "cell": 1511159172,
+      "edge_m": "2.18e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "179.918710006172"
+      },
+      "cell": 1510181491,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "179.91871000618997"
+      },
+      "cell": 1510181492,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "179.918710006172"
+      },
+      "cell": 1510181491,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "179.91871000618997"
+      },
+      "cell": 1510181492,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "-179.91871000618997"
+      },
+      "cell": 1510176139,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "-179.918710006172"
+      },
+      "cell": 1510176140,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "-179.91871000618997"
+      },
+      "cell": 1510176139,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "-179.918710006172"
+      },
+      "cell": 1510176140,
+      "edge_m": "9.99e-7"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "0.8117066384824174"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "0.8117066385095314"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "0.8117066384824174"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "0.8117066385095314"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "1.5726816120723934"
+      },
+      "cell": 2316468231,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "1.5726816120995075"
+      },
+      "cell": 2316468232,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.09218848313088",
+        "lng": "0.7736578898096971"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.092188483146444",
+        "lng": "0.7736578898232541"
+      },
+      "cell": 2315550727,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "0.0"
+      },
+      "cell": 2315485183,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.17467291542062",
+        "lng": "0.0"
+      },
+      "cell": 2315616254,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "47.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2299691165,
+      "edge_m": "1.98e+3"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.0",
+        "lng": "16.4"
+      },
+      "cell": 2315485345,
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315486957,
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "-180.0"
+      },
+      "cell": 2315483410,
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315486957,
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "-180.0"
+      },
+      "cell": 2315483410,
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2316469989,
+      "edge_m": "3.44e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "-180.0"
+      },
+      "cell": 2316466443,
+      "edge_m": "3.44e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "179.89448375665677"
+      },
+      "cell": 2315486956,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "179.89448375668388"
+      },
+      "cell": 2315486957,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "179.89448375665677"
+      },
+      "cell": 2315486956,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "179.89448375668388"
+      },
+      "cell": 2315486957,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "-179.89448375668388"
+      },
+      "cell": 2315483410,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "-179.89448375665677"
+      },
+      "cell": 2315483411,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "-179.89448375668388"
+      },
+      "cell": 2315483410,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "-179.89448375665677"
+      },
+      "cell": 2315483411,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "4.7512175142923"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "4.751217514451008"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "4.7512175142923"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "4.751217514451008"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "9.205483934015724"
+      },
+      "cell": 2903670791,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "9.205483934174433"
+      },
+      "cell": 2903670792,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.09218848313088",
+        "lng": "4.528504193345805"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.09218848314644",
+        "lng": "4.528504193425159"
+      },
+      "cell": 2902753287,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "0.0"
+      },
+      "cell": 2902687743,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.17467291542062",
+        "lng": "0.0"
+      },
+      "cell": 2902818814,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "82.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2886893592,
+      "edge_m": "3.05e+2"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0",
+        "lng": "16.4"
+      },
+      "cell": 2902687771,
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902688046,
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "-180.0"
+      },
+      "cell": 2902687441,
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902688046,
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "-180.0"
+      },
+      "cell": 2902687441,
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2903671078,
+      "edge_m": "3.14e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "-180.0"
+      },
+      "cell": 2903670474,
+      "edge_m": "3.14e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "179.35846116745057"
+      },
+      "cell": 2902688045,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "179.35846116760928"
+      },
+      "cell": 2902688046,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "179.35846116745057"
+      },
+      "cell": 2902688045,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "179.35846116760928"
+      },
+      "cell": 2902688046,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "-179.35846116760928"
+      },
+      "cell": 2902687441,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "-179.35846116745057"
+      },
+      "cell": 2902687442,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "-179.35846116760928"
+      },
+      "cell": 2902687441,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "-179.35846116745057"
+      },
+      "cell": 2902687442,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 4321,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510179059,
+      "edge_m": "5.73e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 4321,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2903670804,
+      "edge_m": "8.53e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "position": {
+        "lat": "48.5",
+        "lng": "180.0"
+      },
+      "cell": 2315942159,
+      "edge_m": "2.95e+2"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "13.660806994492306"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "13.660806994590894"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "13.660806994492306"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "13.660806994590894"
+      },
+      "cell": 168001544,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.01996256186932",
+        "lng": "15.368407868810007"
+      },
+      "cell": 168132615,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.01996256186932",
+        "lng": "15.368407868908594"
+      },
+      "cell": 168132616,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.57330024005101",
+        "lng": "13.020456666647815"
+      },
+      "cell": 168001543,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.57330024003545",
+        "lng": "13.02045666669711"
+      },
+      "cell": 168067079,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "0.0"
+      },
+      "cell": 168001535,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.19151624429243",
+        "lng": "0.0"
+      },
+      "cell": 168132606,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.01996256186932",
+        "lng": "0.0"
+      },
+      "cell": 168132606,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cell": 168001545,
+      "edge_m": "1.37e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168001640,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "-180.0"
+      },
+      "cell": 168001431,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168001640,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "-180.0"
+      },
+      "cell": 168001431,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.01996256186932",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168132711,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.01996256186932",
+        "lng": "-180.0"
+      },
+      "cell": 168132502,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "177.5904909289915"
+      },
+      "cell": 168001639,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "177.5904909290901"
+      },
+      "cell": 168001640,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "177.5904909289915"
+      },
+      "cell": 168001639,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "177.5904909290901"
+      },
+      "cell": 168001640,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "-177.5904909290901"
+      },
+      "cell": 168001431,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.73050541476414",
+        "lng": "-177.5904909289915"
+      },
+      "cell": 168001432,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "-177.5904909290901"
+      },
+      "cell": 168001431,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-79.96406738863521",
+        "lng": "-177.5904909289915"
+      },
+      "cell": 168001432,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "2.4895791368331426"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "2.4895791368511095"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "2.4895791368331426"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "2.4895791368511095"
+      },
+      "cell": 1493401608,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.019962561869322697",
+        "lng": "2.8007765289384086"
+      },
+      "cell": 1493532679,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.019962561869322697",
+        "lng": "2.8007765289563755"
+      },
+      "cell": 1493532680,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.573300240051007",
+        "lng": "2.3728801147981597"
+      },
+      "cell": 1493401607,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.5733002400354477",
+        "lng": "2.3728801148071432"
+      },
+      "cell": 1493467143,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "0.0"
+      },
+      "cell": 1493401599,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.19151624429243072",
+        "lng": "0.0"
+      },
+      "cell": 1493532670,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.019962561869322697",
+        "lng": "0.0"
+      },
+      "cell": 1493532670,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "-1.0000000000000002",
+        "lng": "16.4"
+      },
+      "cell": 1476755507,
+      "edge_m": "8.13e+3"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "-1.0",
+        "lng": "16.4"
+      },
+      "cell": 1493401652,
+      "edge_m": "1.04e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493402177,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "-180.0"
+      },
+      "cell": 1493401022,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493402177,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "-180.0"
+      },
+      "cell": 1493401022,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.019962561869322697",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1493533248,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.019962561869322697",
+        "lng": "-180.0"
+      },
+      "cell": 1493532093,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "179.56089524472935"
+      },
+      "cell": 1493402176,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "179.56089524474734"
+      },
+      "cell": 1493402177,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "179.56089524472935"
+      },
+      "cell": 1493402176,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "179.56089524474734"
+      },
+      "cell": 1493402177,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "-179.56089524474734"
+      },
+      "cell": 1493401022,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.7305054147641435",
+        "lng": "-179.56089524472935"
+      },
+      "cell": 1493401023,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "-179.56089524474734"
+      },
+      "cell": 1493401022,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.9640673886352191",
+        "lng": "-179.56089524472935"
+      },
+      "cell": 1493401023,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "2.4895791368331426"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "2.4895791368511095"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "2.4895791368331426"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "2.4895791368511095"
+      },
+      "cell": 1510178824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "2.8007765289384086"
+      },
+      "cell": 1510309895,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "2.8007765289563755"
+      },
+      "cell": 1510309896,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.42669975994899306",
+        "lng": "2.3728801147981597"
+      },
+      "cell": 1510178823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.42669975996455234",
+        "lng": "2.3728801148071432"
+      },
+      "cell": 1510244359,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "0.0"
+      },
+      "cell": 1510178815,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.8084837557075693",
+        "lng": "0.0"
+      },
+      "cell": 1510309886,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "0.0"
+      },
+      "cell": 1510309886,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "-5e-324",
+        "lng": "16.4"
+      },
+      "cell": 1493532723,
+      "edge_m": "1.04e+4"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510178868,
+      "edge_m": "1.04e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510179393,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "-180.0"
+      },
+      "cell": 1510178238,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510179393,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "-180.0"
+      },
+      "cell": 1510178238,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "179.99999999999997"
+      },
+      "cell": 1510310464,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "-180.0"
+      },
+      "cell": 1510309309,
+      "edge_m": "1.42e+4"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "179.56089524472935"
+      },
+      "cell": 1510179392,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "179.56089524474734"
+      },
+      "cell": 1510179393,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "179.56089524472935"
+      },
+      "cell": 1510179392,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "179.56089524474734"
+      },
+      "cell": 1510179393,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "-179.56089524474734"
+      },
+      "cell": 1510178238,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "-179.56089524472935"
+      },
+      "cell": 1510178239,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "-179.56089524474734"
+      },
+      "cell": 1510178238,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "-179.56089524472935"
+      },
+      "cell": 1510178239,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "3.7570314209351787"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "3.757031420962293"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "3.7570314209351787"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "3.757031420962293"
+      },
+      "cell": 2315485192,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "4.226660348553771"
+      },
+      "cell": 2315616263,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "4.226660348580885"
+      },
+      "cell": 2315616264,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.426699759948995",
+        "lng": "3.5809205730849856"
+      },
+      "cell": 2315485191,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.42669975996455",
+        "lng": "3.5809205730985423"
+      },
+      "cell": 2315550727,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "0.0"
+      },
+      "cell": 2315485183,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.80848375570757",
+        "lng": "0.0"
+      },
+      "cell": 2315616254,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "0.0"
+      },
+      "cell": 2315616254,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "47.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2298839074,
+      "edge_m": "7.49e+3"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.0",
+        "lng": "16.4"
+      },
+      "cell": 2315485218,
+      "edge_m": "2.73e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315485566,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "-180.0"
+      },
+      "cell": 2315484801,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315485566,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "-180.0"
+      },
+      "cell": 2315484801,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2315616637,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "-180.0"
+      },
+      "cell": 2315615872,
+      "edge_m": "9.75e+3"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "179.39825035028858"
+      },
+      "cell": 2315485565,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "179.3982503503157"
+      },
+      "cell": 2315485566,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "179.39825035028858"
+      },
+      "cell": 2315485565,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "179.3982503503157"
+      },
+      "cell": 2315485566,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "-179.3982503503157"
+      },
+      "cell": 2315484801,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "-179.39825035028858"
+      },
+      "cell": 2315484802,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "-179.3982503503157"
+      },
+      "cell": 2315484801,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "-179.39825035028858"
+      },
+      "cell": 2315484802,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "21.991286805621428"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "row",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "21.991286805780135"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "21.991286805621428"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, south",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "21.991286805780135"
+      },
+      "cell": 2902687752,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "24.740197656334026"
+      },
+      "cell": 2902818823,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "cut row, north",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "24.740197656492732"
+      },
+      "cell": 2902818824,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.42669975994899",
+        "lng": "20.96044523664388"
+      },
+      "cell": 2902687751,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "between rows",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.42669975996455",
+        "lng": "20.960445236723235"
+      },
+      "cell": 2902753287,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "0.0"
+      },
+      "cell": 2902687743,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.80848375570757",
+        "lng": "0.0"
+      },
+      "cell": 2902818814,
+      "edge_m": "0"
+    },
+    {
+      "kind": "tie at x = 0",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "0.0"
+      },
+      "cell": 2902818814,
+      "edge_m": "0"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "82.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2886041605,
+      "edge_m": "4.19e+3"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.0",
+        "lng": "16.4"
+      },
+      "cell": 2902687749,
+      "edge_m": "1.18e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902687808,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "-180.0"
+      },
+      "cell": 2902687679,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902687808,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "-180.0"
+      },
+      "cell": 2902687679,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "179.99999999999997"
+      },
+      "cell": 2902818879,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "-180.0"
+      },
+      "cell": 2902818750,
+      "edge_m": "1.66e+4"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "175.9302944455269"
+      },
+      "cell": 2902687807,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "175.9302944456856"
+      },
+      "cell": 2902687808,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "175.9302944455269"
+      },
+      "cell": 2902687807,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "175.9302944456856"
+      },
+      "cell": 2902687808,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "-175.9302944456856"
+      },
+      "cell": 2902687679,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "-175.9302944455269"
+      },
+      "cell": 2902687680,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "-175.9302944456856"
+      },
+      "cell": 2902687679,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "last cell before 180",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "-175.9302944455269"
+      },
+      "cell": 2902687680,
+      "edge_m": "1.00e-6"
+    },
+    {
+      "kind": "strip edge",
+      "side_m": 20000,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cell": 1510178868,
+      "edge_m": "1.04e+4"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 20000,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cell": 2902818820,
+      "edge_m": "1.18e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "position": {
+        "lat": "48.5",
+        "lng": "180.0"
+      },
+      "cell": 2315550337,
+      "edge_m": "7.57e+3"
+    },
+    {
+      "kind": "closest column",
+      "side_m": 19703,
+      "position": {
+        "lat": "-79.73450740935489",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168001641,
+      "edge_m": "2.32e-2"
+    },
+    {
+      "kind": "closest column",
+      "side_m": 19703,
+      "position": {
+        "lat": "-79.73450740935489",
+        "lng": "-180.0"
+      },
+      "cell": 168001430,
+      "edge_m": "2.32e-2"
+    },
+    {
+      "kind": "closest column",
+      "side_m": 19703,
+      "position": {
+        "lat": "-79.4690148187098",
+        "lng": "179.99999999999997"
+      },
+      "cell": 168067177,
+      "edge_m": "1.71e+4"
+    },
+    {
+      "kind": "closest column",
+      "side_m": 19703,
+      "position": {
+        "lat": "-79.4690148187098",
+        "lng": "-180.0"
+      },
+      "cell": 168066965,
+      "edge_m": "1.71e+4"
+    }
+  ],
+  "candidates": [
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.990118532773",
+        "lng": "16.4"
+      },
+      "cells": [
+        171540597,
+        171540598,
+        184778909,
+        184778910
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-79.009881467227",
+        "lng": "16.4"
+      },
+      "cells": [
+        171540597,
+        171540598,
+        184778909,
+        184778910
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.99011853097637",
+        "lng": "16.4"
+      },
+      "cells": [
+        184778909,
+        184778910
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-79.00988146902363",
+        "lng": "16.4"
+      },
+      "cells": [
+        171540597,
+        171540598
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.98213250899886",
+        "lng": "0.8796305445151552"
+      },
+      "cells": [
+        184778759,
+        184778760,
+        184778761,
+        184844295,
+        184844296
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.98213250899886",
+        "lng": "0.8796306841954598"
+      },
+      "cells": [
+        184778760,
+        184778761,
+        184844295,
+        184844296
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.99761766786652",
+        "lng": "0.8797025464663099"
+      },
+      "cells": [
+        171540460,
+        171540461,
+        184778759,
+        184778760,
+        184778761
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.99761766786652",
+        "lng": "0.8797026861466144"
+      },
+      "cells": [
+        171540460,
+        171540461,
+        184778760,
+        184778761
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.00132351785193",
+        "lng": "3.671540867964909"
+      },
+      "cells": [
+        188317703,
+        188317704,
+        201556006,
+        201556007
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.00132351785193",
+        "lng": "3.6715410076452137"
+      },
+      "cells": [
+        188317704,
+        201556006,
+        201556007
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.98213250899886",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        184777013,
+        184780490,
+        184842549,
+        184846025
+      ],
+      "edge_m": "1.36e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.98213250899886",
+        "lng": "-180.0"
+      },
+      "cells": [
+        184777013,
+        184780490,
+        184842549,
+        184846025
+      ],
+      "edge_m": "1.36e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.99761766786652",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        171538864,
+        171542041,
+        184777013,
+        184780490
+      ],
+      "edge_m": "1.19e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-78.99761766786652",
+        "lng": "-180.0"
+      },
+      "cells": [
+        171538864,
+        171542041,
+        184777013,
+        184780490
+      ],
+      "edge_m": "1.19e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.009881467226999452",
+        "lng": "16.4"
+      },
+      "cells": [
+        1496941311,
+        1496941312,
+        1510179610,
+        1510179611
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-0.009881467226999452",
+        "lng": "16.4"
+      },
+      "cells": [
+        1496941311,
+        1496941312,
+        1510179610,
+        1510179611
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.00988146902363002",
+        "lng": "16.4"
+      },
+      "cells": [
+        1510179610,
+        1510179611
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-0.00988146902363002",
+        "lng": "16.4"
+      },
+      "cells": [
+        1496941311,
+        1496941312
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "0.17494094026995313"
+      },
+      "cells": [
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "0.17494096811878734"
+      },
+      "cells": [
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "0.17494094026995313"
+      },
+      "cells": [
+        1496940524,
+        1496940525,
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "0.17494096811878734"
+      },
+      "cells": [
+        1496940525,
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "0.7320165467088026"
+      },
+      "cells": [
+        1513717767,
+        1513717768,
+        1526956066,
+        1526956067
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.9986764821480639",
+        "lng": "0.7320165745576368"
+      },
+      "cells": [
+        1513717768,
+        1526956066,
+        1526956067
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1510170092,
+        1510187539,
+        1510235628,
+        1510253074
+      ],
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.01786749100113728",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1510170092,
+        1510187539,
+        1510235628,
+        1510253074
+      ],
+      "edge_m": "3.40e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1496931793,
+        1496949240,
+        1510170092,
+        1510187539
+      ],
+      "edge_m": "1.13e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "0.002382332133484971",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1496931793,
+        1496949240,
+        1510170092,
+        1510187539
+      ],
+      "edge_m": "1.13e+1"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.009881467227",
+        "lng": "16.4"
+      },
+      "cells": [
+        2302247421,
+        2302247422,
+        2315485710,
+        2315485711
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "47.990118532773",
+        "lng": "16.4"
+      },
+      "cells": [
+        2302247421,
+        2302247422,
+        2315485710,
+        2315485711
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.00988146902363",
+        "lng": "16.4"
+      },
+      "cells": [
+        2315485710,
+        2315485711
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "47.99011853097637",
+        "lng": "16.4"
+      },
+      "cells": [
+        2302247421,
+        2302247422
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "0.26400390318108985"
+      },
+      "cells": [
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "0.26400394520785"
+      },
+      "cells": [
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "0.26400390318108985"
+      },
+      "cells": [
+        2302246893,
+        2302246894,
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "0.26400394520785"
+      },
+      "cells": [
+        2302246893,
+        2302246894,
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "1.1048383720774662"
+      },
+      "cells": [
+        2319024135,
+        2319024136,
+        2332262434,
+        2332262435
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.99867648214806",
+        "lng": "1.1048384141042262"
+      },
+      "cells": [
+        2319024136,
+        2332262434,
+        2332262435
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2315479403,
+        2315490964,
+        2315544939,
+        2315556499
+      ],
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.017867491001134",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2315479403,
+        2315490964,
+        2315544939,
+        2315556499
+      ],
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2302240991,
+        2302252778,
+        2315479403,
+        2315490964
+      ],
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "48.002382332133486",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2302240991,
+        2302252778,
+        2315479403,
+        2315490964
+      ],
+      "edge_m": "3.57e+1"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.009881467227",
+        "lng": "16.4"
+      },
+      "cells": [
+        2889449548,
+        2889449549,
+        2902687833,
+        2902687834
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "82.990118532773",
+        "lng": "16.4"
+      },
+      "cells": [
+        2889449548,
+        2889449549,
+        2902687833,
+        2902687834
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.00988146902363",
+        "lng": "16.4"
+      },
+      "cells": [
+        2902687833,
+        2902687834
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "82.99011853097637",
+        "lng": "16.4"
+      },
+      "cells": [
+        2889449548,
+        2889449549
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "1.5453119503625858"
+      },
+      "cells": [
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "1.5453121963606709"
+      },
+      "cells": [
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "1.5453119503625858"
+      },
+      "cells": [
+        2889449454,
+        2889449455,
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "1.5453121963606709"
+      },
+      "cells": [
+        2889449454,
+        2889449455,
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "6.473515910896006"
+      },
+      "cells": [
+        2906226695,
+        2906226696,
+        2906226697
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.99867648214807",
+        "lng": "6.473516156894091"
+      },
+      "cells": [
+        2906226696,
+        2906226697
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2902686757,
+        2902688730
+      ],
+      "edge_m": "4.14e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.01786749100114",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2902686757,
+        2902688730
+      ],
+      "edge_m": "4.14e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2889448307,
+        2889450582,
+        2902686757,
+        2902688730
+      ],
+      "edge_m": "1.19e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.00238233213348",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2889448307,
+        2889450582,
+        2902686757,
+        2902688730
+      ],
+      "edge_m": "1.19e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cells": [
+        2906226750,
+        2906226751
+      ],
+      "edge_m": "1.02e+1"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        168001680,
+        168001681
+      ],
+      "edge_m": "1.55e+2"
+    },
+    {
+      "kind": "equator, -0.0",
+      "side_m": 1326,
+      "radius_m": 1000,
+      "margin_m": 100,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        1496941311,
+        1496941312,
+        1510179610,
+        1510179611
+      ],
+      "edge_m": "1.05e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.98652527163652",
+        "lng": "16.4"
+      },
+      "cells": [
+        168984612,
+        168984613,
+        184778800
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-79.01347472836348",
+        "lng": "16.4"
+      },
+      "cells": [
+        168984612,
+        168984613,
+        184778800
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.98652526983989",
+        "lng": "16.4"
+      },
+      "cells": [
+        184778800
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-79.01347473016011",
+        "lng": "16.4"
+      },
+      "cells": [
+        168984612,
+        168984613
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.9417756948598",
+        "lng": "2.7681277093011256"
+      },
+      "cells": [
+        184778759,
+        184778760
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.9417756948598",
+        "lng": "2.7681278489814303"
+      },
+      "cells": [
+        184778760
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.99223675931464",
+        "lng": "2.7684465364580433"
+      },
+      "cells": [
+        168984575,
+        168984576,
+        184778759,
+        184778760
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.99223675931464",
+        "lng": "2.768446676138348"
+      },
+      "cells": [
+        168984575,
+        168984576,
+        184778760
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.00431291149187",
+        "lng": "5.2945580094289335"
+      },
+      "cells": [
+        185761799,
+        185761800,
+        201555984,
+        201555985
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.00431291149187",
+        "lng": "5.294558149109238"
+      },
+      "cells": [
+        185761800,
+        201555984,
+        201555985
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.9417756948598",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        184778219,
+        184779284
+      ],
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.9417756948598",
+        "lng": "-180.0"
+      },
+      "cells": [
+        184778219,
+        184779284
+      ],
+      "edge_m": "1.56e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.99223675931464",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        168984081,
+        168985055,
+        184778219,
+        184779284
+      ],
+      "edge_m": "4.52e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-78.99223675931464",
+        "lng": "-180.0"
+      },
+      "cells": [
+        168984081,
+        168985055,
+        184778219,
+        184779284
+      ],
+      "edge_m": "4.52e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.013474728363477538",
+        "lng": "16.4"
+      },
+      "cells": [
+        1494384876,
+        1510179059,
+        1510179060
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-0.013474728363477538",
+        "lng": "16.4"
+      },
+      "cells": [
+        1494384876,
+        1510179059,
+        1510179060
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.013474730160108106",
+        "lng": "16.4"
+      },
+      "cells": [
+        1510179059,
+        1510179060
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-0.013474730160108106",
+        "lng": "16.4"
+      },
+      "cells": [
+        1494384876
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "0.5513488139741232"
+      },
+      "cells": [
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "0.5513488418229574"
+      },
+      "cells": [
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "0.5513488139741232"
+      },
+      "cells": [
+        1494384640,
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "0.5513488418229574"
+      },
+      "cells": [
+        1494384640,
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "1.0556068654777933"
+      },
+      "cells": [
+        1511161863,
+        1511161864,
+        1526956047
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.9956870885081328",
+        "lng": "1.0556068933266276"
+      },
+      "cells": [
+        1511161864,
+        1526956047
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1510176139,
+        1510181492
+      ],
+      "edge_m": "6.46e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.05822430514020678",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1510176139,
+        1510181492
+      ],
+      "edge_m": "6.46e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1494381956,
+        1494387308,
+        1510176139,
+        1510181492
+      ],
+      "edge_m": "6.46e+1"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "0.0077632406853609046",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1494381956,
+        1494387308,
+        1510176139,
+        1510181492
+      ],
+      "edge_m": "6.46e+1"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.01347472836348",
+        "lng": "16.4"
+      },
+      "cells": [
+        2299691165,
+        2315485345
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "47.98652527163652",
+        "lng": "16.4"
+      },
+      "cells": [
+        2299691165,
+        2315485345
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.013474730160105",
+        "lng": "16.4"
+      },
+      "cells": [
+        2315485345
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "47.986525269839895",
+        "lng": "16.4"
+      },
+      "cells": [
+        2299691165
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "0.8320421662237597"
+      },
+      "cells": [
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "0.8320422082505198"
+      },
+      "cells": [
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "0.8320421662237597"
+      },
+      "cells": [
+        2299691008,
+        2299691009,
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "0.8320422082505198"
+      },
+      "cells": [
+        2299691008,
+        2299691009,
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "1.5932242874547415"
+      },
+      "cells": [
+        2316468231,
+        2316468232,
+        2332262415
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.995687088508134",
+        "lng": "1.5932243294815018"
+      },
+      "cells": [
+        2316468232,
+        2332262415
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2315483410,
+        2315486957
+      ],
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.05822430514021",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2315483410,
+        2315486957
+      ],
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2299689192,
+        2299692808,
+        2315483410,
+        2315486957
+      ],
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "48.007763240685364",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2299689192,
+        2299692808,
+        2315483410,
+        2315486957
+      ],
+      "edge_m": "2.99e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.01347472836348",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886893592,
+        2902687771
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "82.98652527163652",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886893592,
+        2902687771
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.01347473016011",
+        "lng": "16.4"
+      },
+      "cells": [
+        2902687771
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "82.98652526983989",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886893592
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "4.870248837909021"
+      },
+      "cells": [
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "4.870249083907106"
+      },
+      "cells": [
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "4.870248837909021"
+      },
+      "cells": [
+        2886893569,
+        2886893570,
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "4.870249083907106"
+      },
+      "cells": [
+        2886893569,
+        2886893570,
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "9.334590013480634"
+      },
+      "cells": [
+        2903670791,
+        2903670792
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.99568708850813",
+        "lng": "9.334590259478718"
+      },
+      "cells": [
+        2903670792
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2902687441,
+        2902688046
+      ],
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.0582243051402",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2902687441,
+        2902688046
+      ],
+      "edge_m": "6.00e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2886893212,
+        2886893908,
+        2902687441,
+        2902688046
+      ],
+      "edge_m": "3.05e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.00776324068536",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2886893212,
+        2886893908,
+        2902687441,
+        2902688046
+      ],
+      "edge_m": "3.05e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cells": [
+        2903670803,
+        2903670804
+      ],
+      "edge_m": "7.75e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        168001580
+      ],
+      "edge_m": "6.12e+2"
+    },
+    {
+      "kind": "equator, -0.0",
+      "side_m": 4321,
+      "radius_m": 1000,
+      "margin_m": 500,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        1494384876,
+        1510179059,
+        1510179060
+      ],
+      "edge_m": "9.27e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.86525270828038",
+        "lng": "16.4"
+      },
+      "cells": [
+        168132616,
+        168132617,
+        184778762
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-79.13474729171962",
+        "lng": "16.4"
+      },
+      "cells": [
+        168132616,
+        168132617,
+        184778762
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.86525270648376",
+        "lng": "16.4"
+      },
+      "cells": [
+        184778762
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-79.13474729351624",
+        "lng": "16.4"
+      },
+      "cells": [
+        168132616,
+        168132617
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.73050541476414",
+        "lng": "13.184633717051604"
+      },
+      "cells": [
+        184778759,
+        184778760
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.73050541476414",
+        "lng": "13.184633856731908"
+      },
+      "cells": [
+        184778760
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.96406738863521",
+        "lng": "13.19939659471763"
+      },
+      "cells": [
+        168132614,
+        168132615,
+        184778759,
+        184778760
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.96406738863521",
+        "lng": "13.199396734397935"
+      },
+      "cells": [
+        168132614,
+        168132615,
+        184778760
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.01996256186932",
+        "lng": "14.723617337260414"
+      },
+      "cells": [
+        184909831,
+        184909832,
+        201555977,
+        201555978
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.01996256186932",
+        "lng": "14.723617476940719"
+      },
+      "cells": [
+        184909832,
+        201555977,
+        201555978
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.73050541476414",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        184778637,
+        184778866,
+        184844173,
+        184844401
+      ],
+      "edge_m": "1.27e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.73050541476414",
+        "lng": "-180.0"
+      },
+      "cells": [
+        184778637,
+        184778866,
+        184844173,
+        184844401
+      ],
+      "edge_m": "1.27e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.96406738863521",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        168132502,
+        168132711,
+        184778637,
+        184778866
+      ],
+      "edge_m": "7.61e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-78.96406738863521",
+        "lng": "-180.0"
+      },
+      "cells": [
+        168132502,
+        168132711,
+        184778637,
+        184778866
+      ],
+      "edge_m": "7.61e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.13474729171961294",
+        "lng": "16.4"
+      },
+      "cells": [
+        1493532723,
+        1493532724,
+        1510178868,
+        1510178869
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-0.13474729171961294",
+        "lng": "16.4"
+      },
+      "cells": [
+        1493532723,
+        1493532724,
+        1510178868,
+        1510178869
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.1347472935162435",
+        "lng": "16.4"
+      },
+      "cells": [
+        1510178868,
+        1510178869
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-0.1347472935162435",
+        "lng": "16.4"
+      },
+      "cells": [
+        1493532723,
+        1493532724
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "2.62433155952109"
+      },
+      "cells": [
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "2.6243315873699244"
+      },
+      "cells": [
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "2.62433155952109"
+      },
+      "cells": [
+        1493532678,
+        1493532679,
+        1510178823,
+        1510178824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "2.6243315873699244"
+      },
+      "cells": [
+        1493532679,
+        1510178824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "2.935549329777686"
+      },
+      "cells": [
+        1510309895,
+        1510309896,
+        1526956040,
+        1526956041
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.9800374381306773",
+        "lng": "2.9355493576265204"
+      },
+      "cells": [
+        1510309896,
+        1526956040,
+        1526956041
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1510178238,
+        1510179393
+      ],
+      "edge_m": "7.62e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.26949458523585645",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1510178238,
+        1510179393
+      ],
+      "edge_m": "7.62e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        1493532093,
+        1493533248,
+        1510178238,
+        1510179393
+      ],
+      "edge_m": "7.62e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "0.035932611364780855",
+        "lng": "-180.0"
+      },
+      "cells": [
+        1493532093,
+        1493533248,
+        1510178238,
+        1510179393
+      ],
+      "edge_m": "7.62e+2"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.13474729171961",
+        "lng": "16.4"
+      },
+      "cells": [
+        2298839074,
+        2298839075,
+        2315485218,
+        2315485219
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "47.86525270828039",
+        "lng": "16.4"
+      },
+      "cells": [
+        2298839074,
+        2298839075,
+        2315485218,
+        2315485219
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.13474729351624",
+        "lng": "16.4"
+      },
+      "cells": [
+        2315485218,
+        2315485219
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "47.86525270648376",
+        "lng": "16.4"
+      },
+      "cells": [
+        2298839074,
+        2298839075
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "3.960386710427906"
+      },
+      "cells": [
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "3.9603867524546663"
+      },
+      "cells": [
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "3.960386710427906"
+      },
+      "cells": [
+        2298839047,
+        2298839048,
+        2315485191,
+        2315485192
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "3.9603867524546663"
+      },
+      "cells": [
+        2298839047,
+        2298839048,
+        2315485192
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "4.432524173625354"
+      },
+      "cells": [
+        2315616263,
+        2315616264,
+        2332262408,
+        2332262409
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.98003743813068",
+        "lng": "4.432524215652115"
+      },
+      "cells": [
+        2315616264,
+        2332262408,
+        2332262409
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2315484801,
+        2315485566,
+        2315550337,
+        2315551101
+      ],
+      "edge_m": "1.47e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.269494585235854",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2315484801,
+        2315485566,
+        2315550337,
+        2315551101
+      ],
+      "edge_m": "1.47e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2298838649,
+        2298839428,
+        2315484801,
+        2315485566
+      ],
+      "edge_m": "3.73e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "48.03593261136478",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2298838649,
+        2298839428,
+        2315484801,
+        2315485566
+      ],
+      "edge_m": "3.73e+3"
+    },
+    {
+      "kind": "strip edge to the south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.13474729171962",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886041605,
+        2886041606,
+        2902687749,
+        2902687750
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "82.86525270828038",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886041605,
+        2886041606,
+        2902687749,
+        2902687750
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.13474729351624",
+        "lng": "16.4"
+      },
+      "cells": [
+        2902687749,
+        2902687750
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "strip edge to the north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "82.86525270648376",
+        "lng": "16.4"
+      },
+      "cells": [
+        2886041605,
+        2886041606
+      ],
+      "edge_m": "1.00e-4"
+    },
+    {
+      "kind": "row, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "23.18160011249326"
+      },
+      "cells": [
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "row, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "23.181600358491345"
+      },
+      "cells": [
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, south, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "23.18160011249326"
+      },
+      "cells": [
+        2886041608,
+        2886041609,
+        2902687751,
+        2902687752
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, south, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "23.181600358491345"
+      },
+      "cells": [
+        2886041608,
+        2886041609,
+        2902687752
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "cut row, north, reached",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "26.054345647054877"
+      },
+      "cells": [
+        2902818823,
+        2902818824
+      ],
+      "edge_m": "1.10e-3"
+    },
+    {
+      "kind": "cut row, north, missed",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.98003743813068",
+        "lng": "26.05434589305296"
+      },
+      "cells": [
+        2902818824
+      ],
+      "edge_m": "2.00e-3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2902687679,
+        2902687808
+      ],
+      "edge_m": "1.64e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.26949458523586",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2902687679,
+        2902687808
+      ],
+      "edge_m": "1.64e+3"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "179.99999999999997"
+      },
+      "cells": [
+        2886041524,
+        2886041673,
+        2902687679,
+        2902687808
+      ],
+      "edge_m": "8.78e+2"
+    },
+    {
+      "kind": "180th meridian",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.03593261136479",
+        "lng": "-180.0"
+      },
+      "cells": [
+        2886041524,
+        2886041673,
+        2902687679,
+        2902687808
+      ],
+      "edge_m": "8.78e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "83.99999999999999",
+        "lng": "16.4"
+      },
+      "cells": [
+        2902818820,
+        2902818821
+      ],
+      "edge_m": "4.74e+2"
+    },
+    {
+      "kind": "end of the range",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-80.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        168001545,
+        168001546
+      ],
+      "edge_m": "2.24e+3"
+    },
+    {
+      "kind": "equator, -0.0",
+      "side_m": 20000,
+      "radius_m": 12000,
+      "margin_m": 3000,
+      "position": {
+        "lat": "-0.0",
+        "lng": "16.4"
+      },
+      "cells": [
+        1493532723,
+        1493532724,
+        1510178868,
+        1510178869
+      ],
+      "edge_m": "3.74e+2"
+    }
+  ]
+}

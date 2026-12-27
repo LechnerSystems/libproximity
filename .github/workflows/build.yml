@@ -124,6 +124,26 @@ jobs:
           path: ${{ runner.temp }}/crate
           if-no-files-found: error
 
+  constant-time:
+    name: No branch on a secret
+    # A job of its own: the job "Check and test" packs the published crate and must not install packages before that.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release build under valgrind
+        # Checks instructions, not time, so a busy runner does not change the result. The three reports in a passing
+        # run come from the positive controls. The last line fails if the filter matches no test.
+        run: |
+          sudo apt-get update && sudo apt-get install -y valgrind
+          CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind -q --error-limit=no --suppressions=src/pairing/constant_time.supp" \
+            cargo test --release -p libproximity --features pairing --lib --locked constant_time -- --ignored --test-threads=1 \
+            | tee "$RUNNER_TEMP/constant-time.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/constant-time.log"
+
   dependencies:
     name: Dependencies
     runs-on: ubuntu-24.04
@@ -214,6 +234,9 @@ jobs:
         # Short on purpose: it catches crashes from a change. Longer runs belong on a machine of their own.
         # The largest test vector is about 12 KB, so inputs up to 16 KB reach every format.
         run: cargo "+$NIGHTLY" fuzz run parse -- -max_total_time=120 -max_len=16384
+      - name: Sequences of layer 3
+        # No sanitizer: the code under test is safe Rust, and the run gets through more sequences.
+        run: cargo "+$NIGHTLY" fuzz run -s none sequence -- -max_total_time=120 -max_len=194 -len_control=0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -493,6 +516,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  vectors-arm64:
+    name: Test vectors on Linux arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cells and formats
+        # The cells depend on sin, cos and atan2 of the platform.
+        run: cargo test --release -p libproximity --features pairing --test vectors --locked
+
   apple:
     name: iOS, Mac Catalyst and macOS
     # Every Mac job runs on Intel: GitHub has too few arm64 Macs and cancels jobs that wait 15 minutes. So the arm64
@@ -622,6 +657,21 @@ jobs:
           name: node-apple
           path: ${{ runner.temp }}/node
           if-no-files-found: error
+      - name: Test vectors on the iOS simulator
+        # The cells depend on sin, cos and atan2 of the platform. The simulator reads the vectors from the checkout.
+        # After the uploads, so this build cannot touch a published file.
+        # Not in a release run: a simulator that hangs must not hold it up, and cd.yml requires a green ci.yml.
+        if: ${{ !inputs.release }}
+        timeout-minutes: 15
+        run: |
+          device=$(xcrun simctl list devices available | grep iPhone | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | sed -n 1p)
+          xcrun simctl bootstatus "$device" -b
+          CARGO_TARGET_X86_64_APPLE_IOS_RUNNER="xcrun simctl spawn $device" \
+            cargo test --release -p libproximity --features pairing --test vectors --locked --target x86_64-apple-ios \
+            -- --nocapture 2>&1 | tee "$RUNNER_TEMP/vectors.log"
+          # Without access to the files the test would skip and pass.
+          if grep -q 'outside the repository, skipped' "$RUNNER_TEMP/vectors.log"; then exit 1; fi
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/vectors.log"
 
   nuget:
     name: NuGet package

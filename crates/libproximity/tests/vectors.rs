@@ -8,6 +8,7 @@
 
 #![cfg(feature = "pairing")]
 
+use hmac::{Hmac, KeyInit, Mac};
 use libproximity::pairing::PairKey;
 use libproximity::pairing::ake::{InitMsg, RespMsg};
 use libproximity::pairing::identity::{self, IdentitySecret};
@@ -18,16 +19,18 @@ use libproximity::pairing::pet::{
     ServerKey,
 };
 use libproximity::{
-    Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell, check_move, check_query,
+    Cell, Grid, LatLng, LimitConfig, LimitPolicy, LimitState, StickyCell, check_move, check_query,
     release,
 };
 use p384::ecdsa::signature::Verifier;
+use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 use std::path::PathBuf;
 
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     "ake.json",
     "batch_run.json",
+    "boundaries.json",
     "chain.json",
     "formats.json",
     "position_run.json",
@@ -856,4 +859,116 @@ fn layer_2_formats() {
     assert_eq!(format!("{queried:?}"), l["query_decision"].str());
     assert_eq!(state.to_bytes(), l["bytes"].hex());
     assert_eq!(LimitState::from_bytes(&l["bytes"].hex()), Ok(state));
+}
+
+/// How far a vector is from the next decision, in metres. The vectors keep away from it by more than the
+/// rounding of any platform, or lie on an exact tie.
+fn edge(v: &Json) -> f64 {
+    let edge = v["edge_m"].str().parse().unwrap();
+    assert!(edge == 0.0 || edge > 9e-7, "{v:?}");
+    edge
+}
+
+/// Both chains of one side for the geometry of a vector, before the first run.
+fn boundary_chains(
+    side_m: u32,
+    radius_m: u32,
+    margin_m: u32,
+    initiator: bool,
+) -> (ChainKey, ChainKey) {
+    let config = PetConfig {
+        side_m,
+        radius_m,
+        margin_m,
+        slot_s: 600,
+        canaries: 7,
+        not_after_unix_s: BOUNDARY_TIME + 86_400,
+        min_interval_s: 600,
+        allow_unverified: true,
+    };
+    let key = PairKey::from_channel([0x11; 32], initiator);
+    pet::chains(key, [3; 16], &config, BOUNDARY_TIME, None).unwrap()
+}
+
+const BOUNDARY_TIME: u64 = 1_700_000_000;
+
+/// The candidate cells in a batch of A, unmasked with the chain key the batch was made with:
+/// `a_i = m_i - k1_i`. Values from `PAD_BASE` on are padding or a canary.
+fn unmask(batch: &InitiatorBatch, chain_key: &[u8]) -> Vec<u64> {
+    let bytes = batch.as_bytes();
+    let n = usize::from(bytes[31]);
+    let mut cells: Vec<u64> = values(bytes, 32, n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(chain_key).unwrap();
+            mac.update(b"libproximity/v5/pet");
+            // pair_id, direction and counter as in the batch.
+            mac.update(&bytes[2..27]);
+            mac.update(&[i as u8]);
+            let h = mac.finalize().into_bytes();
+            let k1 = u128::from_be_bytes(h[..16].try_into().unwrap()) % u128::from(P);
+            (m + P - k1 as u64) % P
+        })
+        .filter(|&a| a < PAD_BASE)
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
+/// The cells of layers 1 and 3 and the candidate set next to every kind of boundary. `geometry.py` computed them
+/// from the whitepaper with 50 digits. Run on another platform, this test shows that its sin, cos and the like
+/// lead to the same cells.
+#[test]
+fn boundaries() {
+    let Some(v) = load("boundaries.json") else {
+        return;
+    };
+    v.fields(&["description", "grid", "cells", "candidates"]);
+    for g in v["grid"].list() {
+        g.fields(&["kind", "precision_m", "position", "reference", "edge_m"]);
+        edge(g);
+        let grid = Grid::mgrs(g["precision_m"].u32()).unwrap();
+        let cell = grid.snap(g["position"].position()).unwrap();
+        assert_eq!(cell.reference(), g["reference"].str(), "{g:?}");
+        assert_eq!(
+            Cell::from_reference(g["reference"].str()),
+            Ok(cell),
+            "{g:?}"
+        );
+    }
+
+    let day = Json::Num(BOUNDARY_TIME / 86_400);
+    let key = server_key(&Json::Str("44".repeat(32)), &[0x5a; 48], &day);
+    for c in v["cells"].list() {
+        c.fields(&["kind", "side_m", "position", "cell", "edge_m"]);
+        edge(c);
+        // The chain keeps the cell of B's last batch, bytes 57 to 60 of its export.
+        let mut chain = boundary_chains(c["side_m"].u32(), 1000, 100, true).0;
+        chain.advance(1).unwrap();
+        let position = Some(c["position"].position());
+        pet::responder_batch(&mut chain, &key, position, BOUNDARY_TIME).unwrap();
+        let cell = u32::from_be_bytes(chain.export()[57..61].try_into().unwrap());
+        assert_eq!(u64::from(cell), c["cell"].u64(), "{c:?}");
+    }
+
+    for c in v["candidates"].list() {
+        c.fields(&[
+            "kind", "side_m", "radius_m", "margin_m", "position", "cells", "edge_m",
+        ]);
+        // Far enough from every decision that the 1 mm against rounding does not decide either.
+        assert!(edge(c) > 9e-5, "{c:?}");
+        let mut chain = boundary_chains(
+            c["side_m"].u32(),
+            c["radius_m"].u32(),
+            c["margin_m"].u32(),
+            false,
+        )
+        .1;
+        chain.advance(1).unwrap();
+        let chain_key = chain.export()[ChainKey::LEN - 32..].to_vec();
+        let position = Some(c["position"].position());
+        let batch = pet::initiator_batch(&mut chain, &key, position, BOUNDARY_TIME).unwrap();
+        assert_eq!(unmask(&batch, &chain_key), c["cells"].numbers(), "{c:?}");
+    }
 }

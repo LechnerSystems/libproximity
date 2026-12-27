@@ -1010,7 +1010,8 @@ impl Client {
     }
 
     /// The client after a new key exchange. Takes the pair key out of `pairKey`; the new client keeps the
-    /// sticky cell and the time of the last batch. On success this client is used up and throws `Expired`;
+    /// sticky cell and the time of the last batch. With a shorter `minIntervalS` its first tick waits for the end of
+    /// the old slot. On success this client is used up and throws `Expired`;
     /// delete its stored export. An unverified key after a verified one throws `InvalidConfig`. On an error it and the pair key stay as they were.
     #[napi]
     pub fn renew(

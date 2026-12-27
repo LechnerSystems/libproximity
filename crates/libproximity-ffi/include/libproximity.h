@@ -247,7 +247,7 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
    batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
-   up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
+   up for good and gives Expired (11), also if the clock goes back; delete its stored export too. A previous chain
    that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
    of purpose LP_PURPOSE_SERVER and a verified previous with a k_ab whose peer was not verified, also with
    allow_unverified 1. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
@@ -336,7 +336,8 @@ int32_t lp_pet_client_next_tick(const lp_client *client, uint64_t *next_unix_s_o
 int32_t lp_pet_client_tampered(const lp_client *client, bool *tampered_out);
 /* After a new key exchange: takes the pair key out of k_ab as lp_pet_chains does, with the responding chain of
    client as previous, and copies the client's server key. The new client keeps the sticky cell and the time of the
-   last batch. On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
+   last batch. With a shorter min_interval_s its first tick waits for the end of the old slot.
+   On success client is used up: lp_pet_client_tick on it gives Expired (11); free it and delete its
    stored export. A client after its end, renewed already or with ended chains, gives Expired (11): renew before
    the end. A client that never sent a batch, another side_m or slot_s, and the other errors of
    lp_pet_chains leave client and k_ab as they were; start a client that never sent a batch with lp_pet_chains

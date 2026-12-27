@@ -8,7 +8,8 @@
 
 use super::kem::{PublicBundle, parse_point, random_scalar};
 use super::{
-    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN, random,
+    ECDSA_SIG_LEN, HEADER_LEN, KEM_LEN, MLDSA_KEY_LEN, MLDSA_SIG_LEN, POINT_LEN, SCALAR_LEN,
+    random, reveal,
 };
 use crate::Error;
 use crate::wire::{Reader, SUITE, VERSION, message};
@@ -151,7 +152,8 @@ pub fn own_digits(own: &IdentityKey) -> String {
 pub fn check_pin(pinned: Option<[u8; 48]>, peer: &IdentityKey) -> Result<[u8; 48], Error> {
     let fingerprint = peer.fingerprint();
     match pinned {
-        Some(pinned) if !bool::from(pinned.ct_eq(&fingerprint)) => Err(Error::KeyChanged),
+        // Public: the application warns about a changed key.
+        Some(pinned) if !reveal(pinned.ct_eq(&fingerprint)) => Err(Error::KeyChanged),
         _ => Ok(fingerprint),
     }
 }
@@ -168,7 +170,8 @@ impl Peer {
     /// Verified: `scanned` is the fingerprint read from the peer's QR code. Fails with `KeyChanged` unless it
     /// equals the fingerprint of `peer`.
     pub fn verified_by_qr(peer: IdentityKey, scanned: &[u8; 48]) -> Result<Peer, Error> {
-        if bool::from(peer.fingerprint().ct_eq(scanned)) {
+        // Public: the result is the verified status or the error.
+        if reveal(peer.fingerprint().ct_eq(scanned)) {
             Ok(Peer {
                 key: peer,
                 verified: true,
@@ -776,5 +779,47 @@ mod tests {
             IdentitySecret::from_bytes(&exported[1..]).unwrap_err(),
             Error::UnsupportedSuite
         );
+    }
+
+    /// A scalar of 0 is no key, and nothing may follow the seed.
+    #[test]
+    fn a_stored_secret_is_checked() {
+        let exported = generate().unwrap().1.export().to_vec();
+        let mut zero = exported.clone();
+        zero[HEADER_LEN..HEADER_LEN + SCALAR_LEN].fill(0);
+        assert_eq!(
+            IdentitySecret::from_bytes(&zero).unwrap_err(),
+            Error::InvalidKey
+        );
+        let mut long = exported;
+        long.push(0);
+        assert_eq!(
+            IdentitySecret::from_bytes(&long).unwrap_err(),
+            Error::Malformed
+        );
+    }
+
+    #[test]
+    fn debug_output_shows_no_secret() {
+        let (_, secret) = generate().unwrap();
+        assert_eq!(format!("{secret:?}"), "IdentitySecret(..)");
+    }
+
+    /// Both halves of an identity key are drawn at random: a constant one would leave only the other signature.
+    #[test]
+    fn both_halves_of_an_identity_are_fresh() {
+        let ((a, _), (b, _)) = (generate().unwrap(), generate().unwrap());
+        let mldsa_at = HEADER_LEN + POINT_LEN;
+        assert_ne!(a.0[HEADER_LEN..mldsa_at], b.0[HEADER_LEN..mldsa_at]);
+        assert_ne!(a.0[mldsa_at..], b.0[mldsa_at..]);
+    }
+
+    #[test]
+    fn a_validity_of_one_second_is_allowed() {
+        let (id, secret) = generate().unwrap();
+        let (bundle, _) = kem::keypair().unwrap();
+        let signed = sign_bundle(&secret, &bundle, 1_000, 1_000).unwrap();
+        assert_eq!(verify_bundle(&id, &signed, 1_000), Ok(bundle));
+        assert_eq!(verify_bundle(&id, &signed, 1_001), Err(Error::Expired));
     }
 }

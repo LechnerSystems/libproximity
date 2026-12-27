@@ -23,7 +23,7 @@ pub use register::{
 pub use server_key::{MAX_DAY_STEPS, MAX_GRACE_S, ServerKey};
 
 use super::ake::Purpose;
-use super::{PairId, PairKey, hmac_sha256, random};
+use super::{PairId, PairKey, hmac_sha256, random, reveal};
 use crate::Error;
 use crate::grid::LatLng;
 use crate::wire::Reader;
@@ -268,7 +268,7 @@ pub fn chains(
     }
     // A chain that is used up, by an earlier renewal or its own end, must not start a second schedule with its
     // old cell and time of the last batch.
-    if previous.as_ref().is_some_and(|p| now_unix_s > p.not_after) {
+    if previous.as_ref().is_some_and(|p| p.ended(now_unix_s)) {
         return Err(Error::Expired);
     }
     let k = settings_k(
@@ -324,7 +324,8 @@ pub fn chains(
         (chain(1, true), chain(0, false))
     };
     if let Some(previous) = previous {
-        respond.last_sent = previous.last_sent.min(now_unix_s);
+        // 0 stands for a chain that never sent a batch.
+        respond.last_sent = previous.last_sent.min(now_unix_s.max(1));
         let now_slot = now_unix_s / u64::from(config.slot_s);
         respond.last_cell = previous
             .last_cell
@@ -472,8 +473,9 @@ impl ChainKey {
         }
         let tampered = flags & FLAG_TAMPERED != 0;
         // A tampered chain is exported with its key erased. An all-zero key without the flag is a tampered
-        // chain whose flag got lost: the server could compute every mask under that key.
-        if !tampered && bool::from(key.ct_eq(&[0; 32])) {
+        // chain whose flag got lost: the server could compute every mask under that key. The result is public:
+        // it is an error of the import, and no key of a running chain is zero.
+        if !tampered && reveal(key.ct_eq(&[0; 32])) {
             return Err(Error::Malformed);
         }
         Ok(ChainKey {
@@ -515,10 +517,15 @@ impl ChainKey {
         if self.tampered {
             return Err(Error::RunTampered);
         }
-        if now_unix_s > self.not_after {
+        if self.ended(now_unix_s) {
             return Err(Error::Expired);
         }
         Ok(())
+    }
+
+    /// The chain is past its end, or a renewal used it up. The end is 0 then, which ends it at the time 0 too.
+    fn ended(&self, now_unix_s: u64) -> bool {
+        self.not_after == 0 || now_unix_s > self.not_after
     }
 
     /// Uses up the current counter for one batch.
@@ -761,7 +768,8 @@ impl Batch {
     /// Checks the tag with the sender's day key in constant time.
     fn check_tag(&self, key: &[u8; 32]) -> Result<(), Error> {
         let (body, received) = self.bytes.split_at(self.bytes.len() - TAG_LEN);
-        if !bool::from(tag(key, body)[..].ct_eq(received)) {
+        // Public: the sender sees whether its batch was accepted.
+        if !reveal(tag(key, body)[..].ct_eq(received)) {
             return Err(Error::AuthFailed);
         }
         Ok(())
@@ -1020,7 +1028,8 @@ fn ask(
     }
     let canaries = chain.canaries();
     // The k-th entry that is not a canary takes the k-th candidate. Selected by masks, not branches, so the
-    // timing shows neither the canary positions nor the number of candidates.
+    // timing does not show the canary positions. The number of candidates does show: the loop above and the
+    // search for them depend on it.
     let mut next = 0u8;
     let values = (0..chain.entries())
         .map(|i| {
@@ -1333,7 +1342,8 @@ pub fn finish(chain: &mut ChainKey, m: &ServerBatch) -> Result<bool, Error> {
         intact &= !canaries[i] | zero;
         hit |= !canaries[i] & zero;
     }
-    if !bool::from(intact) {
+    // Public: the call fails here. Which canary failed does not show.
+    if !reveal(intact) {
         chain.tampered = true;
         chain.key.zeroize();
         return Err(Error::RunTampered);
@@ -1350,9 +1360,10 @@ fn reduce(x: u128, c: u64) -> u64 {
     let t = limb(0) + c * c * limb(2) + (c + c * c * c) * m - c * limb(1) - c * c * c * limb(3);
     // t is below 2^45. Fold once more: the result lies between 0 and 2m.
     let t = (t & 0xFFFF_FFFF) + m - c * (t >> 32);
-    // Subtract m if t >= m, selected by a mask instead of a branch.
-    let below = t.wrapping_sub(m) >> 63;
-    t - m * (below ^ 1)
+    // Subtract m if t >= m. The Choice keeps the compiler from making a branch of the selection.
+    let reduced = t.wrapping_sub(m);
+    let below = Choice::from((reduced >> 63) as u8);
+    u64::conditional_select(&reduced, &t, below)
 }
 
 fn add(a: u64, b: u64) -> u64 {
@@ -1367,5 +1378,7 @@ fn mul(a: u64, b: u64) -> u64 {
     reduce(u128::from(a) * u128::from(b), 15)
 }
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod constant_time;
 #[cfg(test)]
 mod tests;

@@ -695,6 +695,62 @@ mod tests {
         }
     }
 
+    /// Whether a square is merged, and its band letter, depend only on where its corners lie. If a corner lay
+    /// almost on a zone boundary, the last digit of `sin`, `cos` and the like would decide it, and two platforms
+    /// would merge a whole square differently. This goes through every corner of the 1 km grid next to a boundary,
+    /// which includes the 10 km grid, east of the central meridian and north of the equator: the projection only
+    /// changes signs in the other quarters, and every zone is the same up to its central meridian. The closest
+    /// corner is 12 mm away. The rounding of the conversion is far below a micrometre and `BOUNDARY_EPS_DEG`
+    /// is 0.1 mm.
+    #[test]
+    fn no_last_digit_decides_a_merge() {
+        const NORTH_PER_DEG: f64 = EARTH_RADIUS_M * core::f64::consts::PI / 180.0;
+        // Latitude and longitude from the central meridian of the corner at these kilometres.
+        let corner = |e: i32, n: i32| {
+            let utm = UtmUps::create(31, true, f64::from(e) * 1000.0, f64::from(n) * 1000.0);
+            let p = utm.unwrap().to_latlon();
+            (
+                p.latitude(),
+                offset_from_central_meridian(31, p.longitude()),
+            )
+        };
+        // Meridians: 3 degrees from the central one, 6 degrees in Norway and at Svalbard.
+        let mut closest = f64::INFINITY;
+        for (meridian, first_n) in [(3.0, 0), (6.0, 6200)] {
+            let mut e = 700;
+            for n in first_n..9340 {
+                while corner(e, n).1 > meridian {
+                    e -= 1;
+                }
+                while corner(e + 1, n).1 <= meridian {
+                    e += 1;
+                }
+                for (lat, off) in [corner(e, n), corner(e + 1, n)] {
+                    let metres = (off - meridian).abs() * lat.to_radians().cos() * NORTH_PER_DEG;
+                    closest = closest.min(metres);
+                }
+            }
+        }
+        assert!((0.012..0.013).contains(&closest), "{closest}");
+        // Parallels: every edge of a band, which includes 56, 64, 72 and 80 degrees, and the end of the range.
+        let mut closest = f64::INFINITY;
+        for parallel in (8..=80).step_by(8).chain([84]).map(f64::from) {
+            let mut n = (parallel * 110.0) as i32;
+            for e in 500..=850 {
+                while corner(e, n).0 > parallel {
+                    n -= 1;
+                }
+                while corner(e, n + 1).0 <= parallel {
+                    n += 1;
+                }
+                for (lat, _) in [corner(e, n), corner(e, n + 1)] {
+                    closest = closest.min((lat - parallel).abs() * NORTH_PER_DEG);
+                }
+            }
+        }
+        assert!((0.07..0.08).contains(&closest), "{closest}");
+    }
+
     /// geoconvert panics on some inputs. Neither formatting nor parsing may reach such a case.
     #[test]
     fn references_never_panic() {
