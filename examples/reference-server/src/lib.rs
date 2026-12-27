@@ -386,13 +386,21 @@ impl Server {
     }
 
     /// Raises the epoch and returns the new one. Call it after every restore from a backup, before the
-    /// server takes requests again: every pair bound until then is retired.
+    /// server takes requests again: every pair bound until then is retired. It also deletes every waiting
+    /// registration and claim. The pair of a restored one may have been bound after the backup, and a repeat from
+    /// one device would bind it again. A device whose pair was still waiting sends its message again.
     pub fn raise_epoch(&mut self) -> Result<i64, ServerError> {
-        Ok(self.conn.query_row(
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM pending_bindings", [])?;
+        let epoch = tx.query_row(
             "UPDATE server_epoch SET epoch = epoch + 1 WHERE id = 1 RETURNING epoch",
             [],
             |row| row.get(0),
-        )?)
+        )?;
+        tx.commit()?;
+        Ok(epoch)
     }
 
     /// Moves every stored server key to the UTC day of `now_unix_s` and drops the keys of the previous day
