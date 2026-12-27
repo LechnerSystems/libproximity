@@ -463,6 +463,31 @@ fn a_restore_retires_the_pairs_bound_before() {
     );
 }
 
+/// A backup from between the two claims of a pair holds the first one as waiting. After the restore, a repeat
+/// from the other device alone must not bind the old `pair_id` under the new epoch.
+#[test]
+fn a_raised_epoch_deletes_waiting_messages() {
+    let db = Db::new("restore-waiting");
+    let pair = pair(&mut db.open(), false);
+    // The state of the backup: x's claim waits, and nothing is bound.
+    db.exec("DELETE FROM pet_states; DELETE FROM bindings;");
+    let mut server = db.open();
+    assert_eq!(server.claim(X, &pair.first, AT).unwrap(), None);
+    assert_eq!(db.count("SELECT COUNT(*) FROM pending_bindings"), 1);
+
+    assert_eq!(server.raise_epoch().unwrap(), 2);
+    assert_eq!(db.count("SELECT COUNT(*) FROM pending_bindings"), 0);
+    let repeat = pet::claim(
+        &key(seed(Y)),
+        &pair.ids[0],
+        &pair.ids[1],
+        &as_initiator(),
+        &CLAIMED,
+    );
+    assert_eq!(server.claim(Y, repeat.as_bytes(), AT).unwrap(), None);
+    assert_eq!(db.count("SELECT COUNT(*) FROM bindings"), 0);
+}
+
 #[test]
 fn the_server_keys_follow_the_clock_across_midnight() {
     let db = Db::new("midnight");
