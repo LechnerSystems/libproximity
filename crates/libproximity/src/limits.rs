@@ -61,7 +61,8 @@ pub type AccountId = [u8; 16];
 const HOUR_S: i64 = 3600;
 /// Upper bound for remembered (target, cell) pairs of one account. A full state denies new pairs.
 const MAX_QUERY_ENTRIES: usize = 1024;
-/// Largest count threshold. The state keeps one entry more than the threshold, and its count fields are u16.
+/// Largest count threshold. The state keeps at least one entry more than the threshold, and its count fields
+/// are u16.
 const MAX_COUNT_THRESHOLD: u32 = u16::MAX as u32 - 1;
 /// A point that counts toward a cell lies at most this many cell sizes from its centre, merged squares included.
 const CELL_REACH: f64 = 2.5;
@@ -82,7 +83,8 @@ pub enum Decision {
 /// optional `cold_start_s`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LimitConfig {
-    /// Speed between two accepted positions above which a move counts as spoofed, in metres per second.
+    /// Speed above which a move counts as spoofed, in metres per second. Measured from the last accepted
+    /// position and from every stored own cell of the last hour.
     pub max_speed_m_s: Option<u32>,
     /// How long new positions are ignored after a spoofed move, in seconds.
     pub lockout_s: Option<u32>,
@@ -147,7 +149,8 @@ pub struct LimitState {
     /// Time of the first accepted position, for `cold_start_s`.
     first_accepted: Option<i64>,
     last: Option<(Cell, i64)>,
-    /// Different own cells of the last hour with the time of the last visit.
+    /// Different own cells of the last hour with the time of the last visit: the newest ones, and the oldest one
+    /// as the anchor of the speed rule.
     cells: Vec<(Cell, i64)>,
     /// Different (target, own cell) pairs within the query window with the time of the last query.
     queries: Vec<(TargetId, Cell, i64)>,
@@ -190,14 +193,21 @@ pub fn check_move(
     let Ok(to_centre) = to.center_latlng() else {
         return (Decision::Deny, s);
     };
-    if let Some((from, since)) = s.last {
+    // The speed counts from the last position and from every stored cell of the last hour. From the last one
+    // alone, the free reach below would be granted again with every step. A cell from a clock that was ahead has
+    // no use as a start.
+    let recent = s
+        .cells
+        .iter()
+        .filter(|&&(_, t)| (0..HOUR_S).contains(&at_unix_s.saturating_sub(t)));
+    for (from, since) in s.last.iter().chain(recent) {
         let Ok(from_centre) = from.center_latlng() else {
             return (Decision::Deny, s);
         };
         // Two cells say only roughly where the device was. Count the shortest way between them.
         let reach = 2.0 * CELL_REACH * f64::from(from.precision_m().max(to.precision_m()));
         let moved = (haversine_m(from_centre, to_centre) - reach).max(0.0);
-        let elapsed = at_unix_s.saturating_sub(since).max(0) as f64;
+        let elapsed = at_unix_s.saturating_sub(*since).max(0) as f64;
         if moved > p.max_speed_m_s * elapsed {
             s.locked_until = at_unix_s.saturating_add(p.lockout_s);
             return (Decision::Deny, s);
@@ -208,12 +218,14 @@ pub fn check_move(
     s.cells
         .retain(|&(c, t)| c != *to && at_unix_s.saturating_sub(t) < HOUR_S);
     s.cells.push((*to, at_unix_s));
-    // One entry above the threshold is enough to know that it is exceeded.
-    let excess = s
-        .cells
-        .len()
-        .saturating_sub(p.max_cells_per_hour.saturating_add(1));
-    s.cells.drain(..excess);
+    // One entry above the threshold is enough to know that it is exceeded. The oldest one stays on top as the
+    // anchor of the speed rule, so visits to nearby cells cannot push it out before its hour ends.
+    let kept = p
+        .max_cells_per_hour
+        .saturating_add(2)
+        .min(usize::from(u16::MAX));
+    let excess = s.cells.len().saturating_sub(kept);
+    s.cells.drain(1..1 + excess);
     (
         if s.cells.len() > p.max_cells_per_hour {
             Decision::Degrade
@@ -551,6 +563,75 @@ mod tests {
         // The same trip in three hours is a flight.
         assert_eq!(
             check_move(&p, &s, &berlin, 1060 + 3 * 3600).0,
+            Decision::Allow
+        );
+    }
+
+    /// Moves north in steps of `step` degrees every 60 s. Returns the first step that is denied.
+    fn walk_north(step: f64, steps: i32) -> Option<i32> {
+        let p = policy();
+        let mut s = LimitState::default();
+        for i in 0..steps {
+            let (d, next) = check_move(
+                &p,
+                &s,
+                &cell(20.0 + step * f64::from(i), 16.0),
+                60 * i64::from(i),
+            );
+            if d == Decision::Deny {
+                return Some(i);
+            }
+            s = next;
+        }
+        None
+    }
+
+    /// Two cells within the free reach of 50 km allow one step at any speed, but not a chain of such steps.
+    #[test]
+    fn the_free_reach_is_not_granted_with_every_step() {
+        // 47 km a minute, 780 m/s.
+        assert_eq!(walk_north(0.42, 20), Some(2));
+        // Three hours just below the threshold of 70 m/s: 4.1 km a minute.
+        assert_eq!(walk_north(0.037, 180), None);
+    }
+
+    /// Visits to nearby cells must not push the cell the speed counts from out of the state.
+    #[test]
+    fn nearby_cells_do_not_replace_the_anchor() {
+        let p = policy();
+        let (_, mut s) = check_move(&p, &LimitState::default(), &cell(48.0, 16.0), 0);
+        // One step within the free reach, then more different cells there than the state keeps.
+        for i in 0..8 {
+            let (d, next) = check_move(
+                &p,
+                &s,
+                &cell(
+                    48.3 + 0.09 * f64::from(i / 4),
+                    15.72 + 0.14 * f64::from(i % 4),
+                ),
+                60 + 40 * i64::from(i),
+            );
+            assert_ne!(d, Decision::Deny);
+            s = next;
+        }
+        assert_eq!(s.cells.len(), 5);
+        assert_eq!(s.cells[0], (*cell(48.0, 16.0).cell(), 0));
+        // About 80 km from the first cell after 380 s, and within reach of the others.
+        let far = cell(48.74, 15.93);
+        assert_eq!(check_move(&p, &s, &far, 380).0, Decision::Deny);
+        // The way is plausible once enough time has passed.
+        assert_ne!(check_move(&p, &s, &far, 800).0, Decision::Deny);
+    }
+
+    /// A cell stored under a clock that was ahead does not hold the account there after the clock is right again.
+    #[test]
+    fn a_cell_from_the_future_is_no_anchor() {
+        let p = policy();
+        let (_, s) = check_move(&p, &LimitState::default(), &cell(48.0, 16.0), 500_000);
+        let (d, s) = check_move(&p, &s, &cell(48.36, 16.0), 1000);
+        assert_eq!(d, Decision::Allow);
+        assert_eq!(
+            check_move(&p, &s, &cell(48.72, 16.0), 1060).0,
             Decision::Allow
         );
     }
