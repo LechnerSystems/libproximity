@@ -157,8 +157,8 @@ impl Client {
     /// `k_ab` must come from a new key exchange with the same peer; the library cannot check that (see
     /// [`super::chains`]).
     ///
-    /// On success this client is used up: its responding chain ends at `now_unix_s` and every later
-    /// [`Client::tick`] fails with `Expired`. Drop it and delete its stored export. On an error it stays as it
+    /// On success this client is used up: its responding chain ends and every later [`Client::tick`] fails with
+    /// `Expired`, also after the clock went back. Drop it and delete its stored export. On an error it stays as it
     /// was. Fails with the errors of [`super::chains`], among them `InvalidConfig` for a client that never
     /// sent a batch (start the new one with [`Client::new`] then) or for another `side_m` or `slot_s`,
     /// `InvalidConfig` for an unverified `k_ab` after a verified one, and `Expired` for a client after its end: one that was renewed already or whose chains ended. Renew before
@@ -571,6 +571,28 @@ mod tests {
             Error::Expired
         );
         assert_eq!(x.export(), before);
+    }
+
+    /// A clock that steps back behind the renewal does not bring the old client back: the peer would get a
+    /// second budget from it.
+    #[test]
+    fn a_renewed_client_stays_used_up_when_the_clock_goes_back() {
+        let (mut x, _) = pair();
+        let fresh = || PairKey::from_channel([0x12; 32], true);
+        x.tick(Some(VIENNA), slot_time(0)).unwrap();
+        let now = slot_time(5);
+        let mut renewed = x.renew(fresh(), PAIR, &CONFIG, now).unwrap();
+        for back in [1, u64::from(SCHEDULE)] {
+            assert_eq!(
+                x.tick(Some(VIENNA), now - back).unwrap_err(),
+                Error::Expired
+            );
+            assert_eq!(
+                x.renew(fresh(), PAIR, &CONFIG, now - back).unwrap_err(),
+                Error::Expired
+            );
+        }
+        assert!(renewed.tick(Some(VIENNA), now - 1).is_ok());
     }
 
     /// An answer before the first question is no answer to this client and leaves it usable.
