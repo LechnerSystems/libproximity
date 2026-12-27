@@ -88,8 +88,9 @@ fn run(cell: u32, set: &[u32]) -> (ChainKey, ServerBatch) {
     let mut own = [u64::from(cell); MAX_ENTRIES];
     make_secret(&mut own);
     let day_key = b_key.own_key(NOW).unwrap();
+    let salt = *random().unwrap();
     let from_b = assert_constant_time("respond", || {
-        respond(&mut b_chain, day_key, DAY, &own, CANARY, [9; 16])
+        respond(&mut b_chain, day_key, DAY, &own, CANARY, salt)
     })
     .unwrap();
     let from_b = ResponderBatch::from_bytes(&sent(from_b.as_bytes())).unwrap();

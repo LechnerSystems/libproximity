@@ -2111,7 +2111,8 @@ fn the_server_keeps_the_newest_32_batches() {
 #[test]
 fn an_answer_needs_every_entry() {
     let (ka, kb) = keys();
-    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, [5; 16]).unwrap();
+    let salt = *random().unwrap();
+    let from_b = respond(&mut chain_at(1), kb.current(), DAY, 7, CANARY, salt).unwrap();
     let state = server_store(&kb, &PetServerState::default(), &from_b, AT).unwrap();
     let mut a_chain = a_chain_at(1);
     let question = ask(&mut a_chain, ka.current(), DAY, &[7]).unwrap();
