@@ -247,7 +247,7 @@ int32_t lp_pet_max_candidates(const lp_pet_config *config, uint8_t *k_out);
    this side responds, ask_out the one in which it asks; the role comes from the key, and the initiator responds in
    direction 0. previous: after a new key exchange the old responding chain, whose sticky cell and time of the last
    batch the new one keeps, cut back to now_unix_s, else NULL; pass it at every renewal. On success previous is used
-   up: it ends at now_unix_s and gives Expired (11) from then on; delete its stored export too. A previous chain
+   up for good and gives Expired (11), also if the clock goes back; delete its stored export too. A previous chain
    that is an asking chain, never sent a batch or has another side_m or slot_s gives InvalidConfig (2), as does a key
    of purpose LP_PURPOSE_SERVER and a verified previous with a k_ab whose peer was not verified, also with
    allow_unverified 1. Each chain keeps its role: lp_pet_responder_batch refuses the asking chain,
