@@ -468,11 +468,19 @@ jobs:
           if gh release view "v$VERSION" > /dev/null 2>&1; then
             gh release upload "v$VERSION" dist/* --clobber
           else
-            if [ "$PRERELEASE" = true ]; then
-              gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes --prerelease --latest=false
-            else
-              gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --generate-notes
+            # A release tag sits on a commit beside main, so it is no ancestor of the next one. GitHub then finds no
+            # earlier release and lists every pull request since the beginning. So name the start: the last
+            # release, and for a prerelease the last release or prerelease.
+            previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]
+              | select(.draft | not) | select(env.PRERELEASE == "true" or (.prerelease | not)) | .tag_name' | sed -n 1p)
+            options=(--generate-notes)
+            if [ -n "$previous" ]; then
+              options+=(--notes-start-tag "$previous")
             fi
+            if [ "$PRERELEASE" = true ]; then
+              options+=(--prerelease --latest=false)
+            fi
+            gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" "${options[@]}"
           fi
       - name: NuGet package
         env:
