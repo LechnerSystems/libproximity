@@ -420,7 +420,10 @@ mod tests {
     }
 
     /// The key exchange under valgrind with the secrets of both sides, see `pairing/constant_time.rs`.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     #[ignore = "needs valgrind, see pairing/constant_time.rs"]
     fn constant_time_key_exchange() {

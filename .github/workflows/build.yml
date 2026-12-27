@@ -125,9 +125,16 @@ jobs:
           if-no-files-found: error
 
   constant-time:
-    name: No branch on a secret
+    name: No branch on a secret (${{ matrix.arch }})
     # A job of its own: the job "Check and test" packs the published crate and must not install packages before that.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The compiler can turn the same source into a branch on one processor and not on the other.
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,8 +145,9 @@ jobs:
         # run come from the positive controls. The last line fails if the filter matches no test.
         run: |
           sudo apt-get update && sudo apt-get install -y valgrind
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind -q --error-limit=no --suppressions=src/pairing/constant_time.supp"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
           CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind -q --error-limit=no --suppressions=src/pairing/constant_time.supp" \
             cargo test --release -p libproximity --features pairing --lib --locked constant_time -- --ignored --test-threads=1 \
             | tee "$RUNNER_TEMP/constant-time.log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/constant-time.log"
