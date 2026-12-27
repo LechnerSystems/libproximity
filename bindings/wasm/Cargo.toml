@@ -1,6 +1,6 @@
 [package]
 name = "libproximity-wasm"
-description = "Browser binding of libproximity (WebAssembly)"
+description = "Location and proximity features that resist tracking, for the browser (WebAssembly): fixed grid, distance bands, limits"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
