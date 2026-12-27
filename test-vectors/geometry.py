@@ -373,7 +373,7 @@ def stretch(strip, lat, rho):
 def candidates(lat, lng, side, rho):
     """The candidate set (whitepaper, "Candidate set", steps 1 to 5) and its edge."""
     lat, lng, rho = D(lat), D(lng) if lng != 180 else D(-180), D(rho)
-    delta = deg(rho / R)
+    delta = deg((rho + D("0.001")) / R)
     found, edge = set(), INFINITY
     for end in (lat - delta, lat + delta):
         edge = min(edge, abs(end - round(end)) * DEGREE)

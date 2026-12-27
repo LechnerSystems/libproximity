@@ -310,9 +310,12 @@ fn enumerate(
     // The most poleward latitude of the disk. The great circle from A to any point of the disk stays inside it.
     let reach = (lat.abs() + delta).min(89.0);
     let mut out = Vec::new();
+    // The slack of the radius below, here for the strips: without it a disk that ends on the edge of a strip
+    // could lose the strip behind it to rounding.
+    let slack = (SLACK_M / EARTH_RADIUS_M).to_degrees();
     let (first, last) = (
-        (lat - delta).floor().max(-80.0),
-        (lat + delta).floor().min(83.0),
+        (lat - delta - slack).floor().max(-80.0),
+        (lat + delta + slack).floor().min(83.0),
     );
     let mut south = first;
     while south <= last {
@@ -498,6 +501,33 @@ pub(super) mod tests {
     #[ignore = "about ten minutes in debug; run with --ignored"]
     fn candidates_never_miss_a_cell_in_a_million_pairs() {
         no_false_negative(2_000_000, 0x9E37_79B9_7F4A_7C15);
+    }
+
+    /// A disk that ends on the edge of a strip, or up to half the slack before it, reaches the cells behind the
+    /// edge, as it does with the edges of the hexagons. Rounding then cannot cost the last nanometres.
+    #[test]
+    fn a_disk_that_ends_on_a_strip_edge_reaches_the_next_strip() {
+        for (side, rho) in [(1326, 1100.0), (4321, 1500.0), (20_000, 15_000.0)] {
+            let delta = f64::to_degrees(rho / EARTH_RADIUS_M);
+            for south in -79..=83 {
+                let edge = f64::from(south);
+                for gap in [0.0, 1e-9, 1e-8, SLACK_M / 2.0] {
+                    let gap = (gap / EARTH_RADIUS_M).to_degrees();
+                    // B on the edge belongs to the strip north of it, B just below it to the one south of it.
+                    for (lat, b) in [
+                        (edge - delta - gap, edge),
+                        (edge + delta + gap, edge.next_down()),
+                    ] {
+                        let set = candidates(side, LatLng { lat, lng: 16.4 }, rho).unwrap();
+                        let own = cell(side, LatLng { lat: b, lng: 16.4 }).unwrap();
+                        assert!(
+                            set.binary_search(&own).is_ok(),
+                            "side {side}: {lat} misses {b}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The last hexagon of a row before the 180th meridian depends only on the strip and the side length, and

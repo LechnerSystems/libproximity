@@ -487,14 +487,13 @@ def candidate_vectors():
                     "edge_m": close(edge, Decimal("9e-5"))})
 
     # A is as far from a boundary as the radius reaches. "reached": the radius ends 0.1 mm beyond it, so the cell
-    # there is in the set. "missed": it ends 3 mm before it, more than the 1 mm against rounding, or, at the edge
-    # of a strip, 0.1 mm before it.
+    # there is in the set. "missed": it ends 3 mm before it, more than the 1 mm against rounding.
     for side_m, radius_m, margin_m in [(1326, 1000, 100), (4321, 1000, 500), (20_000, 12_000, 3000)]:
         rho = Decimal(radius_m + margin_m)
         delta = geometry.deg(rho / geometry.R)
         for south in (-79, 0, 48, 83):
             strip = geometry.Strip(south, side_m)
-            for reach, offset in [("reached", TENTH), ("missed", -TENTH)]:
+            for reach, offset in [("reached", TENTH), ("missed", Decimal("-0.003"))]:
                 angle = geometry.deg(offset / geometry.R)
                 add(f"strip edge to the south, {reach}", side_m, radius_m, margin_m,
                     float(south + delta - angle), 16.4)
