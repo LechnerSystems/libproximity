@@ -2,6 +2,10 @@
 
 [![Continuous Integration](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml/badge.svg)](https://github.com/LechnerSystems/libproximity/actions/workflows/ci.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](LICENSE)
+[![crates.io downloads](https://img.shields.io/crates/d/libproximity?label=crates.io%20downloads)](https://crates.io/crates/libproximity)
+[![nuget.org downloads](https://img.shields.io/nuget/dt/LibProximity?label=nuget.org%20downloads)](https://www.nuget.org/packages/LibProximity)
+[![npm downloads, Node.js](https://img.shields.io/npm/d18m/@lechnersystems/libproximity?label=npm%20downloads%20%28Node.js%29)](https://www.npmjs.com/package/@lechnersystems/libproximity)
+[![npm downloads, browser](https://img.shields.io/npm/d18m/@lechnersystems/libproximity-wasm?label=npm%20downloads%20%28browser%29)](https://www.npmjs.com/package/@lechnersystems/libproximity-wasm)
 
 libproximity reduces what a location feature gives away. Layers 1 and 2 run on the server with positions in
 the clear and reveal a fixed cell (10 km or 1 km) to anyone who may query. Layer 3 tells two paired people
