@@ -39,6 +39,17 @@
    fun:*libproximity*pairing*kem*SecretBundle*public_key*
 }
 
+# The same byte. Rust 1.101 compiles the match on it to a jump table, so memcheck also reports an address.
+{
+   sec1: tag of the own public key, jump table
+   Memcheck:Value8
+   fun:from_u8
+   fun:tag<*
+   fun:len<*
+   fun:as_bytes<*
+   fun:*libproximity*pairing*kem*SecretBundle*public_key*
+}
+
 # ML-KEM draws the public matrix by rejection from the seed rho (FIPS 203, algorithm 7). rho is computed from
 # the secret seed d and is part of the public key.
 {
